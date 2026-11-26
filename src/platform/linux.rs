@@ -33,10 +33,10 @@ impl PlatformAdapter for LinuxPlatform {
                 continue;
             };
             let exe_link = entry.path().join("exe");
-            if let Ok(resolved) = std::fs::read_link(&exe_link) {
-                if resolved == target {
-                    return Ok(Some(pid));
-                }
+            if let Ok(resolved) = std::fs::read_link(&exe_link)
+                && resolved == target
+            {
+                return Ok(Some(pid));
             }
         }
         Ok(None)
@@ -189,10 +189,10 @@ impl PlatformAdapter for LinuxPlatform {
 }
 
 fn xdg_autostart_path() -> Result<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() {
-            return Ok(PathBuf::from(xdg).join("autostart").join("mipulse.desktop"));
-        }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Ok(PathBuf::from(xdg).join("autostart").join("mipulse.desktop"));
     }
     let home = std::env::var("HOME").context("HOME not set")?;
     Ok(PathBuf::from(home)

@@ -200,10 +200,11 @@ fn active_network_service() -> Option<String> {
         .ok()?;
     for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
         let trimmed = line.trim();
-        if !trimmed.is_empty() && !trimmed.starts_with('*') {
-            if trimmed.eq_ignore_ascii_case("Wi-Fi") || trimmed.contains("Ethernet") {
-                return Some(trimmed.to_string());
-            }
+        if !trimmed.is_empty()
+            && !trimmed.starts_with('*')
+            && (trimmed.eq_ignore_ascii_case("Wi-Fi") || trimmed.contains("Ethernet"))
+        {
+            return Some(trimmed.to_string());
         }
     }
     None
