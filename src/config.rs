@@ -1,0 +1,564 @@
+#![allow(dead_code)]
+
+use anyhow::{Context, Result, anyhow};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use url::Url;
+
+pub const APP_NAME: &str = "mipulse";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CONFIG_FILENAME: &str = "mipulse.toml";
+pub const DB_FILENAME: &str = "mipulse.db";
+pub const LOG_FILENAME: &str = "mipulse.log";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LanguageSetting {
+    #[default]
+    Auto,
+    ZhCn,
+    EnUs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeSetting {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemePreset {
+    #[default]
+    PulseCobalt,
+    ShadcnZinc,
+    OceanSlate,
+    EmeraldForest,
+    VioletDusk,
+    WarmAmber,
+    Custom,
+}
+
+impl ThemePreset {
+    pub const BUILTIN: [ThemePreset; 6] = [
+        ThemePreset::PulseCobalt,
+        ThemePreset::ShadcnZinc,
+        ThemePreset::OceanSlate,
+        ThemePreset::EmeraldForest,
+        ThemePreset::VioletDusk,
+        ThemePreset::WarmAmber,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RadiusPreset {
+    Sharp,
+    Compact,
+    #[default]
+    Default,
+    Rounded,
+    Custom,
+}
+
+impl RadiusPreset {
+    pub const ALL: [RadiusPreset; 5] = [
+        RadiusPreset::Sharp,
+        RadiusPreset::Compact,
+        RadiusPreset::Default,
+        RadiusPreset::Rounded,
+        RadiusPreset::Custom,
+    ];
+
+    pub fn resolve_px(self, custom_px: u8) -> (f32, f32) {
+        match self {
+            RadiusPreset::Sharp => (4.0, 6.0),
+            RadiusPreset::Compact => (6.0, 10.0),
+            RadiusPreset::Default => (10.0, 14.0),
+            RadiusPreset::Rounded => (14.0, 18.0),
+            RadiusPreset::Custom => {
+                let base = (custom_px as f32).clamp(0.0, 20.0);
+                let lg = if base == 0.0 {
+                    0.0
+                } else {
+                    (base + 4.0).min(24.0)
+                };
+                (base, lg)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileKind {
+    #[default]
+    Local,
+    Url,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileConfig {
+    #[serde(rename = "type", default)]
+    pub kind: ProfileKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+impl Default for ProfileConfig {
+    fn default() -> Self {
+        Self {
+            kind: ProfileKind::Local,
+            path: String::new(),
+            url: String::new(),
+        }
+    }
+}
+
+impl ProfileConfig {
+    pub fn resolve_local_path(&self, base_dir: &Path) -> PathBuf {
+        resolve_path(base_dir, &self.path)
+    }
+
+    pub fn validate(&self, base_dir: &Path) -> Result<()> {
+        match self.kind {
+            ProfileKind::Local => {
+                if self.path.trim().is_empty() {
+                    return Err(anyhow!("Local profile YAML path is empty"));
+                }
+                let p = self.resolve_local_path(base_dir);
+                let meta = fs::metadata(&p)
+                    .with_context(|| format!("Cannot access YAML file: {}", p.display()))?;
+                if meta.is_dir() {
+                    return Err(anyhow!("Profile path is a directory: {}", p.display()));
+                }
+                Ok(())
+            }
+            ProfileKind::Url => {
+                let parsed = Url::parse(self.url.trim())
+                    .map_err(|_| anyhow!("Invalid remote profile URL"))?;
+                if parsed.host_str().is_none()
+                    || (parsed.scheme() != "http" && parsed.scheme() != "https")
+                {
+                    return Err(anyhow!("Remote profile URL must use http:// or https://"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreConfig {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default = "default_active_profile")]
+    pub active_profile: String,
+    #[serde(default = "default_true")]
+    pub auto_start_core: bool,
+}
+
+impl Default for CoreConfig {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            active_profile: default_active_profile(),
+            auto_start_core: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiConfig {
+    #[serde(default)]
+    pub language: LanguageSetting,
+    #[serde(default)]
+    pub theme: ThemeSetting,
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
+    #[serde(default = "default_custom_primary_hex")]
+    pub custom_primary_hex: String,
+    #[serde(default)]
+    pub radius_preset: RadiusPreset,
+    #[serde(default = "default_custom_radius_px")]
+    pub custom_radius_px: u8,
+    #[serde(default = "default_true")]
+    pub shadow_enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font_family: String,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            language: LanguageSetting::Auto,
+            theme: ThemeSetting::System,
+            theme_preset: ThemePreset::PulseCobalt,
+            custom_primary_hex: default_custom_primary_hex(),
+            radius_preset: RadiusPreset::Default,
+            custom_radius_px: default_custom_radius_px(),
+            shadow_enabled: true,
+            font_family: String::new(),
+            start_minimized: false,
+            close_to_tray: true,
+            sidebar_collapsed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorConfig {
+    #[serde(default = "default_retention_days")]
+    pub retention_days: u32,
+    #[serde(default)]
+    pub filter_direct_traffic: bool,
+    #[serde(default = "default_true")]
+    pub domain_grouping_enabled: bool,
+    #[serde(default = "default_poll_interval_ms")]
+    pub poll_interval_ms: u64,
+    #[serde(default = "default_flush_interval_ms")]
+    pub flush_interval_ms: u64,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            retention_days: default_retention_days(),
+            filter_direct_traffic: false,
+            domain_grouping_enabled: true,
+            poll_interval_ms: default_poll_interval_ms(),
+            flush_interval_ms: default_flush_interval_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub core: CoreConfig,
+    #[serde(default)]
+    pub ui: UiConfig,
+    #[serde(default)]
+    pub monitor: MonitorConfig,
+    #[serde(default = "default_profiles")]
+    pub profiles: BTreeMap<String, ProfileConfig>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            core: CoreConfig::default(),
+            ui: UiConfig::default(),
+            monitor: MonitorConfig::default(),
+            profiles: default_profiles(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn active_profile(&self) -> Option<&ProfileConfig> {
+        self.profiles.get(&self.core.active_profile)
+    }
+
+    pub fn profile_names(&self) -> Vec<String> {
+        self.profiles.keys().cloned().collect()
+    }
+
+    pub fn has_managed_core_configured(&self) -> bool {
+        !self.core.path.trim().is_empty()
+            && self
+                .active_profile()
+                .map(|p| match p.kind {
+                    ProfileKind::Local => !p.path.trim().is_empty(),
+                    ProfileKind::Url => !p.url.trim().is_empty(),
+                })
+                .unwrap_or(false)
+    }
+
+    pub fn validate_core(&self, base_dir: &Path) -> Result<()> {
+        if self.core.path.trim().is_empty() {
+            return Err(anyhow!("Mihomo executable path is not configured"));
+        }
+        let exe_path = resolve_path(base_dir, &self.core.path);
+        let meta = fs::metadata(&exe_path)
+            .with_context(|| format!("Cannot access Mihomo binary: {}", exe_path.display()))?;
+        if meta.is_dir() {
+            return Err(anyhow!(
+                "Mihomo path is a directory: {}",
+                exe_path.display()
+            ));
+        }
+        validate_profile_name(&self.core.active_profile)?;
+        let profile = self
+            .active_profile()
+            .ok_or_else(|| anyhow!("Active profile '{}' not found", self.core.active_profile))?;
+        profile.validate(base_dir)?;
+        Ok(())
+    }
+
+    pub fn normalize(&mut self) {
+        self.ui.custom_radius_px = self.ui.custom_radius_px.min(20);
+        if self.ui.custom_primary_hex.trim().is_empty() {
+            self.ui.custom_primary_hex = default_custom_primary_hex();
+        }
+        self.monitor.retention_days = self.monitor.retention_days.clamp(1, 365);
+        if self.monitor.poll_interval_ms < 500 {
+            self.monitor.poll_interval_ms = 500;
+        }
+        if self.monitor.flush_interval_ms < 10_000 {
+            self.monitor.flush_interval_ms = 10_000;
+        }
+        if self.profiles.is_empty() {
+            self.profiles = default_profiles();
+            self.core.active_profile = default_active_profile();
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Read config file {}", path.display()))?;
+        let mut cfg: AppConfig = toml::from_str(&raw)
+            .with_context(|| format!("Parse TOML config {}", path.display()))?;
+        cfg.normalize();
+        Ok(cfg)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut copy = self.clone();
+        copy.normalize();
+        let body = toml::to_string_pretty(&copy).context("Serialize AppConfig to TOML")?;
+        let header = "# mipulse Desktop Configuration\n\n";
+        atomic_write(path, format!("{header}{body}").as_bytes())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub exe_path: PathBuf,
+    pub base_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub config_path: PathBuf,
+    pub db_path: PathBuf,
+    pub log_path: PathBuf,
+    pub profile_cache_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn resolve() -> Result<Self> {
+        let exe_path = std::env::current_exe().context("Resolve current executable path")?;
+        let base_dir = exe_path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| anyhow!("Executable has no parent directory"))?;
+
+        let data_dir = resolve_writable_data_dir(&base_dir);
+        let paths = Self::from_dirs(exe_path, base_dir, data_dir);
+        paths.ensure_dirs()?;
+        Ok(paths)
+    }
+
+    pub fn from_dirs(exe_path: PathBuf, base_dir: PathBuf, data_dir: PathBuf) -> Self {
+        let config_path = data_dir.join(CONFIG_FILENAME);
+        let db_path = data_dir.join(DB_FILENAME);
+        let log_path = data_dir.join(LOG_FILENAME);
+        let profile_cache_dir = data_dir.join("cache").join("profiles");
+        Self {
+            exe_path,
+            base_dir,
+            data_dir,
+            config_path,
+            db_path,
+            log_path,
+            profile_cache_dir,
+        }
+    }
+
+    pub fn ensure_dirs(&self) -> Result<()> {
+        fs::create_dir_all(&self.data_dir)?;
+        fs::create_dir_all(&self.profile_cache_dir)?;
+        Ok(())
+    }
+}
+
+fn resolve_writable_data_dir(exe_dir: &Path) -> PathBuf {
+    if let Ok(override_dir) = std::env::var("MIPULSE_DATA_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+
+    // Prefer portable `<exe_dir>/data` on Windows (or whenever portable dir exists/is writable).
+    let portable = exe_dir.join("data");
+    if cfg!(windows) || portable.exists() {
+        return portable;
+    }
+
+    // On macOS / Linux installed in system paths (/Applications, /usr/bin), use user data dir.
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("mipulse");
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("mipulse");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("mipulse");
+        }
+    }
+
+    portable
+}
+
+pub fn resolve_path(base_dir: &Path, raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PathBuf::new();
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_absolute() { p } else { base_dir.join(p) }
+}
+
+pub fn validate_profile_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("Profile name cannot be empty"));
+    }
+    if trimmed != name {
+        return Err(anyhow!(
+            "Profile name cannot have leading or trailing spaces"
+        ));
+    }
+    if name.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+        return Err(anyhow!("Profile name contains invalid control characters"));
+    }
+    Ok(())
+}
+
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.tmp",
+        path.extension().and_then(|s| s.to_str()).unwrap_or("dat")
+    ));
+    fs::write(&tmp, data).with_context(|| format!("Write temp file {}", tmp.display()))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        // Windows rename fails if destination is locked or exists on older FS; fallback replace.
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path).with_context(|| {
+            let _ = fs::remove_file(&tmp);
+            format!("Move temp file into {} ({err})", path.display())
+        })?;
+    }
+    Ok(())
+}
+
+fn default_active_profile() -> String {
+    "default".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_custom_primary_hex() -> String {
+    "#34619B".to_string()
+}
+
+fn default_custom_radius_px() -> u8 {
+    10
+}
+
+fn default_retention_days() -> u32 {
+    30
+}
+
+fn default_poll_interval_ms() -> u64 {
+    5_000
+}
+
+fn default_flush_interval_ms() -> u64 {
+    600_000
+}
+
+fn default_profiles() -> BTreeMap<String, ProfileConfig> {
+    let mut map = BTreeMap::new();
+    map.insert("default".to_string(), ProfileConfig::default());
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "mipulse-cfg-test-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let path = dir.join("mipulse.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.core.path = "mihomo.exe".into();
+        cfg.core.active_profile = "work".into();
+        cfg.ui.language = LanguageSetting::ZhCn;
+        cfg.ui.theme = ThemeSetting::Dark;
+        cfg.ui.theme_preset = ThemePreset::Custom;
+        cfg.ui.custom_primary_hex = "#16A34A".into();
+        cfg.ui.radius_preset = RadiusPreset::Custom;
+        cfg.ui.custom_radius_px = 12;
+        cfg.monitor.retention_days = 60;
+        cfg.profiles.insert(
+            "work".into(),
+            ProfileConfig {
+                kind: ProfileKind::Url,
+                path: String::new(),
+                url: "https://example.com/sub.yaml".into(),
+            },
+        );
+
+        cfg.save(&path).expect("save config");
+        let loaded = AppConfig::load(&path).expect("load config");
+        assert_eq!(loaded, cfg);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_name_validation() {
+        assert!(validate_profile_name("default").is_ok());
+        assert!(validate_profile_name("").is_err());
+        assert!(validate_profile_name(" lead").is_err());
+        assert!(validate_profile_name("bad\nname").is_err());
+    }
+}

@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: target/release/mipulse.exe
+            archive: mipulse-windows-x86_64.exe
+            pack: raw
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin: target/release/mipulse
+            archive: mipulse-macos-arm64.tar.gz
+            pack: targz
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: target/release/mipulse
+            archive: mipulse-linux-x86_64.tar.gz
+            pack: targz
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify Cargo.toml version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "${TAG_VER}" != "${PKG_VER}" ]]; then
+            echo "Version mismatch: tag=${TAG_VER}, Cargo.toml=${PKG_VER}" >&2
+            exit 1
+          fi
+
+      - name: Install Linux desktop dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libx11-dev libvulkan-dev libasound2-dev libdbus-1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify formatting, tests, and clippy
+        run: |
+          cargo fmt --check
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package release artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "${{ matrix.pack }}" == "raw" ]]; then
+            cp "${{ matrix.bin }}" "dist/${{ matrix.archive }}"
+          else
+            STAGE="$(mktemp -d)"
+            cp "${{ matrix.bin }}" "${STAGE}/mipulse"
+            cp README.md LICENSE "${STAGE}/"
+            chmod +x "${STAGE}/mipulse"
+            tar -czf "dist/${{ matrix.archive }}" -C "${STAGE}" mipulse README.md LICENSE
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/${{ matrix.archive }}
+
+  publish-release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate checksums
+        working-directory: release-assets
+        run: sha256sum mipulse-* > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

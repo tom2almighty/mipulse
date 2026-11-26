@@ -1,0 +1,1500 @@
+#![allow(dead_code, clippy::too_many_arguments)]
+
+use crate::mihomo::{self, DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED};
+use anyhow::{Context, Result, anyhow};
+use parking_lot::Mutex;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const DAILY_BUCKET_MS: i64 = 86_400_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendRecord {
+    pub id: i64,
+    pub name: String,
+    pub url: String,
+    pub secret: String,
+    pub enabled: bool,
+    pub is_managed: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrafficBucketEntry {
+    pub backend_id: i64,
+    pub bucket_start: i64,
+    pub bucket_end: i64,
+    pub source_ip: String,
+    pub host: String,
+    pub destination_ip: String,
+    pub process: String,
+    pub outbound: String,
+    pub chains_json: String,
+    pub rule_group: String,
+    pub dns_mode: String,
+    pub network: String,
+    pub upload: i64,
+    pub download: i64,
+    pub hit_count: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AggregatedRow {
+    pub label: String,
+    pub upload: i64,
+    pub download: i64,
+    pub total: i64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrendPoint {
+    pub timestamp: i64,
+    pub upload: i64,
+    pub download: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionDetail {
+    pub destination_ip: String,
+    pub source_ip: String,
+    pub process: String,
+    pub outbound: String,
+    pub chains: Vec<String>,
+    pub rule_group: String,
+    pub dns_mode: String,
+    pub network: String,
+    pub upload: i64,
+    pub download: i64,
+    pub total: i64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OverviewStats {
+    pub total_upload: i64,
+    pub total_download: i64,
+    pub total_bytes: i64,
+    pub fake_ip_upload: i64,
+    pub fake_ip_download: i64,
+    pub fake_ip_bytes: i64,
+    pub unresolved_fake_ip_bytes: i64,
+    pub normal_bytes: i64,
+    pub fake_ip_ratio: f64,
+    pub process_count: usize,
+    pub host_count: usize,
+    pub outbound_count: usize,
+    pub source_ip_count: usize,
+    pub rule_count: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StorageStats {
+    pub db_size_bytes: u64,
+    pub wal_size_bytes: u64,
+    pub detail_row_count: i64,
+    pub summary_row_count: i64,
+    pub oldest_detail_ts: i64,
+    pub oldest_summary_ts: i64,
+    pub newest_ts: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dimension {
+    Process,
+    Host,
+    Outbound,
+    Rule,
+    SourceIp,
+    DnsMode,
+}
+
+impl Dimension {
+    pub fn column(self) -> &'static str {
+        match self {
+            Dimension::Process => "process",
+            Dimension::Host => "host",
+            Dimension::Outbound => "outbound",
+            Dimension::Rule => "rule_group",
+            Dimension::SourceIp => "source_ip",
+            Dimension::DnsMode => "dns_mode",
+        }
+    }
+
+    pub fn summary_parts(self) -> (&'static str, &'static str) {
+        match self {
+            Dimension::Process => ("process", "label"),
+            Dimension::SourceIp => ("source_ip", "label"),
+            Dimension::Host => ("source_ip", "secondary_label"),
+            Dimension::Outbound => ("outbound", "label"),
+            Dimension::Rule => ("rule", "label"),
+            Dimension::DnsMode => ("dns_mode", "label"),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Storage {
+    conn: Arc<Mutex<Connection>>,
+    db_path: Option<PathBuf>,
+}
+
+impl Storage {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("Open SQLite database {}", path.display()))?;
+        let storage = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: Some(path.to_path_buf()),
+        };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let storage = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: None,
+        };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS backends (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL,
+                url         TEXT NOT NULL,
+                secret      TEXT NOT NULL DEFAULT '',
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                is_managed  INTEGER NOT NULL DEFAULT 0,
+                created_at  INTEGER NOT NULL,
+                updated_at  INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS traffic_buckets (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                backend_id      INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+                bucket_start    INTEGER NOT NULL,
+                bucket_end      INTEGER NOT NULL,
+                source_ip       TEXT NOT NULL,
+                host            TEXT NOT NULL,
+                destination_ip  TEXT NOT NULL,
+                process         TEXT NOT NULL,
+                outbound        TEXT NOT NULL,
+                chains_json     TEXT NOT NULL,
+                rule_group      TEXT NOT NULL,
+                dns_mode        TEXT NOT NULL,
+                network         TEXT NOT NULL,
+                upload          INTEGER NOT NULL DEFAULT 0,
+                download        INTEGER NOT NULL DEFAULT 0,
+                hit_count       INTEGER NOT NULL DEFAULT 1,
+                UNIQUE(backend_id, bucket_start, bucket_end, source_ip, host, destination_ip,
+                       process, outbound, chains_json, rule_group, dns_mode, network)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_buckets_time
+                ON traffic_buckets (bucket_start, bucket_end);
+            CREATE INDEX IF NOT EXISTS idx_buckets_backend_time
+                ON traffic_buckets (backend_id, bucket_start, bucket_end);
+
+            CREATE TABLE IF NOT EXISTS traffic_daily (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                backend_id      INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+                day_start       INTEGER NOT NULL,
+                day_end         INTEGER NOT NULL,
+                dimension       TEXT NOT NULL,
+                label           TEXT NOT NULL,
+                secondary_label TEXT NOT NULL DEFAULT '',
+                dns_mode        TEXT NOT NULL,
+                upload          INTEGER NOT NULL DEFAULT 0,
+                download        INTEGER NOT NULL DEFAULT 0,
+                hit_count       INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_daily_dim_time
+                ON traffic_daily (dimension, day_start, day_end);
+            CREATE INDEX IF NOT EXISTS idx_daily_backend_dim_time
+                ON traffic_daily (backend_id, dimension, day_start, day_end);
+            "#,
+        )?;
+        Ok(())
+    }
+
+    // --- Backend CRUD ---
+
+    pub fn list_backends(&self) -> Result<Vec<BackendRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, url, secret, enabled, is_managed, created_at, updated_at
+             FROM backends ORDER BY is_managed DESC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(BackendRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                url: r.get(2)?,
+                secret: r.get(3)?,
+                enabled: r.get::<_, i64>(4)? != 0,
+                is_managed: r.get::<_, i64>(5)? != 0,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row?);
+        }
+        Ok(list)
+    }
+
+    pub fn upsert_managed_backend(
+        &self,
+        name: &str,
+        url: &str,
+        secret: &str,
+    ) -> Result<BackendRecord> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock();
+        let existing_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM backends WHERE is_managed = 1 LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let id = if let Some(id) = existing_id {
+            conn.execute(
+                "UPDATE backends SET name = ?1, url = ?2, secret = ?3, enabled = 1, updated_at = ?4 WHERE id = ?5",
+                params![name, url, secret, now, id],
+            )?;
+            id
+        } else {
+            conn.execute(
+                "INSERT INTO backends (name, url, secret, enabled, is_managed, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 1, 1, ?4, ?4)",
+                params![name, url, secret, now],
+            )?;
+            conn.last_insert_rowid()
+        };
+
+        let record = conn.query_row(
+            "SELECT id, name, url, secret, enabled, is_managed, created_at, updated_at FROM backends WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(BackendRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    url: r.get(2)?,
+                    secret: r.get(3)?,
+                    enabled: r.get::<_, i64>(4)? != 0,
+                    is_managed: r.get::<_, i64>(5)? != 0,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
+            },
+        )?;
+        Ok(record)
+    }
+
+    pub fn create_backend(
+        &self,
+        name: &str,
+        url: &str,
+        secret: &str,
+        enabled: bool,
+    ) -> Result<BackendRecord> {
+        let name = name.trim();
+        let url = url.trim().trim_end_matches('/');
+        if name.is_empty() || url.is_empty() {
+            return Err(anyhow!("Backend name and URL are required"));
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO backends (name, url, secret, enabled, is_managed, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
+            params![name, url, secret.trim(), if enabled { 1 } else { 0 }, now],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(BackendRecord {
+            id,
+            name: name.into(),
+            url: url.into(),
+            secret: secret.trim().into(),
+            enabled,
+            is_managed: false,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_backend(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM backends WHERE id = ?1 AND is_managed = 0",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    // --- Traffic writes & maintenance ---
+
+    pub fn flush_buckets(&self, entries: &[TrafficBucketEntry]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                r#"
+                INSERT INTO traffic_buckets
+                (backend_id, bucket_start, bucket_end, source_ip, host, destination_ip,
+                 process, outbound, chains_json, rule_group, dns_mode, network,
+                 upload, download, hit_count)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                ON CONFLICT(backend_id, bucket_start, bucket_end, source_ip, host, destination_ip,
+                            process, outbound, chains_json, rule_group, dns_mode, network)
+                DO UPDATE SET
+                    upload    = traffic_buckets.upload + excluded.upload,
+                    download  = traffic_buckets.download + excluded.download,
+                    hit_count = traffic_buckets.hit_count + excluded.hit_count
+                "#,
+            )?;
+            for e in entries {
+                stmt.execute(params![
+                    e.backend_id,
+                    e.bucket_start,
+                    e.bucket_end,
+                    e.source_ip,
+                    e.host,
+                    e.destination_ip,
+                    e.process,
+                    e.outbound,
+                    e.chains_json,
+                    e.rule_group,
+                    e.dns_mode,
+                    e.network,
+                    e.upload,
+                    e.download,
+                    e.hit_count,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn backfill_daily_summary(&self, before_ms: i64) -> Result<()> {
+        if before_ms <= 0 {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let last_end: Option<i64> = conn
+            .query_row("SELECT MAX(day_end) FROM traffic_daily", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        let start_ms = last_end.unwrap_or(0);
+        let end_exclusive = (before_ms / DAILY_BUCKET_MS) * DAILY_BUCKET_MS;
+        if start_ms >= end_exclusive {
+            return Ok(());
+        }
+
+        let dims = [
+            (
+                "process",
+                "process",
+                "host",
+                "backend_id, process, host, dns_mode",
+            ),
+            (
+                "source_ip",
+                "source_ip",
+                "host",
+                "backend_id, source_ip, host, dns_mode",
+            ),
+            (
+                "outbound",
+                "outbound",
+                "host",
+                "backend_id, outbound, host, dns_mode",
+            ),
+            (
+                "rule",
+                "rule_group",
+                "host",
+                "backend_id, rule_group, host, dns_mode",
+            ),
+            ("dns_mode", "dns_mode", "host", "backend_id, dns_mode, host"),
+            ("total", "'total'", "''", "backend_id, dns_mode"),
+        ];
+
+        let tx = conn.transaction()?;
+        for (dim, label_expr, sec_expr, group_by) in dims {
+            let sql = format!(
+                r#"
+                INSERT INTO traffic_daily
+                (backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, upload, download, hit_count)
+                SELECT backend_id,
+                       ((bucket_start / ?1) * ?1) AS d_start,
+                       ((bucket_start / ?1) * ?1) + ?1 AS d_end,
+                       ?2,
+                       {label_expr},
+                       {sec_expr},
+                       dns_mode,
+                       COALESCE(SUM(upload), 0),
+                       COALESCE(SUM(download), 0),
+                       COALESCE(SUM(hit_count), 0)
+                FROM traffic_buckets
+                WHERE bucket_start >= ?3 AND bucket_start < ?4
+                GROUP BY ((bucket_start / ?1) * ?1), {group_by}
+                ON CONFLICT(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode)
+                DO UPDATE SET
+                    upload    = excluded.upload,
+                    download  = excluded.download,
+                    hit_count = excluded.hit_count
+                "#
+            );
+            tx.execute(&sql, params![DAILY_BUCKET_MS, dim, start_ms, end_exclusive])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn cleanup_expired_details(&self, now_ms: i64, retention_days: u32) -> Result<usize> {
+        let days = retention_days.clamp(1, 365) as i64;
+        let cutoff = now_ms - days * DAILY_BUCKET_MS;
+        let conn = self.conn.lock();
+        let deleted = conn.execute(
+            "DELETE FROM traffic_buckets WHERE bucket_end < ?1",
+            params![cutoff],
+        )?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok(deleted)
+    }
+
+    pub fn wal_checkpoint_passive(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")?;
+        Ok(())
+    }
+
+    pub fn vacuum(&self) -> Result<(u64, u64)> {
+        let before = self.total_disk_bytes();
+        {
+            let conn = self.conn.lock();
+            conn.execute_batch(
+                "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
+            )?;
+        }
+        let after = self.total_disk_bytes();
+        Ok((before, after))
+    }
+
+    pub fn clear_traffic(&self, backend_id: Option<i64>) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        if let Some(bid) = backend_id {
+            tx.execute(
+                "DELETE FROM traffic_buckets WHERE backend_id = ?1",
+                params![bid],
+            )?;
+            tx.execute(
+                "DELETE FROM traffic_daily WHERE backend_id = ?1",
+                params![bid],
+            )?;
+        } else {
+            tx.execute("DELETE FROM traffic_buckets", [])?;
+            tx.execute("DELETE FROM traffic_daily", [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delete traffic detail buckets & daily summaries overlapping `[start_ms, end_ms]`.
+    /// Either bound may be `None` for open-ended cleanup (e.g. "before date X").
+    pub fn clear_traffic_range(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+    ) -> Result<(usize, usize)> {
+        if start_ms.is_none() && end_ms.is_none() {
+            return Err(anyhow!("Specify at least a start date or end date"));
+        }
+        if let (Some(s), Some(e)) = (start_ms, end_ms)
+            && s > e
+        {
+            return Err(anyhow!("Start date must be on or before end date"));
+        }
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let del_detail = tx.execute(
+            "DELETE FROM traffic_buckets
+             WHERE (?1 IS NULL OR backend_id = ?1)
+               AND (?2 IS NULL OR bucket_end >= ?2)
+               AND (?3 IS NULL OR bucket_start <= ?3)",
+            params![backend_id, start_ms, end_ms],
+        )?;
+        let del_daily = tx.execute(
+            "DELETE FROM traffic_daily
+             WHERE (?1 IS NULL OR backend_id = ?1)
+               AND (?2 IS NULL OR day_end >= ?2)
+               AND (?3 IS NULL OR day_start <= ?3)",
+            params![backend_id, start_ms, end_ms],
+        )?;
+        tx.commit()?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        Ok((del_detail, del_daily))
+    }
+
+    pub fn storage_stats(&self) -> Result<StorageStats> {
+        let mut stats = StorageStats::default();
+        if let Some(path) = &self.db_path {
+            if let Ok(m) = std::fs::metadata(path) {
+                stats.db_size_bytes = m.len();
+            }
+            let wal = PathBuf::from(format!("{}-wal", path.display()));
+            if let Ok(m) = std::fs::metadata(&wal) {
+                stats.wal_size_bytes = m.len();
+            }
+        }
+        let conn = self.conn.lock();
+        let (detail_cnt, old_det, new_det): (i64, Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT COUNT(*), MIN(bucket_start), MAX(bucket_end) FROM traffic_buckets",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        stats.detail_row_count = detail_cnt;
+        stats.oldest_detail_ts = old_det.unwrap_or(0);
+        stats.newest_ts = new_det.unwrap_or(0);
+
+        let (sum_cnt, old_sum, new_sum): (i64, Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT COUNT(*), MIN(day_start), MAX(day_end) FROM traffic_daily",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        stats.summary_row_count = sum_cnt;
+        stats.oldest_summary_ts = old_sum.unwrap_or(0);
+        if let Some(ns) = new_sum
+            && ns > stats.newest_ts
+        {
+            stats.newest_ts = ns;
+        }
+        Ok(stats)
+    }
+
+    fn total_disk_bytes(&self) -> u64 {
+        let Some(path) = &self.db_path else {
+            return 0;
+        };
+        let mut total = 0u64;
+        for suffix in ["", "-wal", "-shm"] {
+            let p = PathBuf::from(format!("{}{}", path.display(), suffix));
+            if let Ok(m) = std::fs::metadata(p) {
+                total += m.len();
+            }
+        }
+        total
+    }
+
+    // --- Queries (merging SQLite + in-memory buffer) ---
+
+    pub fn summary_covered_end(&self) -> Result<i64> {
+        let conn = self.conn.lock();
+        let v: Option<i64> = conn
+            .query_row("SELECT MAX(day_end) FROM traffic_daily", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(v.unwrap_or(0))
+    }
+
+    pub fn query_aggregate(
+        &self,
+        backend_id: Option<i64>,
+        dim: Dimension,
+        start_ms: i64,
+        end_ms: i64,
+        use_summary: bool,
+        dns_filter: &str,
+        domain_grouping: bool,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<Vec<AggregatedRow>> {
+        let mut merged: HashMap<String, AggregatedRow> = HashMap::new();
+
+        if use_summary {
+            let (sum_dim, label_col) = dim.summary_parts();
+            let rows = self.query_daily_table(
+                backend_id, sum_dim, label_col, None, start_ms, end_ms, dns_filter,
+            )?;
+            merge_rows(&mut merged, rows);
+
+            let covered_end = self.summary_covered_end()?;
+            let tail_start = covered_end.max(start_ms);
+            if tail_start <= end_ms {
+                let tail = self.query_buckets_table(
+                    backend_id,
+                    dim.column(),
+                    None,
+                    tail_start,
+                    end_ms,
+                    dns_filter,
+                )?;
+                merge_rows(&mut merged, tail);
+            }
+        } else {
+            let rows = self.query_buckets_table(
+                backend_id,
+                dim.column(),
+                None,
+                start_ms,
+                end_ms,
+                dns_filter,
+            )?;
+            merge_rows(&mut merged, rows);
+        }
+
+        for e in buffer {
+            if !entry_matches_common(e, backend_id, start_ms, end_ms, dns_filter) {
+                continue;
+            }
+            let label = entry_dim_value(e, dim);
+            if label.is_empty() {
+                continue;
+            }
+            merge_one(&mut merged, label, e.upload, e.download, e.hit_count);
+        }
+
+        let mut list = sort_rows(merged);
+        if dim == Dimension::Host && domain_grouping {
+            list = group_hosts(list);
+        }
+        if dim == Dimension::Rule {
+            list.retain(|r| r.label != mihomo::UNKNOWN_RULE_GROUP);
+        }
+        Ok(list)
+    }
+
+    pub fn query_substats(
+        &self,
+        backend_id: Option<i64>,
+        dim: Dimension,
+        primary_label: &str,
+        start_ms: i64,
+        end_ms: i64,
+        use_summary: bool,
+        dns_filter: &str,
+        domain_grouping: bool,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<Vec<AggregatedRow>> {
+        let mut merged: HashMap<String, AggregatedRow> = HashMap::new();
+        let is_ip = primary_label.parse::<std::net::IpAddr>().is_ok();
+
+        let (agg_col, extra_where, extra_params): (&str, String, Vec<rusqlite::types::Value>) =
+            if dim == Dimension::Host {
+                if domain_grouping && !is_ip {
+                    (
+                        "host",
+                        "(host = ? OR host LIKE ?)".into(),
+                        vec![
+                            primary_label.to_string().into(),
+                            format!("%.{}", primary_label).into(),
+                        ],
+                    )
+                } else {
+                    (
+                        "process",
+                        "host = ?".into(),
+                        vec![primary_label.to_string().into()],
+                    )
+                }
+            } else {
+                (
+                    "host",
+                    format!("{} = ?", dim.column()),
+                    vec![primary_label.to_string().into()],
+                )
+            };
+
+        if use_summary {
+            let (sum_dim, label_col, sum_where, sum_params): (
+                &str,
+                &str,
+                String,
+                Vec<rusqlite::types::Value>,
+            ) = match dim {
+                Dimension::Process => (
+                    "process",
+                    "secondary_label",
+                    "label = ?".into(),
+                    vec![primary_label.to_string().into()],
+                ),
+                Dimension::SourceIp => (
+                    "source_ip",
+                    "secondary_label",
+                    "label = ?".into(),
+                    vec![primary_label.to_string().into()],
+                ),
+                Dimension::Outbound => (
+                    "outbound",
+                    "secondary_label",
+                    "label = ?".into(),
+                    vec![primary_label.to_string().into()],
+                ),
+                Dimension::Rule => (
+                    "rule",
+                    "secondary_label",
+                    "label = ?".into(),
+                    vec![primary_label.to_string().into()],
+                ),
+                Dimension::DnsMode => (
+                    "dns_mode",
+                    "secondary_label",
+                    "label = ?".into(),
+                    vec![primary_label.to_string().into()],
+                ),
+                Dimension::Host => {
+                    if domain_grouping && !is_ip {
+                        (
+                            "source_ip",
+                            "secondary_label",
+                            "(secondary_label = ? OR secondary_label LIKE ?)".into(),
+                            vec![
+                                primary_label.to_string().into(),
+                                format!("%.{}", primary_label).into(),
+                            ],
+                        )
+                    } else {
+                        (
+                            "process",
+                            "label",
+                            "secondary_label = ?".into(),
+                            vec![primary_label.to_string().into()],
+                        )
+                    }
+                }
+            };
+            let rows = self.query_daily_table(
+                backend_id,
+                sum_dim,
+                label_col,
+                Some((&sum_where, &sum_params)),
+                start_ms,
+                end_ms,
+                dns_filter,
+            )?;
+            merge_rows(&mut merged, rows);
+
+            let covered = self.summary_covered_end()?;
+            let tail_start = covered.max(start_ms);
+            if tail_start <= end_ms {
+                let tail = self.query_buckets_table(
+                    backend_id,
+                    agg_col,
+                    Some((&extra_where, &extra_params)),
+                    tail_start,
+                    end_ms,
+                    dns_filter,
+                )?;
+                merge_rows(&mut merged, tail);
+            }
+        } else {
+            let rows = self.query_buckets_table(
+                backend_id,
+                agg_col,
+                Some((&extra_where, &extra_params)),
+                start_ms,
+                end_ms,
+                dns_filter,
+            )?;
+            merge_rows(&mut merged, rows);
+        }
+
+        for e in buffer {
+            if !entry_matches_common(e, backend_id, start_ms, end_ms, dns_filter) {
+                continue;
+            }
+            let matches_primary = if dim == Dimension::Host && domain_grouping && !is_ip {
+                e.host == primary_label || e.host.ends_with(&format!(".{primary_label}"))
+            } else {
+                entry_dim_value(e, dim) == primary_label
+            };
+            if !matches_primary {
+                continue;
+            }
+            let val = if agg_col == "process" {
+                &e.process
+            } else {
+                &e.host
+            };
+            if !val.is_empty() {
+                merge_one(&mut merged, val.clone(), e.upload, e.download, e.hit_count);
+            }
+        }
+
+        Ok(sort_rows(merged))
+    }
+
+    pub fn query_overview(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: i64,
+        end_ms: i64,
+        use_summary: bool,
+        domain_grouping: bool,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<OverviewStats> {
+        let dns_rows = self.query_aggregate(
+            backend_id,
+            Dimension::DnsMode,
+            start_ms,
+            end_ms,
+            use_summary,
+            "",
+            false,
+            buffer,
+        )?;
+        let mut stats = OverviewStats::default();
+        for r in &dns_rows {
+            stats.total_upload += r.upload;
+            stats.total_download += r.download;
+            stats.total_bytes += r.total;
+            match r.label.as_str() {
+                DNS_MODE_FAKE_IP => {
+                    stats.fake_ip_upload += r.upload;
+                    stats.fake_ip_download += r.download;
+                    stats.fake_ip_bytes += r.total;
+                }
+                DNS_MODE_FAKE_IP_UNRESOLVED => {
+                    stats.fake_ip_upload += r.upload;
+                    stats.fake_ip_download += r.download;
+                    stats.fake_ip_bytes += r.total;
+                    stats.unresolved_fake_ip_bytes += r.total;
+                }
+                _ => {
+                    stats.normal_bytes += r.total;
+                }
+            }
+        }
+        if stats.total_bytes > 0 {
+            stats.fake_ip_ratio = stats.fake_ip_bytes as f64 / stats.total_bytes as f64;
+        }
+        stats.process_count = self
+            .query_aggregate(
+                backend_id,
+                Dimension::Process,
+                start_ms,
+                end_ms,
+                use_summary,
+                "",
+                false,
+                buffer,
+            )?
+            .len();
+        stats.host_count = self
+            .query_aggregate(
+                backend_id,
+                Dimension::Host,
+                start_ms,
+                end_ms,
+                use_summary,
+                "",
+                domain_grouping,
+                buffer,
+            )?
+            .len();
+        stats.outbound_count = self
+            .query_aggregate(
+                backend_id,
+                Dimension::Outbound,
+                start_ms,
+                end_ms,
+                use_summary,
+                "",
+                false,
+                buffer,
+            )?
+            .len();
+        stats.source_ip_count = self
+            .query_aggregate(
+                backend_id,
+                Dimension::SourceIp,
+                start_ms,
+                end_ms,
+                use_summary,
+                "",
+                false,
+                buffer,
+            )?
+            .len();
+        stats.rule_count = self
+            .query_aggregate(
+                backend_id,
+                Dimension::Rule,
+                start_ms,
+                end_ms,
+                use_summary,
+                "",
+                false,
+                buffer,
+            )?
+            .len();
+        Ok(stats)
+    }
+
+    pub fn query_trend(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: i64,
+        end_ms: i64,
+        mut bucket_ms: i64,
+        use_summary: bool,
+        dns_filter: &str,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<Vec<TrendPoint>> {
+        if bucket_ms <= 0 {
+            return Err(anyhow!("bucket_ms must be positive"));
+        }
+        let mut effective_start = start_ms;
+        if effective_start <= 0 {
+            let earliest = self.earliest_ts(backend_id, buffer)?;
+            if earliest == 0 {
+                return Ok(Vec::new());
+            }
+            effective_start = earliest;
+            if end_ms - effective_start > 365 * DAILY_BUCKET_MS && bucket_ms < 7 * DAILY_BUCKET_MS {
+                bucket_ms = 7 * DAILY_BUCKET_MS;
+            } else if bucket_ms < DAILY_BUCKET_MS {
+                bucket_ms = DAILY_BUCKET_MS;
+            }
+        }
+
+        let mut map: HashMap<i64, TrendPoint> = HashMap::new();
+        if use_summary {
+            let conn = self.conn.lock();
+            let mut where_parts = vec![
+                "dimension = 'total'".to_string(),
+                "day_end > ?".to_string(),
+                "day_start <= ?".to_string(),
+            ];
+            let mut vals: Vec<rusqlite::types::Value> = vec![
+                bucket_ms.into(),
+                bucket_ms.into(),
+                effective_start.into(),
+                end_ms.into(),
+            ];
+            append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+            let sql = format!(
+                "SELECT ((day_start / ?) * ?) AS b, COALESCE(SUM(upload), 0), COALESCE(SUM(download), 0)
+                 FROM traffic_daily WHERE {} GROUP BY b ORDER BY b ASC",
+                where_parts.join(" AND ")
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(vals), |r| {
+                Ok(TrendPoint {
+                    timestamp: r.get(0)?,
+                    upload: r.get(1)?,
+                    download: r.get(2)?,
+                })
+            })?;
+            for row in rows {
+                let p = row?;
+                merge_trend(&mut map, p);
+            }
+            drop(stmt);
+            drop(conn);
+
+            let covered = self.summary_covered_end()?;
+            let tail_start = covered.max(effective_start);
+            if tail_start <= end_ms {
+                for p in
+                    self.query_trend_buckets(backend_id, tail_start, end_ms, bucket_ms, dns_filter)?
+                {
+                    merge_trend(&mut map, p);
+                }
+            }
+        } else {
+            for p in self.query_trend_buckets(
+                backend_id,
+                effective_start,
+                end_ms,
+                bucket_ms,
+                dns_filter,
+            )? {
+                merge_trend(&mut map, p);
+            }
+        }
+
+        for e in buffer {
+            if !entry_matches_common(e, backend_id, effective_start, end_ms, dns_filter) {
+                continue;
+            }
+            let ts = (e.bucket_start / bucket_ms) * bucket_ms;
+            merge_trend(
+                &mut map,
+                TrendPoint {
+                    timestamp: ts,
+                    upload: e.upload,
+                    download: e.download,
+                },
+            );
+        }
+
+        let aligned_start = (effective_start / bucket_ms) * bucket_ms;
+        let mut points = Vec::new();
+        let mut t = aligned_start;
+        while t <= end_ms {
+            points.push(map.remove(&t).unwrap_or(TrendPoint {
+                timestamp: t,
+                upload: 0,
+                download: 0,
+            }));
+            t += bucket_ms;
+        }
+        Ok(points)
+    }
+
+    fn query_trend_buckets(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: i64,
+        end_ms: i64,
+        bucket_ms: i64,
+        dns_filter: &str,
+    ) -> Result<Vec<TrendPoint>> {
+        let conn = self.conn.lock();
+        let mut where_parts = vec![
+            "bucket_end > ?".to_string(),
+            "bucket_start <= ?".to_string(),
+        ];
+        let mut vals: Vec<rusqlite::types::Value> = vec![
+            bucket_ms.into(),
+            bucket_ms.into(),
+            start_ms.into(),
+            end_ms.into(),
+        ];
+        append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+        let sql = format!(
+            "SELECT ((bucket_start / ?) * ?) AS b, COALESCE(SUM(upload), 0), COALESCE(SUM(download), 0)
+             FROM traffic_buckets WHERE {} GROUP BY b ORDER BY b ASC",
+            where_parts.join(" AND ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(vals), |r| {
+            Ok(TrendPoint {
+                timestamp: r.get(0)?,
+                upload: r.get(1)?,
+                download: r.get(2)?,
+            })
+        })?;
+        let mut pts = Vec::new();
+        for row in rows {
+            pts.push(row?);
+        }
+        Ok(pts)
+    }
+
+    fn earliest_ts(&self, backend_id: Option<i64>, buffer: &[TrafficBucketEntry]) -> Result<i64> {
+        let mut min_ts = 0i64;
+        let mut update = |v: i64| {
+            if v > 0 && (min_ts == 0 || v < min_ts) {
+                min_ts = v;
+            }
+        };
+        let conn = self.conn.lock();
+        let sum_min: Option<i64> = if let Some(bid) = backend_id {
+            conn.query_row(
+                "SELECT MIN(day_start) FROM traffic_daily WHERE backend_id = ?1",
+                params![bid],
+                |r| r.get(0),
+            )?
+        } else {
+            conn.query_row("SELECT MIN(day_start) FROM traffic_daily", [], |r| r.get(0))?
+        };
+        if let Some(v) = sum_min {
+            update(v);
+        }
+        let det_min: Option<i64> = if let Some(bid) = backend_id {
+            conn.query_row(
+                "SELECT MIN(bucket_start) FROM traffic_buckets WHERE backend_id = ?1",
+                params![bid],
+                |r| r.get(0),
+            )?
+        } else {
+            conn.query_row("SELECT MIN(bucket_start) FROM traffic_buckets", [], |r| {
+                r.get(0)
+            })?
+        };
+        if let Some(v) = det_min {
+            update(v);
+        }
+        for e in buffer {
+            if backend_id.is_none() || backend_id == Some(e.backend_id) {
+                update(e.bucket_start);
+            }
+        }
+        Ok(min_ts)
+    }
+
+    fn query_buckets_table(
+        &self,
+        backend_id: Option<i64>,
+        group_col: &str,
+        extra: Option<(&str, &[rusqlite::types::Value])>,
+        start_ms: i64,
+        end_ms: i64,
+        dns_filter: &str,
+    ) -> Result<Vec<AggregatedRow>> {
+        let conn = self.conn.lock();
+        let mut where_parts = vec![
+            "bucket_end > ?".to_string(),
+            "bucket_start <= ?".to_string(),
+        ];
+        let mut vals: Vec<rusqlite::types::Value> = vec![start_ms.into(), end_ms.into()];
+        append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+        if let Some((clause, extra_vals)) = extra {
+            where_parts.push(clause.to_string());
+            vals.extend(extra_vals.iter().cloned());
+        }
+        let sql = format!(
+            "SELECT {group_col}, COALESCE(SUM(upload),0), COALESCE(SUM(download),0),
+                    COALESCE(SUM(upload + download),0), COALESCE(SUM(hit_count),0)
+             FROM traffic_buckets
+             WHERE {}
+             GROUP BY {group_col}
+             ORDER BY 4 DESC, 1 ASC",
+            where_parts.join(" AND ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(vals), |r| {
+            Ok(AggregatedRow {
+                label: r.get(0)?,
+                upload: r.get(1)?,
+                download: r.get(2)?,
+                total: r.get(3)?,
+                count: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    fn query_daily_table(
+        &self,
+        backend_id: Option<i64>,
+        dim: &str,
+        label_col: &str,
+        extra: Option<(&str, &[rusqlite::types::Value])>,
+        start_ms: i64,
+        end_ms: i64,
+        dns_filter: &str,
+    ) -> Result<Vec<AggregatedRow>> {
+        let conn = self.conn.lock();
+        let mut where_parts = vec![
+            "dimension = ?".to_string(),
+            "day_end > ?".to_string(),
+            "day_start <= ?".to_string(),
+        ];
+        let mut vals: Vec<rusqlite::types::Value> =
+            vec![dim.to_string().into(), start_ms.into(), end_ms.into()];
+        append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+        if let Some((clause, extra_vals)) = extra {
+            where_parts.push(clause.to_string());
+            vals.extend(extra_vals.iter().cloned());
+        }
+        let sql = format!(
+            "SELECT {label_col}, COALESCE(SUM(upload),0), COALESCE(SUM(download),0),
+                    COALESCE(SUM(upload + download),0), COALESCE(SUM(hit_count),0)
+             FROM traffic_daily
+             WHERE {}
+             GROUP BY {label_col}
+             ORDER BY 4 DESC, 1 ASC",
+            where_parts.join(" AND ")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(vals), |r| {
+            Ok(AggregatedRow {
+                label: r.get(0)?,
+                upload: r.get(1)?,
+                download: r.get(2)?,
+                total: r.get(3)?,
+                count: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+}
+
+fn append_backend_and_dns(
+    where_parts: &mut Vec<String>,
+    vals: &mut Vec<rusqlite::types::Value>,
+    backend_id: Option<i64>,
+    dns_filter: &str,
+) {
+    if let Some(bid) = backend_id
+        && bid > 0
+    {
+        where_parts.push("backend_id = ?".into());
+        vals.push(bid.into());
+    }
+    match dns_filter.trim().to_ascii_lowercase().as_str() {
+        "" | "all" => {}
+        DNS_MODE_FAKE_IP => {
+            where_parts.push("dns_mode IN (?, ?)".into());
+            vals.push(DNS_MODE_FAKE_IP.to_string().into());
+            vals.push(DNS_MODE_FAKE_IP_UNRESOLVED.to_string().into());
+        }
+        other => {
+            where_parts.push("dns_mode = ?".into());
+            vals.push(other.to_string().into());
+        }
+    }
+}
+
+fn entry_matches_common(
+    e: &TrafficBucketEntry,
+    backend_id: Option<i64>,
+    start_ms: i64,
+    end_ms: i64,
+    dns_filter: &str,
+) -> bool {
+    if let Some(bid) = backend_id
+        && bid > 0
+        && e.backend_id != bid
+    {
+        return false;
+    }
+    if !(e.bucket_end > start_ms && e.bucket_start <= end_ms) {
+        return false;
+    }
+    match dns_filter.trim().to_ascii_lowercase().as_str() {
+        "" | "all" => true,
+        DNS_MODE_FAKE_IP => mihomo::is_fake_ip_mode(&e.dns_mode),
+        other => e.dns_mode == other,
+    }
+}
+
+fn entry_dim_value(e: &TrafficBucketEntry, dim: Dimension) -> String {
+    match dim {
+        Dimension::Process => e.process.clone(),
+        Dimension::Host => e.host.clone(),
+        Dimension::Outbound => e.outbound.clone(),
+        Dimension::Rule => e.rule_group.clone(),
+        Dimension::SourceIp => e.source_ip.clone(),
+        Dimension::DnsMode => e.dns_mode.clone(),
+    }
+}
+
+fn merge_one(
+    map: &mut HashMap<String, AggregatedRow>,
+    label: String,
+    upload: i64,
+    download: i64,
+    count: i64,
+) {
+    let entry = map.entry(label.clone()).or_insert(AggregatedRow {
+        label,
+        upload: 0,
+        download: 0,
+        total: 0,
+        count: 0,
+    });
+    entry.upload += upload;
+    entry.download += download;
+    entry.total += upload + download;
+    entry.count += count;
+}
+
+fn merge_rows(map: &mut HashMap<String, AggregatedRow>, rows: Vec<AggregatedRow>) {
+    for r in rows {
+        merge_one(map, r.label, r.upload, r.download, r.count);
+    }
+}
+
+fn sort_rows(map: HashMap<String, AggregatedRow>) -> Vec<AggregatedRow> {
+    let mut list: Vec<AggregatedRow> = map.into_values().collect();
+    list.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.label.cmp(&b.label)));
+    list
+}
+
+fn group_hosts(rows: Vec<AggregatedRow>) -> Vec<AggregatedRow> {
+    let mut map: HashMap<String, AggregatedRow> = HashMap::new();
+    for r in rows {
+        let key = mihomo::normalize_host(&r.label);
+        merge_one(&mut map, key, r.upload, r.download, r.count);
+    }
+    sort_rows(map)
+}
+
+fn merge_trend(map: &mut HashMap<i64, TrendPoint>, p: TrendPoint) {
+    let entry = map.entry(p.timestamp).or_insert(TrendPoint {
+        timestamp: p.timestamp,
+        upload: 0,
+        download: 0,
+    });
+    entry.upload += p.upload;
+    entry.download += p.download;
+}
+
+/// Parse optional `YYYY-MM-DD` local calendar dates into inclusive UTC millisecond bounds.
+pub fn parse_date_range_ms(start_str: &str, end_str: &str) -> Result<(Option<i64>, Option<i64>)> {
+    use chrono::{Local, NaiveDate, TimeZone};
+
+    let parse_start = |raw: &str| -> Result<Option<i64>> {
+        let t = raw.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        let d = NaiveDate::parse_from_str(t, "%Y-%m-%d")
+            .with_context(|| format!("Invalid start date '{t}' (expected YYYY-MM-DD)"))?;
+        let dt = d
+            .and_hms_opt(0, 0, 0)
+            .ok_or_else(|| anyhow!("Invalid start time"))?;
+        let local = Local
+            .from_local_datetime(&dt)
+            .earliest()
+            .ok_or_else(|| anyhow!("Cannot resolve local start date"))?;
+        Ok(Some(local.timestamp_millis()))
+    };
+
+    let parse_end = |raw: &str| -> Result<Option<i64>> {
+        let t = raw.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        let d = NaiveDate::parse_from_str(t, "%Y-%m-%d")
+            .with_context(|| format!("Invalid end date '{t}' (expected YYYY-MM-DD)"))?;
+        let dt = d
+            .and_hms_milli_opt(23, 59, 59, 999)
+            .ok_or_else(|| anyhow!("Invalid end time"))?;
+        let local = Local
+            .from_local_datetime(&dt)
+            .latest()
+            .ok_or_else(|| anyhow!("Cannot resolve local end date"))?;
+        Ok(Some(local.timestamp_millis()))
+    };
+
+    let start = parse_start(start_str)?;
+    let end = parse_end(end_str)?;
+    if let (Some(s), Some(e)) = (start, end)
+        && s > e
+    {
+        return Err(anyhow!("Start date must be on or before end date"));
+    }
+    Ok((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_flush_and_aggregate_query() {
+        let db = Storage::open_in_memory().expect("open in-memory db");
+        let b = db
+            .upsert_managed_backend("Local Mihomo", "http://127.0.0.1:9090", "")
+            .expect("upsert managed");
+        let ts = 1_700_000_000_000i64;
+        db.flush_buckets(&[
+            TrafficBucketEntry {
+                backend_id: b.id,
+                bucket_start: ts,
+                bucket_end: ts + 60_000,
+                source_ip: "127.0.0.1".into(),
+                host: "api.github.com".into(),
+                destination_ip: "140.82.112.4".into(),
+                process: "git.exe".into(),
+                outbound: "HK-01".into(),
+                chains_json: r#"["HK-01","Proxy"]"#.into(),
+                rule_group: "domain-suffix:github.com".into(),
+                dns_mode: DNS_MODE_FAKE_IP.into(),
+                network: "tcp".into(),
+                upload: 1000,
+                download: 5000,
+                hit_count: 3,
+            },
+            TrafficBucketEntry {
+                backend_id: b.id,
+                bucket_start: ts,
+                bucket_end: ts + 60_000,
+                source_ip: "127.0.0.1".into(),
+                host: "raw.github.com".into(),
+                destination_ip: "140.82.112.5".into(),
+                process: "git.exe".into(),
+                outbound: "HK-01".into(),
+                chains_json: r#"["HK-01","Proxy"]"#.into(),
+                rule_group: "domain-suffix:github.com".into(),
+                dns_mode: DNS_MODE_FAKE_IP.into(),
+                network: "tcp".into(),
+                upload: 200,
+                download: 800,
+                hit_count: 1,
+            },
+        ])
+        .expect("flush");
+
+        let hosts = db
+            .query_aggregate(
+                Some(b.id),
+                Dimension::Host,
+                ts - 1,
+                ts + 120_000,
+                false,
+                "",
+                true,
+                &[],
+            )
+            .expect("query host");
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].label, "github.com");
+        assert_eq!(hosts[0].total, 7000);
+
+        let ov = db
+            .query_overview(Some(b.id), ts - 1, ts + 120_000, false, true, &[])
+            .expect("overview");
+        assert_eq!(ov.total_bytes, 7000);
+        assert_eq!(ov.fake_ip_bytes, 7000);
+        assert!((ov.fake_ip_ratio - 1.0).abs() < 1e-6);
+
+        let (del_d, _) = db
+            .clear_traffic_range(Some(b.id), Some(ts - 1), Some(ts + 120_000))
+            .expect("clear range");
+        assert_eq!(del_d, 2);
+
+        let after = db
+            .query_overview(Some(b.id), ts - 1, ts + 120_000, false, true, &[])
+            .expect("overview after clear");
+        assert_eq!(after.total_bytes, 0);
+
+        let (s_ms, e_ms) = parse_date_range_ms("2026-01-01", "2026-01-31").expect("parse range");
+        assert!(s_ms.unwrap() < e_ms.unwrap());
+    }
+}

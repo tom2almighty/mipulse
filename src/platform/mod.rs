@@ -1,0 +1,153 @@
+#![allow(dead_code)]
+
+pub mod linux;
+pub mod macos;
+pub mod windows;
+
+use anyhow::Result;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartLevel {
+    Off,
+    Normal,
+    Admin,
+}
+
+impl AutostartLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AutostartLevel::Off => "off",
+            AutostartLevel::Normal => "normal",
+            AutostartLevel::Admin => "admin",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutostartStatus {
+    pub level: AutostartLevel,
+    pub delay_seconds: u32,
+}
+
+impl Default for AutostartStatus {
+    fn default() -> Self {
+        Self {
+            level: AutostartLevel::Off,
+            delay_seconds: 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemProxyStatus {
+    pub enabled: bool,
+    pub server: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlatformKind {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+/// Explicit capabilities declared by each platform adapter so the UI never displays
+/// broken controls on desktop environments that lack a given OS integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformCapabilities {
+    pub platform: PlatformKind,
+    pub platform_name: &'static str,
+    pub supports_system_proxy: bool,
+    pub supports_admin_autostart: bool,
+    pub supports_autostart_delay: bool,
+    pub supports_elevate_relaunch: bool,
+}
+
+/// Synchronizes OS native popup menus (e.g. Win32 tray context menu) with the app's
+/// color mode (`System` follows OS dark mode, `Light`/`Dark` force light/dark menus).
+pub fn sync_native_menu_theme(setting: crate::config::ThemeSetting) {
+    #[cfg(target_os = "windows")]
+    windows::sync_native_menu_theme(setting);
+    #[cfg(not(target_os = "windows"))]
+    let _ = setting;
+}
+
+pub trait PlatformAdapter: Send + Sync {
+    fn capabilities(&self) -> PlatformCapabilities;
+
+    // --- Process management for local Mihomo core ---
+    fn find_process_by_path(&self, exe: &Path) -> Result<Option<u32>>;
+    fn start_core_hidden(&self, exe: &Path, config_path: &Path, work_dir: &Path) -> Result<u32>;
+    fn is_process_alive(&self, pid: u32, exe: &Path) -> bool;
+    fn stop_process(&self, pid: u32, exe: &Path) -> Result<()>;
+
+    // --- System proxy ---
+    fn get_system_proxy(&self) -> Result<SystemProxyStatus>;
+    fn set_system_proxy(&self, enabled: bool, port: u16) -> Result<()>;
+
+    // --- Launch at login ---
+    fn get_autostart(&self, exe: &Path) -> Result<AutostartStatus>;
+    fn set_autostart(&self, exe: &Path, status: AutostartStatus) -> Result<()>;
+
+    // --- Privilege & desktop helpers ---
+    fn is_elevated(&self) -> bool;
+    fn relaunch_elevated(&self, exe: &Path) -> Result<()>;
+    fn open_path_or_url(&self, target: &str) -> Result<()> {
+        open::that(target)?;
+        Ok(())
+    }
+}
+
+pub fn current_platform() -> Box<dyn PlatformAdapter> {
+    #[cfg(target_os = "windows")]
+    {
+        Box::new(windows::WindowsPlatform)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos::MacOsPlatform)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Box::new(linux::LinuxPlatform)
+    }
+}
+
+pub fn proxy_env_snippet(shell: &str, port: u16) -> String {
+    let addr = format!("http://127.0.0.1:{port}");
+    match shell {
+        "powershell" => format!(
+            "$env:HTTP_PROXY=\"{addr}\"; $env:HTTPS_PROXY=\"{addr}\"; $env:ALL_PROXY=\"socks5://127.0.0.1:{port}\""
+        ),
+        "cmd" => format!(
+            "set HTTP_PROXY={addr} && set HTTPS_PROXY={addr} && set ALL_PROXY=socks5://127.0.0.1:{port}"
+        ),
+        _ => format!(
+            "export http_proxy={addr} https_proxy={addr} all_proxy=socks5://127.0.0.1:{port}"
+        ),
+    }
+}
+
+pub fn proxy_server_targets_port(server: &str, port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    for part in server.split(';') {
+        let mut entry = part.trim();
+        if let Some((_, rhs)) = entry.split_once('=') {
+            entry = rhs.trim();
+        }
+        if let Some((host, p_str)) = entry.rsplit_once(':')
+            && p_str.parse::<u16>().ok() == Some(port)
+        {
+            let h = host
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_ascii_lowercase();
+            if matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1") {
+                return true;
+            }
+        }
+    }
+    false
+}

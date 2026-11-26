@@ -1,0 +1,609 @@
+#![allow(dead_code)]
+
+use crate::collector::CollectorService;
+use crate::config::{self, AppConfig, AppPaths, ProfileConfig, ProfileKind};
+use crate::mihomo::{self, MihomoClient, YamlConnection};
+use crate::platform::{
+    self, AutostartStatus, PlatformAdapter, PlatformCapabilities, SystemProxyStatus,
+};
+use anyhow::{Context, Result, anyhow};
+use parking_lot::RwLock;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+const DEFAULT_MIHOMO_UA: &str = "clash.meta";
+const MAX_REMOTE_YAML_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct CoreSnapshot {
+    pub running: bool,
+    pub pid: u32,
+    pub tun_enabled: Option<bool>,
+    pub proxy_enabled: bool,
+    pub proxy_server: String,
+    pub proxy_port: u16,
+    pub proxy_targets_core: bool,
+    pub mode: String,
+    pub version: String,
+    pub web_url: Option<String>,
+    pub endpoint: String,
+    pub active_yaml_path: Option<PathBuf>,
+    pub autostart: AutostartStatus,
+    pub is_elevated: bool,
+    pub notice: String,
+    pub last_error: String,
+    pub capabilities: PlatformCapabilities,
+}
+
+struct PreparedSource {
+    yaml_path: PathBuf,
+    connection: YamlConnection,
+    warning: String,
+}
+
+struct CoreState {
+    pid: u32,
+    owned_pid: u32,
+    active_exe: PathBuf,
+    active_yaml: Option<PathBuf>,
+    connection: Option<YamlConnection>,
+    tun_enabled: Option<bool>,
+    proxy: SystemProxyStatus,
+    autostart: AutostartStatus,
+    mode: String,
+    version: String,
+    notice: String,
+    last_error: String,
+}
+
+#[derive(Clone)]
+pub struct CoreManager {
+    paths: AppPaths,
+    config: Arc<RwLock<AppConfig>>,
+    platform: Arc<Box<dyn PlatformAdapter>>,
+    client: MihomoClient,
+    collector: CollectorService,
+    state: Arc<RwLock<CoreState>>,
+}
+
+impl CoreManager {
+    pub fn new(
+        paths: AppPaths,
+        config: Arc<RwLock<AppConfig>>,
+        platform: Arc<Box<dyn PlatformAdapter>>,
+        client: MihomoClient,
+        collector: CollectorService,
+    ) -> Self {
+        let autostart = platform.get_autostart(&paths.exe_path).unwrap_or_default();
+        let proxy = platform.get_system_proxy().unwrap_or_default();
+        let state = CoreState {
+            pid: 0,
+            owned_pid: 0,
+            active_exe: PathBuf::new(),
+            active_yaml: None,
+            connection: None,
+            tun_enabled: None,
+            proxy,
+            autostart,
+            mode: String::new(),
+            version: String::new(),
+            notice: String::new(),
+            last_error: String::new(),
+        };
+        Self {
+            paths,
+            config,
+            platform,
+            client,
+            collector,
+            state: Arc::new(RwLock::new(state)),
+        }
+    }
+
+    pub fn capabilities(&self) -> PlatformCapabilities {
+        self.platform.capabilities()
+    }
+
+    pub fn config(&self) -> AppConfig {
+        self.config.read().clone()
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    pub fn snapshot(&self) -> CoreSnapshot {
+        let st = self.state.read();
+        let proxy_port = st.connection.as_ref().map(|c| c.proxy_port).unwrap_or(0);
+        let endpoint = st
+            .connection
+            .as_ref()
+            .map(|c| c.endpoint.clone())
+            .unwrap_or_default();
+        let web_url = st.connection.as_ref().and_then(|c| c.web_url());
+        let proxy_targets_core =
+            st.proxy.enabled && platform::proxy_server_targets_port(&st.proxy.server, proxy_port);
+
+        CoreSnapshot {
+            running: st.pid != 0,
+            pid: st.pid,
+            tun_enabled: st.tun_enabled,
+            proxy_enabled: st.proxy.enabled,
+            proxy_server: st.proxy.server.clone(),
+            proxy_port,
+            proxy_targets_core,
+            mode: st.mode.clone(),
+            version: st.version.clone(),
+            web_url,
+            endpoint,
+            active_yaml_path: st.active_yaml.clone(),
+            autostart: st.autostart.clone(),
+            is_elevated: self.platform.is_elevated(),
+            notice: st.notice.clone(),
+            last_error: st.last_error.clone(),
+            capabilities: self.platform.capabilities(),
+        }
+    }
+
+    pub async fn boot(&self) {
+        self.refresh_os_state();
+        let cfg = self.config();
+        if !cfg.has_managed_core_configured() {
+            return;
+        }
+        let exe = config::resolve_path(&self.paths.base_dir, &cfg.core.path);
+        let existing = self.platform.find_process_by_path(&exe).ok().flatten();
+        if (cfg.core.auto_start_core || existing.is_some())
+            && let Err(err) = self.start_core().await
+        {
+            tracing::warn!("boot managed core: {err}");
+            self.state.write().last_error = err.to_string();
+        }
+    }
+
+    pub fn refresh_os_state(&self) {
+        let proxy = self.platform.get_system_proxy().unwrap_or_default();
+        let autostart = self
+            .platform
+            .get_autostart(&self.paths.exe_path)
+            .unwrap_or_default();
+        let mut st = self.state.write();
+        st.proxy = proxy;
+        st.autostart = autostart;
+    }
+
+    pub async fn refresh_live_status(&self) {
+        self.refresh_os_state();
+        let cfg = self.config();
+        let exe = config::resolve_path(&self.paths.base_dir, &cfg.core.path);
+
+        let (pid, conn) = {
+            let mut st = self.state.write();
+            if st.pid != 0 && !self.platform.is_process_alive(st.pid, &st.active_exe) {
+                st.pid = 0;
+                st.owned_pid = 0;
+                st.tun_enabled = None;
+            }
+            if st.pid == 0
+                && !cfg.core.path.trim().is_empty()
+                && let Ok(Some(found)) = self.platform.find_process_by_path(&exe)
+            {
+                st.pid = found;
+                st.owned_pid = 0;
+                st.active_exe = exe.clone();
+            }
+            (st.pid, st.connection.clone())
+        };
+
+        if pid == 0 {
+            return;
+        }
+
+        let conn = match conn {
+            Some(c) => c,
+            None => match self.prepare_source(&cfg, true).await {
+                Ok(src) => {
+                    self.apply_prepared_source(&src);
+                    src.connection
+                }
+                Err(_) => return,
+            },
+        };
+
+        if conn.endpoint.is_empty() {
+            return;
+        }
+        let ctrl = conn.controller_settings();
+        if let Ok(kc) = self.client.get_configs(&ctrl).await {
+            let mut st = self.state.write();
+            st.tun_enabled = Some(kc.tun.enable);
+            st.mode = kc.mode;
+            if kc.mixed_port > 0
+                && let Some(c) = st.connection.as_mut()
+            {
+                c.proxy_port = kc.mixed_port;
+            }
+        }
+        if let Ok(ver) = self.client.get_version(&ctrl).await {
+            self.state.write().version = ver.version;
+        }
+    }
+
+    pub async fn start_core(&self) -> Result<()> {
+        let cfg = self.config();
+        cfg.validate_core(&self.paths.base_dir)?;
+        let exe = config::resolve_path(&self.paths.base_dir, &cfg.core.path);
+        let existing_pid = self.platform.find_process_by_path(&exe)?;
+        let src = self.prepare_source(&cfg, existing_pid.is_some()).await?;
+        self.apply_prepared_source(&src);
+
+        let (pid, owned) = if let Some(p) = existing_pid {
+            (p, 0)
+        } else {
+            let work_dir = exe
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.paths.base_dir.clone());
+            let spawned = self
+                .platform
+                .start_core_hidden(&exe, &src.yaml_path, &work_dir)?;
+            (spawned, spawned)
+        };
+
+        {
+            let mut st = self.state.write();
+            st.pid = pid;
+            st.owned_pid = owned;
+            st.active_exe = exe.clone();
+            st.notice = src.warning.clone();
+            st.last_error.clear();
+        }
+
+        if !src.connection.endpoint.is_empty() {
+            // Wait up to 15s for controller API readiness
+            let ctrl = src.connection.controller_settings();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            while tokio::time::Instant::now() < deadline {
+                if !self.platform.is_process_alive(pid, &exe) {
+                    self.state.write().pid = 0;
+                    return Err(anyhow!("Mihomo process exited immediately after start"));
+                }
+                if let Ok(kc) = self.client.get_configs(&ctrl).await {
+                    let ver = self.client.get_version(&ctrl).await.ok();
+                    let mut st = self.state.write();
+                    st.tun_enabled = Some(kc.tun.enable);
+                    st.mode = kc.mode;
+                    if let Some(v) = ver {
+                        st.version = v.version;
+                    }
+                    if owned != 0
+                        && src.connection.tun_enabled
+                        && !self.platform.is_elevated()
+                        && !kc.tun.enable
+                    {
+                        let locale = crate::i18n::Locale::resolve(self.config().ui.language);
+                        let hint = crate::i18n::strings(locale)
+                            .tun_privilege_hint(self.platform.capabilities().platform);
+                        st.notice = hint.to_string();
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            // Auto-sync managed backend into traffic collector!
+            let _ = self.collector.sync_managed_backend(
+                "Local Mihomo",
+                &src.connection.endpoint,
+                &src.connection.secret,
+            );
+        }
+
+        Ok(())
+    }
+
+    pub async fn stop_core(&self, disable_proxy_if_targeted: bool) -> Result<()> {
+        let snap = self.snapshot();
+        if disable_proxy_if_targeted && snap.proxy_targets_core {
+            let _ = self.platform.set_system_proxy(false, 0);
+        }
+
+        let cfg = self.config();
+        let (pid, exe) = {
+            let st = self.state.read();
+            let exe = if !st.active_exe.as_os_str().is_empty() {
+                st.active_exe.clone()
+            } else {
+                config::resolve_path(&self.paths.base_dir, &cfg.core.path)
+            };
+            let pid = if st.pid != 0 {
+                st.pid
+            } else {
+                self.platform.find_process_by_path(&exe)?.unwrap_or(0)
+            };
+            (pid, exe)
+        };
+
+        if pid != 0 {
+            self.platform.stop_process(pid, &exe)?;
+        }
+
+        {
+            let mut st = self.state.write();
+            st.pid = 0;
+            st.owned_pid = 0;
+            st.tun_enabled = None;
+            st.notice.clear();
+            st.last_error.clear();
+        }
+        self.refresh_os_state();
+        Ok(())
+    }
+
+    pub async fn restart_core(&self) -> Result<()> {
+        let cfg = self.config();
+        cfg.validate_core(&self.paths.base_dir)?;
+        // Download remote YAML first before stopping running core
+        let src = self.prepare_source(&cfg, false).await?;
+        self.stop_core(false).await?;
+        self.apply_prepared_source(&src);
+        self.start_core().await
+    }
+
+    pub async fn toggle_system_proxy(&self) -> Result<()> {
+        let cur = self.platform.get_system_proxy()?;
+        if cur.enabled {
+            self.platform.set_system_proxy(false, 0)?;
+        } else {
+            let port = self.resolve_proxy_port().await?;
+            self.platform.set_system_proxy(true, port)?;
+        }
+        self.refresh_os_state();
+        Ok(())
+    }
+
+    pub async fn toggle_tun(&self) -> Result<()> {
+        let (running, ctrl, cur_tun) = {
+            let st = self.state.read();
+            let ctrl = st
+                .connection
+                .as_ref()
+                .map(|c| c.controller_settings())
+                .filter(|c| !c.url.is_empty());
+            (st.pid != 0, ctrl, st.tun_enabled)
+        };
+        if !running {
+            return Err(anyhow!("Start Mihomo core before toggling TUN"));
+        }
+        let ctrl = ctrl.ok_or_else(|| anyhow!("No external-controller configured in YAML"))?;
+        let target = !cur_tun.unwrap_or(false);
+        self.client.patch_tun(&ctrl, target).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Ok(kc) = self.client.get_configs(&ctrl).await {
+            self.state.write().tun_enabled = Some(kc.tun.enable);
+            if target && !kc.tun.enable {
+                let locale = crate::i18n::Locale::resolve(self.config().ui.language);
+                let hint = crate::i18n::strings(locale)
+                    .tun_privilege_hint(self.platform.capabilities().platform);
+                return Err(anyhow!("{hint}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_autostart(&self, status: AutostartStatus) -> Result<()> {
+        self.platform
+            .set_autostart(&self.paths.exe_path, status.clone())?;
+        self.state.write().autostart = status;
+        Ok(())
+    }
+
+    pub fn relaunch_elevated(&self) -> Result<()> {
+        self.platform.relaunch_elevated(&self.paths.exe_path)
+    }
+
+    pub fn save_config(&self, mut next: AppConfig) -> Result<()> {
+        next.normalize();
+        next.save(&self.paths.config_path)?;
+        prune_remote_profile_cache(&self.paths.profile_cache_dir, &next);
+        self.collector.update_monitor_config(next.monitor.clone());
+        *self.config.write() = next;
+        Ok(())
+    }
+
+    pub async fn switch_profile(&self, name: &str) -> Result<()> {
+        let mut cfg = self.config();
+        if !cfg.profiles.contains_key(name) {
+            return Err(anyhow!("Profile '{name}' not found"));
+        }
+        cfg.core.active_profile = name.to_string();
+        self.save_config(cfg)?;
+        if self.snapshot().running {
+            self.restart_core().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_proxy_port(&self) -> Result<u16> {
+        if let Some(p) = self
+            .state
+            .read()
+            .connection
+            .as_ref()
+            .map(|c| c.proxy_port)
+            .filter(|&p| p > 0)
+        {
+            return Ok(p);
+        }
+        let cfg = self.config();
+        let src = self.prepare_source(&cfg, true).await?;
+        if src.connection.proxy_port == 0 {
+            return Err(anyhow!("No mixed-port or http port found in active YAML"));
+        }
+        Ok(src.connection.proxy_port)
+    }
+
+    pub fn active_yaml_path(&self) -> Option<PathBuf> {
+        if let Some(p) = self.state.read().active_yaml.clone()
+            && p.exists()
+        {
+            return Some(p);
+        }
+        let cfg = self.config();
+        let profile = cfg.active_profile()?;
+        match profile.kind {
+            ProfileKind::Local => {
+                let p = profile.resolve_local_path(&self.paths.base_dir);
+                if p.exists() { Some(p) } else { None }
+            }
+            ProfileKind::Url => {
+                let p = self
+                    .paths
+                    .profile_cache_dir
+                    .join(remote_cache_filename(&profile.url));
+                if p.exists() { Some(p) } else { None }
+            }
+        }
+    }
+
+    pub fn copy_proxy_env_to_clipboard(&self, shell: &str) -> Result<String> {
+        let port = self
+            .state
+            .read()
+            .connection
+            .as_ref()
+            .map(|c| c.proxy_port)
+            .filter(|&p| p > 0)
+            .unwrap_or(7890);
+        let snippet = platform::proxy_env_snippet(shell, port);
+        let mut cb = arboard::Clipboard::new().context("Open system clipboard")?;
+        cb.set_text(snippet.clone())
+            .context("Write clipboard text")?;
+        Ok(snippet)
+    }
+
+    fn apply_prepared_source(&self, src: &PreparedSource) {
+        let mut st = self.state.write();
+        st.active_yaml = Some(src.yaml_path.clone());
+        st.connection = Some(src.connection.clone());
+    }
+
+    async fn prepare_source(&self, cfg: &AppConfig, cached_only: bool) -> Result<PreparedSource> {
+        let profile = cfg
+            .active_profile()
+            .ok_or_else(|| anyhow!("No active profile selected"))?;
+        match profile.kind {
+            ProfileKind::Local => {
+                let path = profile.resolve_local_path(&self.paths.base_dir);
+                let data = std::fs::read(&path)
+                    .with_context(|| format!("Read local YAML: {}", path.display()))?;
+                let conn = mihomo::read_yaml_connection(&data)?;
+                Ok(PreparedSource {
+                    yaml_path: path,
+                    connection: conn,
+                    warning: String::new(),
+                })
+            }
+            ProfileKind::Url => self.prepare_remote_source(profile, cached_only).await,
+        }
+    }
+
+    async fn prepare_remote_source(
+        &self,
+        profile: &ProfileConfig,
+        cached_only: bool,
+    ) -> Result<PreparedSource> {
+        let cache_path = self
+            .paths
+            .profile_cache_dir
+            .join(remote_cache_filename(&profile.url));
+        let mut warning = String::new();
+        let mut fresh_data: Option<Vec<u8>> = None;
+
+        if !cached_only {
+            let ua = std::fs::read(&cache_path)
+                .ok()
+                .and_then(|b| mihomo::read_yaml_connection(&b).ok())
+                .map(|c| c.global_ua)
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| DEFAULT_MIHOMO_UA.to_string());
+
+            match download_remote_yaml(&profile.url, &ua).await {
+                Ok(bytes) => {
+                    if let Err(parse_err) = mihomo::read_yaml_connection(&bytes) {
+                        warning =
+                            format!("Remote YAML invalid ({parse_err}); falling back to cache");
+                    } else if let Err(write_err) = config::atomic_write(&cache_path, &bytes) {
+                        warning = format!("Write cache failed ({write_err}); using cached copy");
+                    } else {
+                        fresh_data = Some(bytes);
+                    }
+                }
+                Err(err) => {
+                    warning = format!("Remote profile download failed ({err}); using cached copy");
+                }
+            }
+        }
+
+        let data = match fresh_data {
+            Some(b) => b,
+            None => std::fs::read(&cache_path).with_context(|| {
+                if warning.is_empty() {
+                    format!("Remote profile not cached yet: {}", profile.url)
+                } else {
+                    format!("{warning}, and no cached YAML available")
+                }
+            })?,
+        };
+
+        let conn = mihomo::read_yaml_connection(&data)?;
+        Ok(PreparedSource {
+            yaml_path: cache_path,
+            connection: conn,
+            warning,
+        })
+    }
+}
+
+fn remote_cache_filename(url: &str) -> String {
+    let digest = Sha256::digest(url.trim().as_bytes());
+    format!("{}.yaml", hex::encode(&digest[..16]))
+}
+
+fn prune_remote_profile_cache(cache_dir: &Path, cfg: &AppConfig) {
+    let keep: HashSet<String> = cfg
+        .profiles
+        .values()
+        .filter(|p| p.kind == ProfileKind::Url && !p.url.trim().is_empty())
+        .map(|p| remote_cache_filename(&p.url))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".yaml") && name.len() == 37 && !keep.contains(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+async fn download_remote_yaml(url: &str, user_agent: &str) -> Result<Vec<u8>> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let resp = client
+        .get(url.trim())
+        .header(reqwest::header::USER_AGENT, user_agent)
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = resp.bytes().await?;
+    if bytes.len() > MAX_REMOTE_YAML_BYTES {
+        return Err(anyhow!("Remote YAML exceeds 16 MiB safety limit"));
+    }
+    Ok(bytes.to_vec())
+}
