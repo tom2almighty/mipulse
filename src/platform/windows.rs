@@ -25,6 +25,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Memory::{
+    SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_SZ, RegCloseKey,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -35,7 +38,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SW_SHOWNORMAL};
 use windows::core::{PCSTR, PCWSTR, PWSTR};
 
 const INTERNET_SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
@@ -64,6 +67,30 @@ pub fn sync_native_menu_theme(setting: ThemeSetting) {
             let flush_menu_themes: unsafe extern "system" fn() = std::mem::transmute(proc);
             flush_menu_themes();
         }
+    }
+}
+
+/// Returns the exact native small-icon dimension (`SM_CXSMICON`) for the current Windows DPI
+/// (e.g. 16px at 100%, 20px at 125%, 24px at 150%, 32px at 200%) so tray icons render 1:1
+/// without blurry OS downscaling.
+pub fn tray_icon_size() -> u32 {
+    let px = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    if (16..=64).contains(&px) {
+        px as u32
+    } else {
+        32
+    }
+}
+
+/// Advises Windows to trim idle pages from the process working set when the main GUI window closes.
+pub fn trim_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
     }
 }
 

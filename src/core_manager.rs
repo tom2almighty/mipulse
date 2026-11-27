@@ -6,6 +6,7 @@ use crate::mihomo::{self, MihomoClient, YamlConnection};
 use crate::platform::{
     self, AutostartStatus, PlatformAdapter, PlatformCapabilities, SystemProxyStatus,
 };
+use crate::storage::Storage;
 use anyhow::{Context, Result, anyhow};
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
@@ -63,6 +64,7 @@ struct CoreState {
 pub struct CoreManager {
     paths: AppPaths,
     config: Arc<RwLock<AppConfig>>,
+    storage: Storage,
     platform: Arc<Box<dyn PlatformAdapter>>,
     client: MihomoClient,
     collector: CollectorService,
@@ -73,6 +75,7 @@ impl CoreManager {
     pub fn new(
         paths: AppPaths,
         config: Arc<RwLock<AppConfig>>,
+        storage: Storage,
         platform: Arc<Box<dyn PlatformAdapter>>,
         client: MihomoClient,
         collector: CollectorService,
@@ -96,6 +99,7 @@ impl CoreManager {
         Self {
             paths,
             config,
+            storage,
             platform,
             client,
             collector,
@@ -232,8 +236,17 @@ impl CoreManager {
         }
     }
 
+    fn i18n(&self) -> &'static crate::i18n::Strings {
+        let locale = crate::i18n::Locale::resolve(self.config().ui.language);
+        crate::i18n::strings(locale)
+    }
+
     pub async fn start_core(&self) -> Result<()> {
+        let s = self.i18n();
         let cfg = self.config();
+        if cfg.core.path.trim().is_empty() {
+            return Err(anyhow!("{}", s.err_core_path_empty));
+        }
         cfg.validate_core(&self.paths.base_dir)?;
         let exe = config::resolve_path(&self.paths.base_dir, &cfg.core.path);
         let existing_pid = self.platform.find_process_by_path(&exe)?;
@@ -269,7 +282,7 @@ impl CoreManager {
             while tokio::time::Instant::now() < deadline {
                 if !self.platform.is_process_alive(pid, &exe) {
                     self.state.write().pid = 0;
-                    return Err(anyhow!("Mihomo process exited immediately after start"));
+                    return Err(anyhow!("{}", s.err_core_exited));
                 }
                 if let Ok(kc) = self.client.get_configs(&ctrl).await {
                     let ver = self.client.get_version(&ctrl).await.ok();
@@ -365,6 +378,7 @@ impl CoreManager {
     }
 
     pub async fn toggle_tun(&self) -> Result<()> {
+        let s = self.i18n();
         let (running, ctrl, cur_tun) = {
             let st = self.state.read();
             let ctrl = st
@@ -375,18 +389,16 @@ impl CoreManager {
             (st.pid != 0, ctrl, st.tun_enabled)
         };
         if !running {
-            return Err(anyhow!("Start Mihomo core before toggling TUN"));
+            return Err(anyhow!("{}", s.err_start_core_before_tun));
         }
-        let ctrl = ctrl.ok_or_else(|| anyhow!("No external-controller configured in YAML"))?;
+        let ctrl = ctrl.ok_or_else(|| anyhow!("{}", s.err_no_controller_yaml))?;
         let target = !cur_tun.unwrap_or(false);
         self.client.patch_tun(&ctrl, target).await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         if let Ok(kc) = self.client.get_configs(&ctrl).await {
             self.state.write().tun_enabled = Some(kc.tun.enable);
             if target && !kc.tun.enable {
-                let locale = crate::i18n::Locale::resolve(self.config().ui.language);
-                let hint = crate::i18n::strings(locale)
-                    .tun_privilege_hint(self.platform.capabilities().platform);
+                let hint = s.tun_privilege_hint(self.platform.capabilities().platform);
                 return Err(anyhow!("{hint}"));
             }
         }
@@ -406,7 +418,7 @@ impl CoreManager {
 
     pub fn save_config(&self, mut next: AppConfig) -> Result<()> {
         next.normalize();
-        next.save(&self.paths.config_path)?;
+        self.storage.save_app_config(&next)?;
         prune_remote_profile_cache(&self.paths.profile_cache_dir, &next);
         self.collector.update_monitor_config(next.monitor.clone());
         *self.config.write() = next;
@@ -414,9 +426,10 @@ impl CoreManager {
     }
 
     pub async fn switch_profile(&self, name: &str) -> Result<()> {
+        let s = self.i18n();
         let mut cfg = self.config();
         if !cfg.profiles.contains_key(name) {
-            return Err(anyhow!("Profile '{name}' not found"));
+            return Err(anyhow!("{}", s.fmt_profile_not_found(name)));
         }
         cfg.core.active_profile = name.to_string();
         self.save_config(cfg)?;
@@ -427,6 +440,7 @@ impl CoreManager {
     }
 
     pub async fn resolve_proxy_port(&self) -> Result<u16> {
+        let s = self.i18n();
         if let Some(p) = self
             .state
             .read()
@@ -440,7 +454,7 @@ impl CoreManager {
         let cfg = self.config();
         let src = self.prepare_source(&cfg, true).await?;
         if src.connection.proxy_port == 0 {
-            return Err(anyhow!("No mixed-port or http port found in active YAML"));
+            return Err(anyhow!("{}", s.err_no_proxy_port_yaml));
         }
         Ok(src.connection.proxy_port)
     }
@@ -491,14 +505,19 @@ impl CoreManager {
     }
 
     async fn prepare_source(&self, cfg: &AppConfig, cached_only: bool) -> Result<PreparedSource> {
+        let s = self.i18n();
         let profile = cfg
             .active_profile()
-            .ok_or_else(|| anyhow!("No active profile selected"))?;
+            .ok_or_else(|| anyhow!("{}", s.err_no_active_profile))?;
         match profile.kind {
             ProfileKind::Local => {
+                if profile.path.trim().is_empty() {
+                    return Err(anyhow!("{}", s.err_profile_yaml_empty));
+                }
                 let path = profile.resolve_local_path(&self.paths.base_dir);
-                let data = std::fs::read(&path)
-                    .with_context(|| format!("Read local YAML: {}", path.display()))?;
+                let data = std::fs::read(&path).map_err(|_| {
+                    anyhow!("{}", s.fmt_read_local_yaml(&path.display().to_string()))
+                })?;
                 let conn = mihomo::read_yaml_connection(&data)?;
                 Ok(PreparedSource {
                     yaml_path: path,
@@ -506,7 +525,12 @@ impl CoreManager {
                     warning: String::new(),
                 })
             }
-            ProfileKind::Url => self.prepare_remote_source(profile, cached_only).await,
+            ProfileKind::Url => {
+                if profile.url.trim().is_empty() {
+                    return Err(anyhow!("{}", s.err_profile_yaml_empty));
+                }
+                self.prepare_remote_source(profile, cached_only).await
+            }
         }
     }
 
@@ -515,6 +539,7 @@ impl CoreManager {
         profile: &ProfileConfig,
         cached_only: bool,
     ) -> Result<PreparedSource> {
+        let s = self.i18n();
         let cache_path = self
             .paths
             .profile_cache_dir
@@ -549,11 +574,11 @@ impl CoreManager {
 
         let data = match fresh_data {
             Some(b) => b,
-            None => std::fs::read(&cache_path).with_context(|| {
+            None => std::fs::read(&cache_path).map_err(|_| {
                 if warning.is_empty() {
-                    format!("Remote profile not cached yet: {}", profile.url)
+                    anyhow!("{}", s.err_remote_not_cached)
                 } else {
-                    format!("{warning}, and no cached YAML available")
+                    anyhow!("{warning} ({})", s.err_remote_not_cached)
                 }
             })?,
         };

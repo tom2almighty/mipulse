@@ -6,23 +6,30 @@ mod overview;
 mod settings;
 
 use crate::app_state::AppState;
-use crate::config::{LanguageSetting, ProfileKind, RadiusPreset, ThemePreset, ThemeSetting};
+use crate::config::{
+    LanguageSetting, ProfileKind, RadiusPreset, ThemePreset, ThemeSetting, UiDensity,
+};
+use crate::format::format_speed;
 use crate::i18n;
 use crate::storage::{DAILY_BUCKET_MS, Dimension, parse_date_range_ms};
 use crate::theme::{apply_ui_theme, hsla_to_hex, parse_hex_color};
-use components::{COMPACT_BREAKPOINT_PX, Palette, lucide};
+use components::{COMPACT_BREAKPOINT_PX, UiMetrics, icon_tab, lucide, titlebar_cluster};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState, DateTime};
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath, Sizable, VirtualListScrollHandle, WindowExt, h_flex, v_flex,
+    ActiveTheme, Icon, IndexPath, Sizable, Theme, VirtualListScrollHandle, WindowExt, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -31,10 +38,15 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
     Overview,
-    Explorer,
     Connections,
     Core,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverviewSubTab {
+    Trend,
+    Analytics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,25 +60,6 @@ pub enum TimeRange {
 }
 
 impl TimeRange {
-    pub const PRESETS: [TimeRange; 5] = [
-        TimeRange::Hour1,
-        TimeRange::Hour24,
-        TimeRange::Day7,
-        TimeRange::Day30,
-        TimeRange::All,
-    ];
-
-    pub fn preset_index(self) -> Option<usize> {
-        match self {
-            TimeRange::Hour1 => Some(0),
-            TimeRange::Hour24 => Some(1),
-            TimeRange::Day7 => Some(2),
-            TimeRange::Day30 => Some(3),
-            TimeRange::All => Some(4),
-            TimeRange::Custom => None,
-        }
-    }
-
     /// Returns `(start_ms, end_ms, bucket_ms, use_summary, daily_label_fmt)`.
     pub fn query_params(
         self,
@@ -140,16 +133,14 @@ pub enum OverviewInsightTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreTab {
-    Runtime,
-    Profiles,
-    Binary,
+    Control,
+    Engine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
     Appearance,
-    Backends,
     Storage,
     About,
 }
@@ -157,6 +148,7 @@ pub enum SettingsTab {
 pub struct MiPulseApp {
     pub state: AppState,
     pub active_tab: NavTab,
+    pub overview_sub_tab: OverviewSubTab,
     pub time_range: TimeRange,
     pub custom_range_ms: Option<(i64, i64)>,
     pub trend_chart_kind: TrendChartKind,
@@ -172,7 +164,6 @@ pub struct MiPulseApp {
     pub explorer_selected_label: Option<String>,
     pub dns_filter: String,
     pub new_profile_kind: ProfileKind,
-    pub sidebar_collapsed: bool,
     pub font_default_sentinel: String,
     pub autostart_delay_seconds: u32,
 
@@ -189,7 +180,7 @@ pub struct MiPulseApp {
     pub font_select: Entity<SelectState<SearchableVec<String>>>,
     pub custom_color_picker: Entity<ColorPickerState>,
     pub custom_radius_slider: Entity<SliderState>,
-    pub autostart_delay_slider: Entity<SliderState>,
+    pub autostart_delay_input: Entity<InputState>,
     pub conn_scroll_handle: VirtualListScrollHandle,
 
     _subscriptions: Vec<Subscription>,
@@ -202,7 +193,6 @@ impl MiPulseApp {
         let s = i18n::strings(state.locale());
         let cfg = state.core.config();
         let core_path = cfg.core.path.clone();
-        let sidebar_collapsed = cfg.ui.sidebar_collapsed;
 
         let conn_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.search_placeholder));
@@ -275,19 +265,18 @@ impl MiPulseApp {
         });
 
         let autostart_delay_seconds = state.core.snapshot().autostart.delay_seconds.min(120);
-        let autostart_delay_slider = cx.new(|_| {
-            SliderState::new()
+        let autostart_delay_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(autostart_delay_seconds.to_string())
+                .step(5.0)
                 .min(0.0)
                 .max(120.0)
-                .step(5.0)
-                .default_value(autostart_delay_seconds as f32)
         });
 
         apply_ui_theme(&cfg.ui, window, cx);
 
         let mut subscriptions = Vec::new();
 
-        // Live-sync when OS switches Light/Dark mode while ThemeSetting::System is active
         let state_for_appearance = state.clone();
         subscriptions.push(window.observe_window_appearance(move |window, cx| {
             let ui = state_for_appearance.core.config().ui;
@@ -296,7 +285,6 @@ impl MiPulseApp {
             }
         }));
 
-        // Date range picker for Overview & Explorer
         subscriptions.push(cx.subscribe_in(
             &data_date_picker,
             window,
@@ -315,7 +303,6 @@ impl MiPulseApp {
             },
         ));
 
-        // Searchable font dropdown
         subscriptions.push(cx.subscribe_in(
             &font_select,
             window,
@@ -331,7 +318,6 @@ impl MiPulseApp {
             },
         ));
 
-        // Custom primary color picker
         subscriptions.push(cx.subscribe_in(
             &custom_color_picker,
             window,
@@ -346,7 +332,6 @@ impl MiPulseApp {
             },
         ));
 
-        // Custom corner radius slider (0..=20 px)
         subscriptions.push(cx.subscribe_in(
             &custom_radius_slider,
             window,
@@ -362,25 +347,33 @@ impl MiPulseApp {
             },
         ));
 
-        // Autostart login delay slider (0..=120s, step 5s)
         subscriptions.push(cx.subscribe_in(
-            &autostart_delay_slider,
+            &autostart_delay_input,
             window,
-            |this, _, ev: &SliderEvent, _, cx| match ev {
-                SliderEvent::Change(v) => {
-                    this.autostart_delay_seconds = v.end().round().clamp(0.0, 120.0) as u32;
-                    cx.notify();
+            |this, input, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().trim().to_string();
+                    if let Ok(parsed) = raw.parse::<f64>() {
+                        this.autostart_delay_seconds = parsed.round().clamp(0.0, 120.0) as u32;
+                        cx.notify();
+                    }
                 }
-                SliderEvent::Release(v) => {
-                    let secs = v.end().round().clamp(0.0, 120.0) as u32;
-                    this.autostart_delay_seconds = secs;
-                    let level = this.state.core.snapshot().autostart.level;
-                    if level != crate::platform::AutostartLevel::Off {
-                        this.apply_autostart(level, cx);
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let raw = input.read(cx).value().trim().to_string();
+                    if let Ok(parsed) = raw.parse::<f64>() {
+                        let clamped = parsed.round().clamp(0.0, 120.0) as u32;
+                        this.autostart_delay_seconds = clamped;
+                    }
+                    let snap = this.state.core.snapshot();
+                    if snap.autostart.level != crate::platform::AutostartLevel::Off
+                        && snap.autostart.delay_seconds != this.autostart_delay_seconds
+                    {
+                        this.apply_autostart(snap.autostart.level, cx);
                     } else {
                         cx.notify();
                     }
                 }
+                _ => {}
             },
         ));
 
@@ -401,6 +394,7 @@ impl MiPulseApp {
         Self {
             state,
             active_tab: NavTab::Overview,
+            overview_sub_tab: OverviewSubTab::Trend,
             time_range: TimeRange::Hour24,
             custom_range_ms: None,
             trend_chart_kind: TrendChartKind::Area,
@@ -408,7 +402,7 @@ impl MiPulseApp {
             trend_metric: TrendMetric::Both,
             overview_dns_filter: String::new(),
             overview_insight_tab: OverviewInsightTab::Outbounds,
-            core_tab: CoreTab::Runtime,
+            core_tab: CoreTab::Control,
             settings_tab: SettingsTab::General,
             selected_backend_id: None,
             explorer_dim: Dimension::Process,
@@ -416,7 +410,6 @@ impl MiPulseApp {
             explorer_selected_label: None,
             dns_filter: String::new(),
             new_profile_kind: ProfileKind::Local,
-            sidebar_collapsed,
             font_default_sentinel,
             autostart_delay_seconds,
             conn_search_input,
@@ -431,7 +424,7 @@ impl MiPulseApp {
             font_select,
             custom_color_picker,
             custom_radius_slider,
-            autostart_delay_slider,
+            autostart_delay_input,
             conn_scroll_handle: VirtualListScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -448,18 +441,11 @@ impl MiPulseApp {
         cx.notify();
     }
 
-    pub fn inspect_in_explorer(&mut self, dim: Dimension, label: String, cx: &mut Context<Self>) {
+    pub fn inspect_in_analytics(&mut self, dim: Dimension, label: String, cx: &mut Context<Self>) {
         self.explorer_dim = dim;
         self.explorer_selected_label = Some(label);
-        self.active_tab = NavTab::Explorer;
-        cx.notify();
-    }
-
-    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_collapsed = !self.sidebar_collapsed;
-        let mut next = self.state.core.config();
-        next.ui.sidebar_collapsed = self.sidebar_collapsed;
-        let _ = self.state.core.save_config(next);
+        self.active_tab = NavTab::Overview;
+        self.overview_sub_tab = OverviewSubTab::Analytics;
         cx.notify();
     }
 
@@ -504,13 +490,13 @@ impl MiPulseApp {
         self.update_ui_theme(window, cx, |ui| ui.radius_preset = preset);
     }
 
-    pub fn apply_shadow_enabled(
+    pub fn apply_ui_density(
         &mut self,
-        enabled: bool,
+        density: UiDensity,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.update_ui_theme(window, cx, |ui| ui.shadow_enabled = enabled);
+        self.update_ui_theme(window, cx, |ui| ui.ui_density = density);
     }
 
     pub fn apply_font_family(
@@ -572,8 +558,9 @@ impl MiPulseApp {
         };
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.client.close_all_connections(&settings).await {
-                Ok(()) => state.notify_ok("Closed all active connections"),
+                Ok(()) => state.notify_ok(s.toast_closed_all_conns),
                 Err(e) => state.notify_err(e.to_string()),
             }
         });
@@ -582,8 +569,9 @@ impl MiPulseApp {
     pub fn start_managed_core(&self) {
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.core.start_core().await {
-                Ok(()) => state.notify_ok("Mihomo core started"),
+                Ok(()) => state.notify_ok(s.toast_core_started),
                 Err(e) => state.notify_err(e.to_string()),
             }
         });
@@ -592,8 +580,9 @@ impl MiPulseApp {
     pub fn restart_managed_core(&self) {
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.core.restart_core().await {
-                Ok(()) => state.notify_ok("Mihomo core restarted"),
+                Ok(()) => state.notify_ok(s.toast_core_restarted),
                 Err(e) => state.notify_err(e.to_string()),
             }
         });
@@ -602,8 +591,9 @@ impl MiPulseApp {
     pub fn stop_managed_core(&self) {
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.core.stop_core(true).await {
-                Ok(()) => state.notify_ok("Mihomo core stopped"),
+                Ok(()) => state.notify_ok(s.toast_core_stopped),
                 Err(e) => state.notify_err(e.to_string()),
             }
         });
@@ -612,13 +602,14 @@ impl MiPulseApp {
     pub fn toggle_system_proxy(&self) {
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.core.toggle_system_proxy().await {
                 Ok(()) => {
                     let on = state.core.snapshot().proxy_enabled;
                     state.notify_ok(if on {
-                        "System Proxy enabled"
+                        s.toast_proxy_enabled
                     } else {
-                        "System Proxy disabled"
+                        s.toast_proxy_disabled
                     });
                 }
                 Err(e) => state.notify_err(e.to_string()),
@@ -629,13 +620,14 @@ impl MiPulseApp {
     pub fn toggle_tun(&self) {
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.core.toggle_tun().await {
                 Ok(()) => {
                     let on = state.core.snapshot().tun_enabled.unwrap_or(false);
                     state.notify_ok(if on {
-                        "TUN mode enabled"
+                        s.toast_tun_enabled
                     } else {
-                        "TUN mode disabled"
+                        s.toast_tun_disabled
                     });
                 }
                 Err(e) => state.notify_err(e.to_string()),
@@ -646,39 +638,42 @@ impl MiPulseApp {
     pub fn switch_profile(&self, name: String) {
         let state = self.state.clone();
         self.state.runtime.spawn(async move {
+            let s = i18n::strings(state.locale());
             match state.core.switch_profile(&name).await {
-                Ok(()) => state.notify_ok(format!("Switched to profile '{name}'")),
+                Ok(()) => state.notify_ok(s.fmt_switched_profile(&name)),
                 Err(e) => state.notify_err(e.to_string()),
             }
         });
     }
 
     pub fn copy_proxy_env(&self, shell: &str) {
+        let s = i18n::strings(self.state.locale());
         match self.state.core.copy_proxy_env_to_clipboard(shell) {
-            Ok(_) => self.state.notify_ok(format!("Copied {shell} proxy env")),
+            Ok(_) => self.state.notify_ok(s.fmt_copied_proxy_env(shell)),
             Err(e) => self.state.notify_err(e.to_string()),
         }
     }
 
     pub fn open_active_yaml(&self) {
+        let s = i18n::strings(self.state.locale());
         match self.state.core.active_yaml_path() {
             Some(path) => {
                 if let Err(e) = open::that(&path) {
                     self.state.notify_err(e.to_string());
                 }
             }
-            None => self.state.notify_err("No active YAML file found"),
+            None => self.state.notify_err(s.toast_no_active_yaml),
         }
     }
 
     pub fn open_external_webui(&self) {
+        let s = i18n::strings(self.state.locale());
         if let Some(url) = self.preferred_webui_url() {
             if let Err(e) = open::that(&url) {
                 self.state.notify_err(e.to_string());
             }
         } else {
-            self.state
-                .notify_err("No external-controller URL configured");
+            self.state.notify_err(s.toast_no_webui_url);
         }
     }
 
@@ -701,425 +696,90 @@ impl MiPulseApp {
         }
     }
 
-    /// Minimal, streamlined titlebar: sidebar collapse + theme toggle on the left
-    /// (with compact Proxy/TUN toggles when narrow so mobile viewports stay convenient),
-    /// app name in the middle drag strip, and native window controls on the right.
-    #[inline(never)]
-    fn render_titlebar(
+    /// Global backend scope popover placed directly in the top command TitleBar.
+    fn render_backend_popover(
         &self,
-        p: &Palette,
-        is_compact: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let s = i18n::strings(self.state.locale());
-        let core_snap = self.state.core.snapshot();
-        let tun_on = core_snap.tun_enabled.unwrap_or(false);
-        let theme_setting = self.state.core.config().ui.theme;
-        let is_maximized = window.is_maximized();
-
-        let (theme_icon, theme_label) = match theme_setting {
-            ThemeSetting::System => (IconName::Monitor, s.theme_system),
-            ThemeSetting::Light => (IconName::Sun, s.theme_light),
-            ThemeSetting::Dark => (IconName::Moon, s.theme_dark),
-        };
-
-        let lang_short = if self.state.locale().is_zh() {
-            "中"
-        } else {
-            "EN"
-        };
-
-        let left_controls = h_flex()
-            .h_full()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .pl(px(if cfg!(target_os = "macos") { 76.0 } else { 8.0 }))
-            .when(!is_compact, |el| {
-                el.child(
-                    Button::new("tb-sidebar-toggle")
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(if self.sidebar_collapsed {
-                            IconName::PanelLeftOpen
-                        } else {
-                            IconName::PanelLeftClose
-                        }))
-                        .tooltip(if self.sidebar_collapsed {
-                            s.sidebar_expand
-                        } else {
-                            s.sidebar_collapse
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sidebar(cx);
-                        })),
-                )
-            })
-            .when(is_compact, |el| {
-                el.child(
-                    Button::new("tb-theme-compact")
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(theme_icon))
-                        .tooltip(format!("{}: {theme_label}", s.pref_theme))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.cycle_theme_quick(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("tb-lang-compact")
-                        .xsmall()
-                        .ghost()
-                        .label(lang_short)
-                        .tooltip(s.pref_language)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_language_quick(cx);
-                        })),
-                )
-                .when(core_snap.capabilities.supports_system_proxy, |el| {
-                    let btn = Button::new("tb-proxy-compact")
-                        .xsmall()
-                        .icon(Icon::new(IconName::Globe))
-                        .tooltip(s.system_proxy)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.toggle_system_proxy();
-                        }));
-                    el.child(if core_snap.proxy_enabled {
-                        btn.primary()
-                    } else {
-                        btn.ghost()
-                    })
-                })
-                .child({
-                    let btn = Button::new("tb-tun-compact")
-                        .xsmall()
-                        .icon(Icon::new(if tun_on {
-                            IconName::ShieldCheck
-                        } else {
-                            IconName::Shield
-                        }))
-                        .tooltip(s.tun_mode)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.toggle_tun();
-                        }));
-                    if tun_on { btn.primary() } else { btn.ghost() }
-                })
-            });
-
-        // Dedicated drag strip with app name only — never overlaps interactive controls
-        let drag_strip = h_flex()
-            .id("titlebar-drag-strip")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_2()
-            .items_center()
-            .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.foreground)
-                    .truncate()
-                    .child(s.app_title),
-            );
-
-        let win_controls: AnyElement = if cfg!(target_os = "macos") {
-            div().w(px(6.0)).into_any_element()
-        } else {
-            let is_windows = cfg!(target_os = "windows");
-            let max_icon = if is_maximized {
-                IconName::Copy
-            } else {
-                IconName::Square
-            };
-
-            let make_ctrl =
-                |id: &'static str, icon: IconName, area: WindowControlArea, is_close: bool| {
-                    let hover_bg = if is_close { p.danger } else { p.hover };
-                    let hover_fg = if is_close {
-                        hsla(0.0, 0.0, 1.0, 1.0)
-                    } else {
-                        p.foreground
-                    };
-                    h_flex()
-                        .id(id)
-                        .w(px(38.0))
-                        .h_full()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_color(p.muted)
-                        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                        .when(is_windows, |el| el.window_control_area(area))
-                        .when(!is_windows, move |el| {
-                            el.on_click(move |_, window, _| match area {
-                                WindowControlArea::Min => window.minimize_window(),
-                                WindowControlArea::Max => window.zoom_window(),
-                                WindowControlArea::Close => window.remove_window(),
-                                _ => {}
-                            })
-                        })
-                        .child(Icon::new(icon).size(px(13.0)))
-                };
-
-            h_flex()
-                .h_full()
-                .flex_shrink_0()
-                .child(make_ctrl(
-                    "wc-min",
-                    IconName::Minus,
-                    WindowControlArea::Min,
-                    false,
-                ))
-                .child(make_ctrl("wc-max", max_icon, WindowControlArea::Max, false))
-                .child(make_ctrl(
-                    "wc-close",
-                    IconName::X,
-                    WindowControlArea::Close,
-                    true,
-                ))
-                .into_any_element()
-        };
-
-        h_flex()
-            .h(px(38.0))
-            .w_full()
-            .flex_shrink_0()
-            .items_center()
-            .bg(p.titlebar)
-            .border_b_1()
-            .border_color(p.border_subtle)
-            .child(left_controls)
-            .child(drag_strip)
-            .child(win_controls)
-            .into_any_element()
-    }
-
-    #[inline(never)]
-    fn render_desktop_sidebar(
-        &self,
-        p: &Palette,
+        theme: &Theme,
+        m: &UiMetrics,
         backend_label: String,
+        is_compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = i18n::strings(self.state.locale());
-        let core_snap = self.state.core.snapshot();
-        let tun_on = core_snap.tun_enabled.unwrap_or(false);
-        let collapsed = self.sidebar_collapsed;
-
-        let nav_items = [
-            (NavTab::Overview, IconName::Activity, s.nav_overview),
-            (NavTab::Explorer, IconName::Compass, s.nav_explorer),
-            (NavTab::Connections, IconName::Network, s.nav_connections),
-            (NavTab::Core, IconName::Cpu, s.nav_core),
-            (NavTab::Settings, IconName::Settings, s.nav_settings),
-        ];
-
-        let nav_section = v_flex()
-            .flex_1()
-            .gap_1()
-            .children(nav_items.into_iter().map(|(tab, icon, label)| {
-                let active = self.active_tab == tab;
-                if collapsed {
-                    h_flex()
-                        .id(("nav-tab-c", tab as usize))
-                        .size(px(42.0))
-                        .mx_auto()
-                        .items_center()
-                        .justify_center()
-                        .rounded(p.radius.md)
-                        .cursor_pointer()
-                        .bg(if active {
-                            p.brand_soft
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
-                        })
-                        .hover(|st| st.bg(if active { p.brand_soft } else { p.hover }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.switch_tab(tab, cx);
-                        }))
-                        .child(lucide(icon, 18.0, if active { p.brand } else { p.muted }))
-                        .into_any_element()
-                } else {
-                    h_flex()
-                        .id(("nav-tab", tab as usize))
-                        .items_center()
-                        .gap_2p5()
-                        .h(px(38.0))
-                        .px_3()
-                        .rounded(p.radius.md)
-                        .cursor_pointer()
-                        .bg(if active {
-                            p.brand_soft
-                        } else {
-                            hsla(0.0, 0.0, 0.0, 0.0)
-                        })
-                        .hover(|st| st.bg(if active { p.brand_soft } else { p.hover }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.switch_tab(tab, cx);
-                        }))
-                        .child(lucide(icon, 16.0, if active { p.brand } else { p.muted }))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if active { p.brand } else { p.foreground })
-                                .truncate()
-                                .child(label),
-                        )
-                        .into_any_element()
-                }
-            }));
-
-        // Shared backend selector Popover (works in both expanded and collapsed sidebar!)
         let app_entity = cx.entity().clone();
         let all_backends = self.state.collector.all_statuses();
+        let any_connected = all_backends.iter().any(|b| b.connected);
         let selected_backend_id = self.selected_backend_id;
-        let p_pop = *p;
+        let theme_pop = theme.clone();
         let all_backends_label = s.all_backends;
         let pop_title = s.backend_select_title;
 
-        let backend_trigger = if collapsed {
-            Button::new("dock-backend-c")
-                .small()
-                .ghost()
-                .icon(Icon::new(IconName::Server))
-                .tooltip(backend_label.clone())
-        } else {
-            Button::new("dock-backend")
-                .small()
-                .ghost()
-                .w_full()
-                .justify_between()
-                .icon(Icon::new(IconName::Server))
-                .label(backend_label.clone())
-        };
-
-        let mut trig_style = StyleRefinement::default();
-        if !collapsed {
-            trig_style.size.width = Some(relative(1.0).into());
-        }
-
-        let backend_popover = Popover::new(if collapsed {
-            "sidebar-backend-popover-c"
-        } else {
-            "sidebar-backend-popover"
-        })
-        .anchor(Anchor::BottomLeft)
-        .trigger_style(trig_style)
-        .trigger(backend_trigger)
-        .content(move |_, _, cx| {
-            let mut list = v_flex().w(px(210.0)).gap_1().child(
-                div()
-                    .px_2()
-                    .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p_pop.muted)
-                    .child(pop_title),
-            );
-
-            // "All Backends" row
-            let all_active = selected_backend_id.is_none();
-            let app_all = app_entity.clone();
-            list = list.child(
+        let trigger = Button::new("tb-backend-trigger")
+            .with_size(m.control_size)
+            .ghost()
+            .child(
                 h_flex()
-                    .id("pop-backend-all")
-                    .px_2p5()
-                    .py_1p5()
-                    .gap_2()
                     .items_center()
-                    .justify_between()
-                    .rounded(p_pop.radius.sm)
-                    .cursor_pointer()
-                    .bg(if all_active {
-                        p_pop.brand_soft
-                    } else {
-                        hsla(0.0, 0.0, 0.0, 0.0)
-                    })
-                    .hover(|st| {
-                        st.bg(if all_active {
-                            p_pop.brand_soft
+                    .gap_1p5()
+                    .max_w(px(if is_compact { 108.0 } else { 156.0 }))
+                    .child(div().size(px(6.5)).flex_shrink_0().rounded_full().bg(
+                        if any_connected {
+                            theme.colors.success
                         } else {
-                            p_pop.hover
-                        })
-                    })
-                    .on_click(cx.listener(move |pop_state, _, window, cx| {
-                        app_all.update(cx, |app, cx| {
-                            app.selected_backend_id = None;
-                            cx.notify();
-                        });
-                        pop_state.dismiss(window, cx);
-                    }))
+                            theme.colors.muted_foreground
+                        },
+                    ))
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(lucide(
-                                IconName::Server,
-                                13.0,
-                                if all_active { p_pop.brand } else { p_pop.muted },
-                            ))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(if all_active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if all_active {
-                                        p_pop.brand
-                                    } else {
-                                        p_pop.foreground
-                                    })
-                                    .truncate()
-                                    .child(all_backends_label),
-                            ),
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.colors.foreground)
+                            .truncate()
+                            .child(backend_label),
                     )
-                    .when(all_active, |el| {
-                        el.child(lucide(IconName::Check, 13.0, p_pop.brand))
-                    }),
+                    .child(lucide(
+                        IconName::ChevronsUpDown,
+                        (m.icon_md - 2.0).max(11.0),
+                        theme.colors.muted_foreground,
+                    )),
             );
 
-            for b in all_backends.iter() {
-                let bid = b.backend_id;
-                let active = selected_backend_id == Some(bid);
-                let connected = b.connected;
-                let name = b.backend_name.clone();
-                let app_one = app_entity.clone();
+        Popover::new("tb-backend-popover")
+            .anchor(Anchor::TopLeft)
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let mut list = v_flex().w(px(220.0)).gap_1().child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme_pop.colors.muted_foreground)
+                        .child(pop_title),
+                );
+
+                let all_active = selected_backend_id.is_none();
+                let app_all = app_entity.clone();
+                let list_active = theme_pop.colors.list_active;
+                let list_hover = theme_pop.colors.list_hover;
                 list = list.child(
                     h_flex()
-                        .id(("pop-backend-item", bid as usize))
+                        .id("pop-backend-all")
                         .px_2p5()
                         .py_1p5()
                         .gap_2()
                         .items_center()
                         .justify_between()
-                        .rounded(p_pop.radius.sm)
+                        .rounded(theme_pop.radius)
                         .cursor_pointer()
-                        .bg(if active {
-                            p_pop.brand_soft
+                        .bg(if all_active {
+                            list_active
                         } else {
                             hsla(0.0, 0.0, 0.0, 0.0)
                         })
-                        .hover(|st| {
-                            st.bg(if active {
-                                p_pop.brand_soft
-                            } else {
-                                p_pop.hover
-                            })
-                        })
+                        .hover(move |st| st.bg(if all_active { list_active } else { list_hover }))
                         .on_click(cx.listener(move |pop_state, _, window, cx| {
-                            app_one.update(cx, |app, cx| {
-                                app.selected_backend_id = Some(bid);
+                            app_all.update(cx, |app, cx| {
+                                app.selected_backend_id = None;
                                 cx.notify();
                             });
                             pop_state.dismiss(window, cx);
@@ -1129,336 +789,425 @@ impl MiPulseApp {
                                 .items_center()
                                 .gap_2()
                                 .min_w_0()
-                                .child(
-                                    div()
-                                        .size(px(7.0))
-                                        .flex_shrink_0()
-                                        .rounded(p_pop.radius.dot)
-                                        .bg(if connected {
-                                            p_pop.success
-                                        } else {
-                                            p_pop.muted
-                                        }),
-                                )
+                                .child(lucide(
+                                    IconName::Server,
+                                    13.0,
+                                    if all_active {
+                                        theme_pop.colors.primary
+                                    } else {
+                                        theme_pop.colors.muted_foreground
+                                    },
+                                ))
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_weight(if active {
+                                        .font_weight(if all_active {
                                             FontWeight::SEMIBOLD
                                         } else {
                                             FontWeight::MEDIUM
                                         })
-                                        .text_color(if active {
-                                            p_pop.brand
+                                        .text_color(if all_active {
+                                            theme_pop.colors.primary
                                         } else {
-                                            p_pop.foreground
+                                            theme_pop.colors.foreground
                                         })
                                         .truncate()
-                                        .child(name),
+                                        .child(all_backends_label),
                                 ),
                         )
-                        .when(active, |el| {
-                            el.child(lucide(IconName::Check, 13.0, p_pop.brand))
+                        .when(all_active, |el| {
+                            el.child(lucide(IconName::Check, 13.0, theme_pop.colors.primary))
                         }),
                 );
-            }
 
-            list
-        });
-
-        let theme_setting = self.state.core.config().ui.theme;
-        let (theme_icon, theme_label) = match theme_setting {
-            ThemeSetting::System => (IconName::Monitor, s.theme_system),
-            ThemeSetting::Light => (IconName::Sun, s.theme_light),
-            ThemeSetting::Dark => (IconName::Moon, s.theme_dark),
-        };
-        let lang_short = if self.state.locale().is_zh() {
-            "中文"
-        } else {
-            "EN"
-        };
-        let lang_tiny = if self.state.locale().is_zh() {
-            "中"
-        } else {
-            "EN"
-        };
-
-        let dock: AnyElement = if collapsed {
-            v_flex()
-                .pt_2()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .gap_1p5()
-                .items_center()
-                .when(core_snap.capabilities.supports_system_proxy, |el| {
-                    let btn = Button::new("dock-proxy-c")
-                        .small()
-                        .icon(Icon::new(IconName::Globe))
-                        .tooltip(s.system_proxy)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.toggle_system_proxy();
-                        }));
-                    el.child(if core_snap.proxy_enabled {
-                        btn.primary()
-                    } else {
-                        btn.ghost()
-                    })
-                })
-                .child({
-                    let btn = Button::new("dock-tun-c")
-                        .small()
-                        .icon(Icon::new(if tun_on {
-                            IconName::ShieldCheck
-                        } else {
-                            IconName::Shield
-                        }))
-                        .tooltip(s.tun_mode)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.toggle_tun();
-                        }));
-                    if tun_on { btn.primary() } else { btn.ghost() }
-                })
-                .child(backend_popover)
-                .child(
-                    Button::new("dock-theme-c")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(theme_icon))
-                        .tooltip(format!("{}: {theme_label}", s.pref_theme))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.cycle_theme_quick(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("dock-lang-c")
-                        .small()
-                        .ghost()
-                        .label(lang_tiny)
-                        .tooltip(s.pref_language)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_language_quick(cx);
-                        })),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .pt_3()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .gap_2p5()
-                .when(core_snap.capabilities.supports_system_proxy, |el| {
-                    el.child(
+                for b in all_backends.iter() {
+                    let bid = b.backend_id;
+                    let active = selected_backend_id == Some(bid);
+                    let connected = b.connected;
+                    let name = b.backend_name.clone();
+                    let app_one = app_entity.clone();
+                    list = list.child(
                         h_flex()
-                            .px_1()
+                            .id(("pop-backend-item", bid as usize))
+                            .px_2p5()
+                            .py_1p5()
+                            .gap_2()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .rounded(theme_pop.radius)
+                            .cursor_pointer()
+                            .bg(if active {
+                                list_active
+                            } else {
+                                hsla(0.0, 0.0, 0.0, 0.0)
+                            })
+                            .hover(move |st| st.bg(if active { list_active } else { list_hover }))
+                            .on_click(cx.listener(move |pop_state, _, window, cx| {
+                                app_one.update(cx, |app, cx| {
+                                    app.selected_backend_id = Some(bid);
+                                    cx.notify();
+                                });
+                                pop_state.dismiss(window, cx);
+                            }))
                             .child(
                                 h_flex()
                                     .items_center()
                                     .gap_2()
                                     .min_w_0()
-                                    .child(lucide(
-                                        IconName::Globe,
-                                        14.0,
-                                        if core_snap.proxy_enabled {
-                                            p.brand
+                                    .child(div().size(px(6.5)).flex_shrink_0().rounded_full().bg(
+                                        if connected {
+                                            theme_pop.colors.success
                                         } else {
-                                            p.muted
+                                            theme_pop.colors.muted_foreground
                                         },
                                     ))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(p.foreground)
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if active {
+                                                theme_pop.colors.primary
+                                            } else {
+                                                theme_pop.colors.foreground
+                                            })
                                             .truncate()
-                                            .child(s.system_proxy),
+                                            .child(name),
                                     ),
                             )
-                            .child(
-                                Switch::new("dock-proxy-switch")
-                                    .small()
-                                    .checked(core_snap.proxy_enabled)
-                                    .on_click(cx.listener(|this, _, _, _| {
-                                        this.toggle_system_proxy();
-                                    })),
-                            ),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .px_1()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .min_w_0()
-                                .child(lucide(
-                                    if tun_on {
-                                        IconName::ShieldCheck
-                                    } else {
-                                        IconName::Shield
-                                    },
-                                    14.0,
-                                    if tun_on { p.brand } else { p.muted },
-                                ))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.foreground)
-                                        .truncate()
-                                        .child(s.tun_mode),
-                                ),
-                        )
-                        .child(
-                            Switch::new("dock-tun-switch")
-                                .small()
-                                .checked(tun_on)
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    this.toggle_tun();
-                                })),
-                        ),
-                )
-                .child(div().w_full().child(backend_popover))
-                .child(
-                    h_flex()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(p.border_subtle)
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(
-                            Button::new("dock-theme")
-                                .xsmall()
-                                .ghost()
-                                .icon(Icon::new(theme_icon))
-                                .label(theme_label)
-                                .tooltip(format!("{}: {theme_label}", s.pref_theme))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cycle_theme_quick(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("dock-lang")
-                                .xsmall()
-                                .ghost()
-                                .label(lang_short)
-                                .tooltip(s.pref_language)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_language_quick(cx);
-                                })),
-                        ),
-                )
-                .into_any_element()
-        };
+                            .when(active, |el| {
+                                el.child(lucide(IconName::Check, 13.0, theme_pop.colors.primary))
+                            }),
+                    );
+                }
 
-        v_flex()
-            .w(px(if collapsed { 66.0 } else { 228.0 }))
-            .h_full()
-            .flex_shrink_0()
-            .border_r_1()
-            .border_color(p.border_subtle)
-            .bg(p.sidebar)
-            .p(px(if collapsed { 10.0 } else { 12.0 }))
-            .gap_3()
-            .child(nav_section)
-            .child(dock)
+                list
+            })
             .into_any_element()
     }
 
-    /// iOS 26/27-inspired floating capsule tab bar (non-full-width centered pill, concentric
-    /// global radius tokens, crisp active pill indicator and subtle hover feedback).
-    #[inline(never)]
-    fn render_floating_capsule_tabs(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// Native GPUI Kit segmented `TabBar` for primary 4-page navigation.
+    /// Automatically inherits global `UiDensity` sizing (`with_size`) and corner radius
+    /// (`theme.radius` / `theme.radius_lg`) with a spring-animated active pill indicator.
+    fn render_primary_nav_tabs(
+        &self,
+        id: &'static str,
+        m: &UiMetrics,
+        cx: &mut Context<Self>,
+    ) -> TabBar {
         let s = i18n::strings(self.state.locale());
-        let nav_items = [
-            (NavTab::Overview, IconName::Activity, s.tab_overview),
-            (NavTab::Explorer, IconName::Compass, s.tab_explorer),
-            (NavTab::Connections, IconName::Network, s.tab_connections),
-            (NavTab::Core, IconName::Cpu, s.tab_core),
-            (NavTab::Settings, IconName::Settings, s.tab_settings),
-        ];
+        let active_idx = match self.active_tab {
+            NavTab::Overview => 0,
+            NavTab::Connections => 1,
+            NavTab::Core => 2,
+            NavTab::Settings => 3,
+        };
+        TabBar::new(id)
+            .segmented()
+            .with_size(m.control_size)
+            .max_w_full()
+            .min_w_0()
+            .last_empty_space(div())
+            .selected_index(active_idx)
+            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                let next = match *idx {
+                    0 => NavTab::Overview,
+                    1 => NavTab::Connections,
+                    2 => NavTab::Core,
+                    _ => NavTab::Settings,
+                };
+                this.switch_tab(next, cx);
+            }))
+            .child(icon_tab(IconName::Activity, s.nav_overview))
+            .child(icon_tab(IconName::Network, s.nav_connections))
+            .child(icon_tab(IconName::Cpu, s.nav_core))
+            .child(icon_tab(IconName::Settings, s.nav_settings))
+    }
 
-        h_flex()
-            .absolute()
-            .bottom(px(14.0))
-            .left_0()
-            .right_0()
-            .justify_center()
-            .px_3()
+    /// Unified Command `TitleBar` — houses Brand + Backend Scope (left), primary 4-page
+    /// segmented `TabBar` (center on desktop), and Proxy / TUN / Theme / Language controls
+    /// (right). Height, button sizes, and corner radii scale with `UiDensity` and `theme.radius`.
+    #[inline(never)]
+    fn render_titlebar(
+        &self,
+        theme: &Theme,
+        m: &UiMetrics,
+        is_compact: bool,
+        backend_label: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = i18n::strings(self.state.locale());
+        let core_snap = self.state.core.snapshot();
+        let tun_on = core_snap.tun_enabled.unwrap_or(false);
+        let theme_setting = self.state.core.config().ui.theme;
+        let logo = self.state.icons.logo();
+        let sep_h = px((m.titlebar_height.as_f32() * 0.38).round());
+
+        let (theme_icon, theme_label) = match theme_setting {
+            ThemeSetting::System => (IconName::Monitor, s.theme_system),
+            ThemeSetting::Light => (IconName::Sun, s.theme_light),
+            ThemeSetting::Dark => (IconName::Moon, s.theme_dark),
+        };
+        let lang_tooltip = if self.state.locale().is_zh() {
+            format!("{}: 简体中文", s.pref_language)
+        } else {
+            format!("{}: English", s.pref_language)
+        };
+
+        let left_cluster = titlebar_cluster()
             .child(
                 h_flex()
-                    .p(px(5.0))
-                    .gap(px(4.0))
                     .items_center()
-                    .rounded(p.radius.capsule)
-                    .bg(p.capsule_bg)
-                    .border_1()
-                    .border_color(p.capsule_border)
-                    .when(p.shadow, |el| el.shadow_lg())
-                    .children(nav_items.into_iter().map(|(tab, icon, label)| {
-                        let active = self.active_tab == tab;
-                        v_flex()
-                            .id(("capsule-tab", tab as usize))
-                            .min_w(px(58.0))
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .items_center()
-                            .justify_center()
-                            .gap_0p5()
-                            .rounded(p.radius.capsule_inner)
-                            .border_1()
-                            .border_color(if active {
-                                p.capsule_active_border
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .bg(if active {
-                                p.capsule_active_bg
-                            } else {
-                                hsla(0.0, 0.0, 0.0, 0.0)
-                            })
-                            .cursor_pointer()
-                            .hover(move |st| {
-                                if active {
-                                    st.bg(p.capsule_active_bg)
-                                } else {
-                                    st.bg(p.capsule_hover_bg)
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.switch_tab(tab, cx);
-                            }))
-                            .child(lucide(icon, 17.0, if active { p.brand } else { p.muted }))
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(if active { p.brand } else { p.muted })
-                                    .child(label),
-                            )
+                    .gap_1p5()
+                    .pr_1()
+                    .child(img(ImageSource::Render(logo)).size(m.logo_px))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.colors.foreground)
+                            .child(s.app_title),
+                    ),
+            )
+            .child(div().h(sep_h).mx_0p5().child(Separator::vertical()))
+            .child(self.render_backend_popover(theme, m, backend_label, is_compact, cx));
+
+        let center_nav =
+            titlebar_cluster().child(self.render_primary_nav_tabs("tb-nav-tabs", m, cx));
+
+        let right_cluster = titlebar_cluster()
+            .pr_1p5()
+            .when(core_snap.capabilities.supports_system_proxy, |el| {
+                let btn = Button::new("tb-proxy-toggle")
+                    .with_size(m.control_size)
+                    .icon(Icon::new(IconName::Globe))
+                    .tooltip(format!(
+                        "{}: {}",
+                        s.system_proxy,
+                        if core_snap.proxy_enabled {
+                            s.enabled
+                        } else {
+                            s.disabled
+                        }
+                    ))
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.toggle_system_proxy();
+                    }));
+                el.child(if core_snap.proxy_enabled {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                })
+            })
+            .child({
+                let btn = Button::new("tb-tun-toggle")
+                    .with_size(m.control_size)
+                    .icon(Icon::new(if tun_on {
+                        IconName::ShieldCheck
+                    } else {
+                        IconName::Shield
+                    }))
+                    .tooltip(format!(
+                        "{}: {}",
+                        s.tun_mode,
+                        if tun_on { s.enabled } else { s.disabled }
+                    ))
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.toggle_tun();
+                    }));
+                if tun_on { btn.primary() } else { btn.ghost() }
+            })
+            .child(div().h(sep_h).mx_0p5().child(Separator::vertical()))
+            .child(
+                Button::new("tb-theme")
+                    .with_size(m.control_size)
+                    .ghost()
+                    .icon(Icon::new(theme_icon))
+                    .tooltip(format!("{}: {theme_label}", s.pref_theme))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.cycle_theme_quick(window, cx);
                     })),
             )
+            .child(
+                Button::new("tb-lang")
+                    .with_size(m.control_size)
+                    .ghost()
+                    .icon(Icon::new(IconName::Languages))
+                    .tooltip(lang_tooltip)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_language_quick(cx);
+                    })),
+            );
+
+        let mut bar = TitleBar::new().h(m.titlebar_height).child(left_cluster);
+        if !is_compact {
+            bar = bar.child(center_nav);
+        }
+        bar.child(right_cluster).into_any_element()
+    }
+
+    /// Seamless compact top navigation strip rendered right beneath `TitleBar` when window
+    /// width drops below the responsive breakpoint — uses the exact same segmented `TabBar`.
+    #[inline(never)]
+    fn render_compact_top_nav(
+        &self,
+        theme: &Theme,
+        m: &UiMetrics,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        h_flex()
+            .flex_shrink_0()
+            .w_full()
+            .px_3()
+            .py_1p5()
+            .items_center()
+            .justify_center()
+            .bg(theme.colors.sidebar)
+            .border_b_1()
+            .border_color(theme.colors.border)
+            .child(self.render_primary_nav_tabs("compact-nav-tabs", m, cx))
+            .into_any_element()
+    }
+
+    /// Persistent slim `StatusBar` showing live engine health, Proxy/TUN state, and speeds.
+    #[inline(never)]
+    fn render_status_bar(
+        &self,
+        theme: &Theme,
+        is_compact: bool,
+        down_speed: i64,
+        up_speed: i64,
+        active_connections: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = i18n::strings(self.state.locale());
+        let snap = self.state.core.snapshot();
+        let cfg = self.state.core.config();
+        let tun_on = snap.tun_enabled.unwrap_or(false);
+
+        let engine_label = if snap.running {
+            if is_compact {
+                s.running.to_string()
+            } else {
+                let ver = if snap.version.is_empty() {
+                    "Mihomo"
+                } else {
+                    &snap.version
+                };
+                if cfg.core.active_profile.is_empty() {
+                    format!("{} · {ver}", s.running)
+                } else {
+                    format!("{} · {ver} · {}", s.running, cfg.core.active_profile)
+                }
+            }
+        } else {
+            s.stopped.to_string()
+        };
+
+        let left_item = h_flex()
+            .id("sb-engine-btn")
+            .items_center()
+            .gap_1p5()
+            .px_1p5()
+            .py(px(1.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .hover({
+                let hover = theme.colors.list_hover;
+                move |st| st.bg(hover)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.switch_tab(NavTab::Core, cx);
+            }))
+            .child(div().size(px(6.5)).rounded_full().bg(if snap.running {
+                theme.colors.success
+            } else {
+                theme.colors.muted_foreground
+            }))
+            .child(div().text_xs().child(engine_label));
+
+        let center_badges = h_flex()
+            .items_center()
+            .gap_2p5()
+            .when(!is_compact && snap.proxy_enabled, |el| {
+                el.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(theme.colors.primary)
+                        .child(lucide(IconName::Globe, 11.0, theme.colors.primary))
+                        .child(s.system_proxy),
+                )
+            })
+            .when(!is_compact && tun_on, |el| {
+                el.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(theme.colors.success)
+                        .child(lucide(IconName::ShieldCheck, 11.0, theme.colors.success))
+                        .child(s.tun_mode),
+                )
+            });
+
+        let right_metrics = h_flex()
+            .items_center()
+            .gap_2p5()
+            .child(
+                div()
+                    .text_color(theme.colors.chart_1)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("↓ {}", format_speed(down_speed))),
+            )
+            .child(
+                div()
+                    .text_color(theme.colors.chart_2)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("↑ {}", format_speed(up_speed))),
+            )
+            .when(!is_compact, |el| {
+                el.child(div().h(px(10.0)).child(Separator::vertical()))
+                    .child(
+                        h_flex()
+                            .id("sb-conns-btn")
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.switch_tab(NavTab::Connections, cx);
+                            }))
+                            .child(lucide(
+                                IconName::Network,
+                                11.0,
+                                theme.colors.muted_foreground,
+                            ))
+                            .child(active_connections.to_string()),
+                    )
+            });
+
+        StatusBar::new()
+            .left(left_item)
+            .child(center_badges)
+            .right(right_metrics)
             .into_any_element()
     }
 }
 
 impl Render for MiPulseApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport_width = window.viewport_size().width;
-        let is_compact = viewport_width < px(COMPACT_BREAKPOINT_PX);
+        let viewport = window.viewport_size();
+        let density = self.state.core.config().ui.ui_density;
+        let m = UiMetrics::from_density(density);
+        let compact_bp = match density {
+            UiDensity::Large => 900.0,
+            UiDensity::Medium => 820.0,
+            _ => COMPACT_BREAKPOINT_PX,
+        };
+        let is_compact = viewport.width < px(compact_bp);
 
-        // Drain queued app notifications into GPUI Kit's native stackable Notification layer
         for msg in self.state.drain_notifications() {
             let placement = if is_compact {
                 Anchor::TopRight
@@ -1476,8 +1225,6 @@ impl Render for MiPulseApp {
 
         let s = i18n::strings(self.state.locale());
         let theme = cx.theme().clone();
-        let ui_cfg = self.state.core.config().ui;
-        let p = Palette::from_theme(&theme, &ui_cfg);
         let live = self
             .state
             .collector
@@ -1488,52 +1235,44 @@ impl Render for MiPulseApp {
             Some(_) => live.backend_name.clone(),
         };
 
-        let titlebar = self.render_titlebar(&p, is_compact, window, cx);
+        let titlebar = self.render_titlebar(&theme, &m, is_compact, backend_label, cx);
+        let status_bar = self.render_status_bar(
+            &theme,
+            is_compact,
+            live.download_speed,
+            live.upload_speed,
+            live.active_connections,
+            cx,
+        );
 
         let content: AnyElement = match self.active_tab {
             NavTab::Overview => {
-                overview::render_overview(self, is_compact, viewport_width, cx).into_any_element()
+                overview::render_overview(self, is_compact, viewport, cx).into_any_element()
             }
-            NavTab::Explorer => explorer::render_explorer(self, is_compact, cx).into_any_element(),
             NavTab::Connections => {
-                connections::render_connections(self, is_compact, cx).into_any_element()
+                connections::render_connections(self, is_compact, viewport, cx).into_any_element()
             }
             NavTab::Core => core::render_core(self, is_compact, cx).into_any_element(),
             NavTab::Settings => settings::render_settings(self, is_compact, cx).into_any_element(),
         };
 
-        let body: AnyElement = if is_compact {
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .relative()
-                .child(content)
-                .child(self.render_floating_capsule_tabs(&p, cx))
-                .into_any_element()
-        } else {
-            let sidebar = self.render_desktop_sidebar(&p, backend_label, cx);
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(sidebar)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .h_full()
-                        .min_w_0()
-                        .relative()
-                        .child(content),
-                )
-                .into_any_element()
-        };
-
         v_flex()
             .size_full()
-            .bg(p.canvas)
-            .text_color(p.foreground)
+            .bg(theme.colors.background)
+            .text_color(theme.colors.foreground)
             .child(titlebar)
-            .child(body)
+            .when(is_compact, |el| {
+                el.child(self.render_compact_top_nav(&theme, &m, cx))
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .child(status_bar)
     }
 }

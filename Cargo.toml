@@ -1,6 +1,6 @@
 [package]
 name = "mipulse"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Native Mihomo desktop controller & deep traffic monitor built with Rust and GPUI Kit"
 license = "AGPL-3.0-only"
@@ -19,7 +19,6 @@ parking_lot = "0.12"
 psl = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "charset", "http2", "gzip"] }
 resvg = "0.50.0"
-rfd = "0.18.0"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,6 +45,7 @@ windows = { version = "0.58", features = [
     "Win32_Security_Authorization",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Shell",

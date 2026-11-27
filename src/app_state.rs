@@ -33,10 +33,36 @@ pub struct AppState {
 impl AppState {
     pub fn bootstrap(runtime: tokio::runtime::Handle) -> Result<Self> {
         let paths = AppPaths::resolve()?;
-        let cfg = AppConfig::load(&paths.config_path)?;
+        let storage = Storage::open(&paths.db_path)?;
+
+        let cfg = match storage.load_app_config()? {
+            Some(saved) => saved,
+            None => {
+                // One-time migration from legacy mipulse.toml into SQLite, then remove legacy file.
+                let migrated = match AppConfig::load_legacy_toml(&paths.legacy_config_path) {
+                    Ok(Some(legacy)) => {
+                        tracing::info!(
+                            "Migrating legacy settings from {} into SQLite",
+                            paths.legacy_config_path.display()
+                        );
+                        Some(legacy)
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        tracing::warn!("Failed to parse legacy mipulse.toml: {err:#}");
+                        None
+                    }
+                };
+                let initial = migrated.unwrap_or_default();
+                storage.save_app_config(&initial)?;
+                if paths.legacy_config_path.exists() {
+                    let _ = std::fs::remove_file(&paths.legacy_config_path);
+                }
+                initial
+            }
+        };
         let config = Arc::new(RwLock::new(cfg.clone()));
 
-        let storage = Storage::open(&paths.db_path)?;
         let client = MihomoClient::new();
         let platform = Arc::new(platform::current_platform());
         let collector = CollectorService::new(
@@ -48,6 +74,7 @@ impl AppState {
         let core = CoreManager::new(
             paths.clone(),
             config.clone(),
+            storage.clone(),
             platform,
             client.clone(),
             collector.clone(),

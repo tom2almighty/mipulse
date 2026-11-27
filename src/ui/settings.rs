@@ -1,25 +1,31 @@
 use crate::config::{
-    APP_VERSION, AppConfig, LanguageSetting, RadiusPreset, ThemePreset, ThemeSetting,
+    APP_VERSION, AppConfig, LanguageSetting, RadiusPreset, ThemePreset, ThemeSetting, UiDensity,
 };
 use crate::core_manager::CoreSnapshot;
 use crate::format::format_bytes;
 use crate::i18n;
 use crate::platform::{AutostartLevel, AutostartStatus};
-use crate::storage::{BackendRecord, DAILY_BUCKET_MS, StorageStats};
+use crate::storage::{DAILY_BUCKET_MS, StorageStats};
 use crate::theme::{parse_hex_color, preset_spec};
-use crate::ui::components::{Palette, card_surface, icon_tab, lucide, section_header, status_pill};
+use crate::ui::components::{
+    UiMetrics, card_surface, icon_tab, lucide, option_button, page_title, setting_group,
+    setting_row, status_tag, subtle_surface,
+};
 use crate::ui::{MiPulseApp, SettingsTab, date_time_to_ms_range};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::date_picker::DatePicker;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::input::NumberInput;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::tab::TabBar;
+use gpui_kit::component::tag::TagVariant;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -35,21 +41,23 @@ pub fn render_settings(
     let s = i18n::strings(locale);
     let theme = cx.theme().clone();
     let cfg = app.state.core.config();
-    let p = Palette::from_theme(&theme, &cfg.ui);
+    let m = UiMetrics::from_density(cfg.ui.ui_density);
     let snap = app.state.core.snapshot();
-    let backends = app.state.storage.list_backends().unwrap_or_default();
     let db_stats = app.state.storage.storage_stats().unwrap_or_default();
 
     let tab_idx = match app.settings_tab {
         SettingsTab::General => 0,
         SettingsTab::Appearance => 1,
-        SettingsTab::Backends => 2,
-        SettingsTab::Storage => 3,
-        SettingsTab::About => 4,
+        SettingsTab::Storage => 2,
+        SettingsTab::About => 3,
     };
 
+    let sz = m.control_size;
     let tab_bar = TabBar::new("settings-inner-tabs")
-        .segmented()
+        .underline()
+        .with_size(sz)
+        .max_w_full()
+        .min_w_0()
         .last_empty_space(div())
         .selected_index(tab_idx)
         .child(icon_tab(
@@ -57,293 +65,312 @@ pub fn render_settings(
             s.settings_tab_general,
         ))
         .child(icon_tab(IconName::Palette, s.settings_tab_appearance))
-        .child(icon_tab(IconName::Server, s.settings_tab_backends))
         .child(icon_tab(IconName::Database, s.settings_tab_storage))
         .child(icon_tab(IconName::Info, s.settings_tab_about))
         .on_click(cx.listener(|this, idx: &usize, _, cx| {
             this.settings_tab = match *idx {
                 0 => SettingsTab::General,
                 1 => SettingsTab::Appearance,
-                2 => SettingsTab::Backends,
-                3 => SettingsTab::Storage,
+                2 => SettingsTab::Storage,
                 _ => SettingsTab::About,
             };
             cx.notify();
         }));
 
+    let header = v_flex()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(page_title(&theme, &m, s.settings_title))
+        .child(div().w_full().min_w_0().child(tab_bar));
+
     let tab_body: AnyElement = match app.settings_tab {
         SettingsTab::General => v_flex()
-            .gap_4()
-            .child(render_autostart_card(app, &p, s, &snap, cx))
-            .child(render_general_prefs_card(&p, s, &cfg, cx))
+            .w_full()
+            .gap(m.section_gap)
+            .child(render_autostart_group(app, &theme, &m, s, &snap, cx))
+            .child(render_general_prefs_group(&theme, &m, s, &cfg, cx))
             .into_any_element(),
-        SettingsTab::Appearance => render_appearance_tab(app, &p, s, locale.is_zh(), &cfg, cx),
-        SettingsTab::Backends => render_backends_card(app, &p, s, backends, is_compact, cx),
-        SettingsTab::Storage => render_storage_tab(app, &p, s, db_stats, is_compact, cx),
-        SettingsTab::About => render_about_tab(app, &p, s),
+        SettingsTab::Appearance => v_flex()
+            .w_full()
+            .gap(m.section_gap)
+            .child(render_appearance_tab(
+                app,
+                &theme,
+                &m,
+                s,
+                locale.is_zh(),
+                &cfg,
+                cx,
+            ))
+            .into_any_element(),
+        SettingsTab::Storage => v_flex()
+            .w_full()
+            .gap(m.section_gap)
+            .child(render_storage_tab(
+                app, &theme, &m, s, db_stats, is_compact, cx,
+            ))
+            .into_any_element(),
+        SettingsTab::About => v_flex()
+            .w_full()
+            .gap(m.section_gap)
+            .child(render_about_tab(app, &theme, &m, s, is_compact))
+            .into_any_element(),
     };
 
-    let header: AnyElement = if is_compact {
-        v_flex()
-            .gap_2p5()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(s.settings_title),
-            )
-            .child(h_flex().justify_start().child(tab_bar))
-            .into_any_element()
-    } else {
-        h_flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(s.settings_title),
-            )
-            .child(tab_bar)
-            .into_any_element()
-    };
-
-    let mut root = v_flex().size_full().overflow_y_scrollbar();
+    let mut root = v_flex().size_full().min_w_0().overflow_y_scrollbar();
     root = if is_compact {
-        root.px_3().pt_3().pb(px(94.0)).gap_3()
+        root.p_3()
     } else {
-        root.p_6().gap_5()
+        root.p(m.page_pad)
     };
 
-    root.child(header).child(tab_body)
+    root.child(
+        v_flex()
+            .w_full()
+            .max_w(px(840.0))
+            .mx_auto()
+            .gap(m.section_gap)
+            .child(header)
+            .child(tab_body),
+    )
 }
 
 #[inline(never)]
-fn render_autostart_card(
+fn render_autostart_group(
     app: &MiPulseApp,
-    p: &Palette,
+    theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     snap: &CoreSnapshot,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let caps = snap.capabilities;
-    let level_idx = match snap.autostart.level {
-        AutostartLevel::Off => 0,
-        AutostartLevel::Normal => 1,
-        AutostartLevel::Admin => 2,
-    };
+    let sz = m.control_size;
 
-    let mut autostart_tabs = TabBar::new("autostart-level-tabs")
-        .segmented()
-        .last_empty_space(div())
-        .selected_index(level_idx)
-        .child(Tab::new().label(s.autostart_off))
-        .child(Tab::new().label(s.autostart_normal));
-    if caps.supports_admin_autostart {
-        autostart_tabs = autostart_tabs.child(icon_tab(IconName::ShieldCheck, s.autostart_admin));
-    }
-    autostart_tabs = autostart_tabs.on_click(cx.listener(|this, idx: &usize, _, cx| {
-        let level = match *idx {
-            0 => AutostartLevel::Off,
-            1 => AutostartLevel::Normal,
-            _ => AutostartLevel::Admin,
-        };
-        this.apply_autostart(level, cx);
-    }));
-
-    card_surface(p)
-        .p_5()
-        .gap_3p5()
-        .child(section_header(
-            p,
-            IconName::Power,
-            p.success,
-            s.autostart_title,
-            Some(status_pill(p, caps.platform_name, p.muted).into_any_element()),
-        ))
-        .child(h_flex().justify_start().child(autostart_tabs))
-        .when(caps.supports_autostart_delay, |el| {
-            el.child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .rounded(p.radius.md)
-                    .border_1()
-                    .border_color(p.border_subtle)
-                    .bg(p.card_elevated)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex_shrink_0()
-                            .child(s.autostart_delay),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(120.0))
-                            .child(Slider::new(&app.autostart_delay_slider)),
-                    )
-                    .child(
-                        div()
-                            .w(px(40.0))
-                            .text_right()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.brand)
-                            .child(format!("{}s", app.autostart_delay_seconds)),
-                    ),
-            )
-        })
+    // Wrapping native option buttons: cleanly wrap onto a second line on narrow windows,
+    // completely eliminating horizontal TabBar background overflow.
+    let level_buttons = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
         .child(
-            div()
-                .text_xs()
-                .text_color(p.muted)
-                .child(s.tun_privilege_hint(caps.platform)),
+            option_button(
+                "autostart-off",
+                s.autostart_off,
+                snap.autostart.level == AutostartLevel::Off,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.apply_autostart(AutostartLevel::Off, cx);
+            })),
         )
-        .into_any_element()
+        .child(
+            option_button(
+                "autostart-normal",
+                s.autostart_normal,
+                snap.autostart.level == AutostartLevel::Normal,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.apply_autostart(AutostartLevel::Normal, cx);
+            })),
+        )
+        .when(caps.supports_admin_autostart, |el| {
+            el.child(
+                option_button(
+                    "autostart-admin",
+                    s.autostart_admin,
+                    snap.autostart.level == AutostartLevel::Admin,
+                    sz,
+                    Some(IconName::ShieldCheck),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.apply_autostart(AutostartLevel::Admin, cx);
+                })),
+            )
+        });
+
+    setting_group(
+        "settings-grp-autostart",
+        theme,
+        m,
+        format!("{} · {}", s.autostart_title, caps.platform_name),
+    )
+    .footer(s.tun_privilege_hint(caps.platform))
+    .child(setting_row(theme, s.autostart_title, None, level_buttons))
+    .when(caps.supports_autostart_delay, |el| {
+        let dirty = snap.autostart.level != AutostartLevel::Off
+            && snap.autostart.delay_seconds != app.autostart_delay_seconds;
+        let current_level = snap.autostart.level;
+        el.child(Separator::horizontal()).child(setting_row(
+            theme,
+            s.autostart_delay,
+            None,
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div().w(px(124.0)).child(
+                        NumberInput::new(&app.autostart_delay_input)
+                            .with_size(sz)
+                            .suffix(
+                                div()
+                                    .pr_1()
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child("s"),
+                            ),
+                    ),
+                )
+                .when(dirty, |row| {
+                    row.child(
+                        Button::new("apply-autostart-delay")
+                            .with_size(sz)
+                            .primary()
+                            .icon(Icon::new(IconName::Check))
+                            .label(s.apply)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_autostart(current_level, cx);
+                            })),
+                    )
+                }),
+        ))
+    })
+    .into_any_element()
 }
 
 #[inline(never)]
-fn render_general_prefs_card(
-    p: &Palette,
+fn render_general_prefs_group(
+    theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     cfg: &AppConfig,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
-    let lang_idx = match cfg.ui.language {
-        LanguageSetting::Auto => 0,
-        LanguageSetting::ZhCn => 1,
-        LanguageSetting::EnUs => 2,
-    };
-    let lang_tabs = TabBar::new("pref-lang-tabs")
-        .segmented()
-        .last_empty_space(div())
-        .selected_index(lang_idx)
-        .child(Tab::new().label("Auto"))
-        .child(Tab::new().label("简体中文"))
-        .child(Tab::new().label("English"))
-        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-            let lang = match *idx {
-                1 => LanguageSetting::ZhCn,
-                2 => LanguageSetting::EnUs,
-                _ => LanguageSetting::Auto,
-            };
-            let mut next = this.state.core.config();
-            next.ui.language = lang;
-            let _ = this.state.core.save_config(next);
-            i18n::sync_gpui_locale(i18n::Locale::resolve(lang));
-            cx.notify();
-        }));
+    let sz = m.control_size;
+    let lang_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
+        [
+            (LanguageSetting::Auto, "Auto"),
+            (LanguageSetting::ZhCn, "简体中文"),
+            (LanguageSetting::EnUs, "English"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (lang, lbl))| {
+            option_button(
+                ("pref-lang-btn", idx),
+                lbl,
+                cfg.ui.language == lang,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let mut next = this.state.core.config();
+                next.ui.language = lang;
+                let _ = this.state.core.save_config(next);
+                i18n::sync_gpui_locale(i18n::Locale::resolve(lang));
+                cx.notify();
+            }))
+        }),
+    );
 
-    card_surface(p)
-        .p_5()
-        .gap_4()
-        .child(section_header(
-            p,
-            IconName::SlidersHorizontal,
-            p.info,
-            s.prefs_title,
+    setting_group("settings-grp-prefs", theme, m, s.prefs_title)
+        .child(setting_row(theme, s.pref_language, None, lang_buttons))
+        .child(Separator::horizontal())
+        .child(setting_row(
+            theme,
+            s.pref_filter_direct,
             None,
+            Switch::new("pref-filter-direct")
+                .with_size(sz)
+                .checked(cfg.monitor.filter_direct_traffic)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.monitor.filter_direct_traffic = *checked;
+                    let _ = this.state.core.save_config(next);
+                    cx.notify();
+                })),
         ))
-        .child(
-            h_flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(s.pref_language),
-                )
-                .child(lang_tabs),
-        )
-        .child(
-            v_flex()
-                .pt_2()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .gap_3()
-                .child(
-                    Switch::new("pref-filter-direct")
-                        .checked(cfg.monitor.filter_direct_traffic)
-                        .label(s.pref_filter_direct)
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            let mut next = this.state.core.config();
-                            next.monitor.filter_direct_traffic = *checked;
-                            let _ = this.state.core.save_config(next);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Switch::new("pref-domain-group")
-                        .checked(cfg.monitor.domain_grouping_enabled)
-                        .label(s.pref_domain_grouping)
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            let mut next = this.state.core.config();
-                            next.monitor.domain_grouping_enabled = *checked;
-                            let _ = this.state.core.save_config(next);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Switch::new("pref-close-tray")
-                        .checked(cfg.ui.close_to_tray)
-                        .label(s.pref_close_to_tray)
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            let mut next = this.state.core.config();
-                            next.ui.close_to_tray = *checked;
-                            let _ = this.state.core.save_config(next);
-                            cx.set_quit_mode(if *checked {
-                                QuitMode::Explicit
-                            } else {
-                                QuitMode::LastWindowClosed
-                            });
-                            cx.notify();
-                        })),
-                ),
-        )
+        .child(Separator::horizontal())
+        .child(setting_row(
+            theme,
+            s.pref_domain_grouping,
+            None,
+            Switch::new("pref-domain-group")
+                .with_size(sz)
+                .checked(cfg.monitor.domain_grouping_enabled)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.monitor.domain_grouping_enabled = *checked;
+                    let _ = this.state.core.save_config(next);
+                    cx.notify();
+                })),
+        ))
+        .child(Separator::horizontal())
+        .child(setting_row(
+            theme,
+            s.pref_close_to_tray,
+            None,
+            Switch::new("pref-close-tray")
+                .with_size(sz)
+                .checked(cfg.ui.close_to_tray)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.ui.close_to_tray = *checked;
+                    let _ = this.state.core.save_config(next);
+                    cx.set_quit_mode(if *checked {
+                        QuitMode::Explicit
+                    } else {
+                        QuitMode::LastWindowClosed
+                    });
+                    cx.notify();
+                })),
+        ))
         .into_any_element()
 }
 
 #[inline(never)]
 fn render_appearance_tab(
     app: &MiPulseApp,
-    p: &Palette,
+    theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     is_zh: bool,
     cfg: &AppConfig,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
-    let mode_idx = match cfg.ui.theme {
-        ThemeSetting::System => 0,
-        ThemeSetting::Light => 1,
-        ThemeSetting::Dark => 2,
-    };
-    let mode_tabs = TabBar::new("pref-theme-mode-tabs")
-        .segmented()
-        .last_empty_space(div())
-        .selected_index(mode_idx)
-        .child(icon_tab(IconName::Monitor, s.theme_system))
-        .child(icon_tab(IconName::Sun, s.theme_light))
-        .child(icon_tab(IconName::Moon, s.theme_dark))
-        .on_click(cx.listener(|this, idx: &usize, window, cx| {
-            let setting = match *idx {
-                1 => ThemeSetting::Light,
-                2 => ThemeSetting::Dark,
-                _ => ThemeSetting::System,
-            };
-            this.apply_theme_setting(setting, window, cx);
-        }));
-
-    let custom_swatch = parse_hex_color(&cfg.ui.custom_primary_hex).unwrap_or(p.brand);
+    let sz = m.control_size;
+    let primary = theme.colors.primary;
+    let primary_soft = primary.opacity(if theme.is_dark() { 0.16 } else { 0.10 });
+    let custom_swatch = parse_hex_color(&cfg.ui.custom_primary_hex).unwrap_or(primary);
     let custom_theme_active = cfg.ui.theme_preset == ThemePreset::Custom;
+    let swatch_px = m.swatch_px;
+
+    let mode_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
+        [
+            (ThemeSetting::System, s.theme_system, IconName::Monitor),
+            (ThemeSetting::Light, s.theme_light, IconName::Sun),
+            (ThemeSetting::Dark, s.theme_dark, IconName::Moon),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (setting, lbl, ic))| {
+            option_button(
+                ("pref-theme-mode-btn", idx),
+                lbl,
+                cfg.ui.theme == setting,
+                sz,
+                Some(ic),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.apply_theme_setting(setting, window, cx);
+            }))
+        }),
+    );
 
     let preset_cards = h_flex()
         .flex_wrap()
@@ -352,370 +379,124 @@ fn render_appearance_tab(
             let spec = preset_spec(preset);
             let active = cfg.ui.theme_preset == preset;
             let label = if is_zh { spec.label_zh } else { spec.label_en };
-            h_flex()
-                .id(("theme-preset", preset as usize))
-                .h(px(36.0))
-                .px_3()
-                .gap_2()
-                .items_center()
-                .rounded(p.radius.md)
-                .border_1()
-                .border_color(if active { p.brand } else { p.border_subtle })
-                .bg(if active {
-                    p.brand_soft
-                } else {
-                    p.card_elevated
-                })
-                .cursor_pointer()
-                .hover(|st| st.bg(if active { p.brand_soft } else { p.hover }))
+            Button::new(("theme-preset", preset as usize))
+                .with_size(sz)
+                .outline()
+                .when(active, |btn| btn.border_color(primary).bg(primary_soft))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.apply_theme_preset(preset, window, cx);
                 }))
-                .child(div().size(px(12.0)).rounded(p.radius.dot).bg(spec.swatch))
                 .child(
-                    div()
-                        .text_xs()
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { p.brand } else { p.foreground })
-                        .child(label),
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().size(swatch_px).rounded_full().bg(spec.swatch))
+                        .child(
+                            div()
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if active {
+                                    primary
+                                } else {
+                                    theme.colors.foreground
+                                })
+                                .child(label),
+                        ),
                 )
         }))
         .child(
-            h_flex()
-                .id("theme-preset-custom")
-                .h(px(36.0))
-                .px_3()
-                .gap_2()
-                .items_center()
-                .rounded(p.radius.md)
-                .border_1()
-                .border_color(if custom_theme_active {
-                    p.brand
-                } else {
-                    p.border_subtle
-                })
-                .bg(if custom_theme_active {
-                    p.brand_soft
-                } else {
-                    p.card_elevated
-                })
-                .cursor_pointer()
-                .hover(|st| {
-                    st.bg(if custom_theme_active {
-                        p.brand_soft
-                    } else {
-                        p.hover
-                    })
+            Button::new("theme-preset-custom")
+                .with_size(sz)
+                .outline()
+                .when(custom_theme_active, |btn| {
+                    btn.border_color(primary).bg(primary_soft)
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.apply_theme_preset(ThemePreset::Custom, window, cx);
                 }))
-                .child(div().size(px(12.0)).rounded(p.radius.dot).bg(custom_swatch))
                 .child(
-                    div()
-                        .text_xs()
-                        .font_weight(if custom_theme_active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if custom_theme_active {
-                            p.brand
-                        } else {
-                            p.foreground
-                        })
-                        .child(s.theme_custom),
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().size(swatch_px).rounded_full().bg(custom_swatch))
+                        .child(
+                            div()
+                                .font_weight(if custom_theme_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if custom_theme_active {
+                                    primary
+                                } else {
+                                    theme.colors.foreground
+                                })
+                                .child(s.theme_custom),
+                        ),
                 ),
         );
 
-    let radius_idx = match cfg.ui.radius_preset {
-        RadiusPreset::Sharp => 0,
-        RadiusPreset::Compact => 1,
-        RadiusPreset::Default => 2,
-        RadiusPreset::Rounded => 3,
-        RadiusPreset::Custom => 4,
-    };
-    let radius_tabs = TabBar::new("pref-radius-tabs")
-        .segmented()
-        .last_empty_space(div())
-        .selected_index(radius_idx)
-        .child(Tab::new().label(s.radius_sharp))
-        .child(Tab::new().label(s.radius_compact))
-        .child(Tab::new().label(s.radius_default))
-        .child(Tab::new().label(s.radius_rounded))
-        .child(Tab::new().label(s.radius_custom))
-        .on_click(cx.listener(|this, idx: &usize, window, cx| {
-            let rp = match *idx {
-                0 => RadiusPreset::Sharp,
-                1 => RadiusPreset::Compact,
-                2 => RadiusPreset::Default,
-                3 => RadiusPreset::Rounded,
-                _ => RadiusPreset::Custom,
-            };
-            this.apply_radius_preset(rp, window, cx);
-        }));
+    let density_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
+        [
+            (UiDensity::XSmall, s.density_xsmall),
+            (UiDensity::Small, s.density_compact),
+            (UiDensity::Medium, s.density_standard),
+            (UiDensity::Large, s.density_large),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (d, lbl))| {
+            option_button(
+                ("pref-density-btn", idx),
+                lbl,
+                cfg.ui.ui_density == d,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.apply_ui_density(d, window, cx);
+            }))
+        }),
+    );
 
-    let theme_card = card_surface(p)
-        .p_5()
-        .gap_4()
-        .child(section_header(
-            p,
-            IconName::Palette,
-            p.brand,
-            s.pref_theme_preset,
-            None,
-        ))
-        .child(
-            h_flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(s.pref_theme),
-                )
-                .child(mode_tabs),
-        )
+    let radius_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
+        [
+            (RadiusPreset::Sharp, s.radius_sharp),
+            (RadiusPreset::Compact, s.radius_compact),
+            (RadiusPreset::Default, s.radius_default),
+            (RadiusPreset::Rounded, s.radius_rounded),
+            (RadiusPreset::Custom, s.radius_custom),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (rp, lbl))| {
+            option_button(
+                ("pref-radius-btn", idx),
+                lbl,
+                cfg.ui.radius_preset == rp,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.apply_radius_preset(rp, window, cx);
+            }))
+        }),
+    );
+
+    let theme_group = setting_group("settings-grp-theme", theme, m, s.pref_theme_preset)
+        .child(setting_row(theme, s.pref_theme, None, mode_buttons))
+        .child(Separator::horizontal())
         .child(preset_cards)
         .when(custom_theme_active, |el| {
             el.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px_3()
-                    .py_2p5()
-                    .rounded(p.radius.md)
-                    .border_1()
-                    .border_color(p.border_subtle)
-                    .bg(p.card_elevated)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(s.theme_custom_color),
-                            )
-                            .child(status_pill(
-                                p,
-                                cfg.ui.custom_primary_hex.clone(),
-                                custom_swatch,
-                            )),
-                    )
-                    .child(ColorPicker::new(&app.custom_color_picker).small()),
-            )
-        })
-        .child(
-            h_flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .pt_2()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(s.pref_radius),
-                )
-                .child(radius_tabs),
-        )
-        .when(cfg.ui.radius_preset == RadiusPreset::Custom, |el| {
-            el.child(
-                h_flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .py_2p5()
-                    .rounded(p.radius.md)
-                    .border_1()
-                    .border_color(p.border_subtle)
-                    .bg(p.card_elevated)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex_shrink_0()
-                            .child(s.radius_custom_label),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(120.0))
-                            .child(Slider::new(&app.custom_radius_slider)),
-                    )
-                    .child(
-                        div()
-                            .w(px(42.0))
-                            .text_right()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.brand)
-                            .child(format!("{}px", cfg.ui.custom_radius_px)),
-                    ),
-            )
-        })
-        .child(
-            Switch::new("pref-shadow")
-                .checked(cfg.ui.shadow_enabled)
-                .label(s.pref_shadow)
-                .on_click(cx.listener(|this, checked, window, cx| {
-                    this.apply_shadow_enabled(*checked, window, cx);
-                })),
-        );
-
-    let active_font_label = if cfg.ui.font_family.trim().is_empty() {
-        s.font_system_default.to_string()
-    } else {
-        cfg.ui.font_family.clone()
-    };
-
-    let font_card = card_surface(p)
-        .p_5()
-        .gap_3()
-        .child(section_header(
-            p,
-            IconName::Type,
-            p.info,
-            s.pref_font,
-            Some(status_pill(p, active_font_label, p.info).into_any_element()),
-        ))
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Select::new(&app.font_select)
-                            .small()
-                            .cleanable(true)
-                            .placeholder(s.font_select_placeholder)
-                            .search_placeholder(s.font_search_placeholder),
-                    ),
-                )
-                .child(
-                    Button::new("font-reset-default")
-                        .small()
-                        .outline()
-                        .label(s.font_system_default)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.font_select.update(cx, |sel, cx| {
-                                sel.set_selected_index(
-                                    Some(gpui_kit::component::IndexPath::default().row(0)),
-                                    window,
-                                    cx,
-                                );
-                            });
-                            this.apply_font_family(String::new(), window, cx);
-                        })),
-                ),
-        );
-
-    v_flex()
-        .gap_4()
-        .child(theme_card)
-        .child(font_card)
-        .into_any_element()
-}
-
-#[inline(never)]
-fn render_backends_card(
-    app: &MiPulseApp,
-    p: &Palette,
-    s: &'static i18n::Strings,
-    backends: Vec<BackendRecord>,
-    is_compact: bool,
-    cx: &mut Context<MiPulseApp>,
-) -> AnyElement {
-    let name_in = Input::new(&app.backend_name_input);
-    let url_in = Input::new(&app.backend_url_input);
-    let secret_in = Input::new(&app.backend_secret_input);
-    let add_btn = Button::new("add-backend-btn")
-        .small()
-        .primary()
-        .icon(Icon::new(IconName::Plus))
-        .label(s.add)
-        .on_click(cx.listener(|this, _, window, cx| {
-            let name = this.backend_name_input.read(cx).value().to_string();
-            let url = this.backend_url_input.read(cx).value().to_string();
-            let secret = this.backend_secret_input.read(cx).value().to_string();
-            match this
-                .state
-                .storage
-                .create_backend(&name, &url, &secret, true)
-            {
-                Ok(_) => {
-                    let _ = this.state.collector.reload_backends();
-                    this.state.notify_ok("Added remote Mihomo backend");
-                    this.backend_name_input
-                        .update(cx, |st, cx| st.set_value("", window, cx));
-                    this.backend_url_input
-                        .update(cx, |st, cx| st.set_value("", window, cx));
-                    this.backend_secret_input
-                        .update(cx, |st, cx| st.set_value("", window, cx));
-                }
-                Err(e) => this.state.notify_err(e.to_string()),
-            }
-            cx.notify();
-        }));
-
-    let add_backend_form: AnyElement = if is_compact {
-        v_flex()
-            .gap_2()
-            .child(name_in)
-            .child(url_in)
-            .child(secret_in)
-            .child(h_flex().justify_end().child(add_btn))
-            .into_any_element()
-    } else {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(140.0)).child(name_in))
-            .child(div().flex_1().min_w_0().child(url_in))
-            .child(div().w(px(150.0)).child(secret_in))
-            .child(add_btn)
-            .into_any_element()
-    };
-
-    card_surface(p)
-        .p_5()
-        .gap_3()
-        .child(section_header(
-            p,
-            IconName::Server,
-            p.info,
-            s.backends_title,
-            None,
-        ))
-        .child(v_flex().gap_2().children(backends.into_iter().map(|b| {
-            let bid = b.id;
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .p_3()
-                .rounded(p.radius.md)
-                .border_1()
-                .border_color(p.border_subtle)
-                .bg(p.card_elevated)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
+                subtle_surface(theme).px_3().py_2().child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
                         .child(
                             h_flex()
                                 .items_center()
@@ -723,100 +504,309 @@ fn render_backends_card(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(b.name),
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.colors.foreground)
+                                        .child(s.theme_custom_color),
                                 )
-                                .when(b.is_managed, |el| {
-                                    el.child(status_pill(p, s.managed_core_badge, p.success))
-                                }),
+                                .child(status_tag(
+                                    cfg.ui.custom_primary_hex.clone(),
+                                    TagVariant::Primary,
+                                )),
                         )
-                        .child(div().text_xs().text_color(p.muted).truncate().child(b.url)),
-                )
-                .when(!b.is_managed, |el| {
-                    el.child(
-                        Button::new(("del-backend", bid as usize))
-                            .small()
-                            .ghost()
-                            .icon(Icon::new(IconName::Trash))
-                            .tooltip(s.delete)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = this.state.storage.delete_backend(bid);
-                                let _ = this.state.collector.reload_backends();
-                                if this.selected_backend_id == Some(bid) {
-                                    this.selected_backend_id = None;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-        })))
+                        .child(ColorPicker::new(&app.custom_color_picker).with_size(sz)),
+                ),
+            )
+        });
+
+    let active_font_label = if cfg.ui.font_family.trim().is_empty() {
+        s.font_system_default.to_string()
+    } else {
+        cfg.ui.font_family.clone()
+    };
+
+    let layout_group = setting_group("settings-grp-layout", theme, m, s.pref_ui_density)
+        .child(setting_row(theme, s.pref_ui_density, None, density_buttons))
+        .child(Separator::horizontal())
+        .child(setting_row(theme, s.pref_radius, None, radius_buttons))
+        .when(cfg.ui.radius_preset == RadiusPreset::Custom, |el| {
+            el.child(
+                subtle_surface(theme).px_3().py_2().child(
+                    h_flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.colors.foreground)
+                                .flex_shrink_0()
+                                .child(s.radius_custom_label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(100.0))
+                                .child(Slider::new(&app.custom_radius_slider)),
+                        )
+                        .child(
+                            div()
+                                .w(px(42.0))
+                                .text_right()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(primary)
+                                .child(format!("{}px", cfg.ui.custom_radius_px)),
+                        ),
+                ),
+            )
+        })
+        .child(Separator::horizontal())
         .child(
-            div()
-                .pt_2()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .child(add_backend_form),
-        )
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.colors.foreground)
+                                .child(s.pref_font),
+                        )
+                        .child(status_tag(active_font_label, TagVariant::Info)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Select::new(&app.font_select)
+                                    .with_size(sz)
+                                    .cleanable(true)
+                                    .placeholder(s.font_select_placeholder)
+                                    .search_placeholder(s.font_search_placeholder),
+                            ),
+                        )
+                        .child(
+                            Button::new("font-reset-default")
+                                .with_size(sz)
+                                .outline()
+                                .label(s.font_system_default)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.font_select.update(cx, |sel, cx| {
+                                        sel.set_selected_index(
+                                            Some(gpui_kit::component::IndexPath::default().row(0)),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                    this.apply_font_family(String::new(), window, cx);
+                                })),
+                        ),
+                ),
+        );
+
+    v_flex()
+        .gap(m.section_gap)
+        .child(theme_group)
+        .child(layout_group)
         .into_any_element()
+}
+
+fn format_count(n: i64) -> String {
+    let raw = n.max(0).to_string();
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len() + raw.len() / 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(b as char);
+    }
+    out
 }
 
 #[inline(never)]
 fn render_storage_tab(
     app: &MiPulseApp,
-    p: &Palette,
+    theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     db_stats: StorageStats,
     is_compact: bool,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
-    let summary_card = card_surface(p)
-        .p_5()
-        .gap_4()
-        .child(section_header(
-            p,
-            IconName::Database,
-            p.warning,
-            s.storage_title,
-            None,
-        ))
+    let sz = m.control_size;
+    let db_path_display = app.state.paths.db_path.display().to_string();
+    let data_dir = app.state.paths.data_dir.clone();
+    let state_for_open = app.state.clone();
+
+    let metric_tile =
+        |icon: IconName, accent: Hsla, label: &str, value: String, sub: Option<String>| {
+            let mut col = v_flex()
+                .flex_1()
+                .min_w_0()
+                .px_3()
+                .py_2()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(lucide(icon, 13.0, accent))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.colors.muted_foreground)
+                                .truncate()
+                                .child(label.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.colors.foreground)
+                        .truncate()
+                        .child(value),
+                );
+            if let Some(s_text) = sub {
+                col = col.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .truncate()
+                        .child(s_text),
+                );
+            }
+            col
+        };
+
+    let total_disk_bytes = (db_stats.db_size_bytes + db_stats.wal_size_bytes) as i64;
+    let db_sub = format!(
+        "DB {} · WAL {}",
+        format_bytes(db_stats.db_size_bytes as i64),
+        format_bytes(db_stats.wal_size_bytes as i64)
+    );
+
+    let tile_size = metric_tile(
+        IconName::HardDrive,
+        theme.colors.chart_1,
+        s.storage_db_size,
+        format_bytes(total_disk_bytes),
+        Some(db_sub),
+    );
+    let tile_detail = metric_tile(
+        IconName::Clock,
+        theme.colors.chart_2,
+        s.storage_detail_rows,
+        format_count(db_stats.detail_row_count),
+        None,
+    );
+    let tile_summary = metric_tile(
+        IconName::Calendar,
+        theme.colors.chart_3,
+        s.storage_summary_rows,
+        format_count(db_stats.summary_row_count),
+        None,
+    );
+
+    let metrics_strip: AnyElement = if is_compact {
+        subtle_surface(theme)
+            .w_full()
+            .p_1()
+            .child(tile_size)
+            .child(Separator::horizontal())
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .child(tile_detail)
+                    .child(div().py_2().child(Separator::vertical()))
+                    .child(tile_summary),
+            )
+            .into_any_element()
+    } else {
+        subtle_surface(theme)
+            .w_full()
+            .py_1()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .child(tile_size)
+                    .child(div().py_2().child(Separator::vertical()))
+                    .child(tile_detail)
+                    .child(div().py_2().child(Separator::vertical()))
+                    .child(tile_summary),
+            )
+            .into_any_element()
+    };
+
+    let path_row = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_2()
         .child(
             h_flex()
-                .flex_wrap()
-                .gap_3()
-                .child(stat_chip(
-                    p,
-                    s.storage_db_size,
-                    format!(
-                        "{} (WAL {})",
-                        format_bytes(db_stats.db_size_bytes as i64),
-                        format_bytes(db_stats.wal_size_bytes as i64)
-                    ),
-                ))
-                .child(stat_chip(
-                    p,
-                    s.storage_detail_rows,
-                    db_stats.detail_row_count.to_string(),
-                ))
-                .child(stat_chip(
-                    p,
-                    s.storage_summary_rows,
-                    db_stats.summary_row_count.to_string(),
-                )),
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.colors.muted_foreground)
+                        .child(s.storage_db_path),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme.colors.foreground)
+                        .truncate()
+                        .child(db_path_display),
+                ),
         )
+        .child(
+            Button::new("storage-open-dir")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(IconName::FolderOpen))
+                .on_click(move |_, _, _| {
+                    if let Err(e) = open::that(&data_dir) {
+                        state_for_open.notify_err(e.to_string());
+                    }
+                }),
+        );
+
+    let summary_group = setting_group("settings-grp-storage", theme, m, s.storage_title)
+        .child(metrics_strip)
+        .child(path_row)
+        .child(Separator::horizontal())
         .child(
             h_flex()
                 .flex_wrap()
                 .gap_2()
                 .child(
                     Button::new("storage-flush")
-                        .small()
+                        .with_size(sz)
                         .outline()
                         .icon(Icon::new(IconName::RefreshCw))
                         .label(s.storage_flush)
                         .on_click(cx.listener(|this, _, _, cx| {
+                            let s = i18n::strings(this.state.locale());
                             match this.state.collector.flush_all_buckets() {
-                                Ok(()) => this.state.notify_ok("Flushed traffic buffer to SQLite"),
+                                Ok(()) => this.state.notify_ok(s.toast_flushed_buffer),
                                 Err(e) => this.state.notify_err(e.to_string()),
                             }
                             cx.notify();
@@ -824,16 +814,16 @@ fn render_storage_tab(
                 )
                 .child(
                     Button::new("storage-vacuum")
-                        .small()
+                        .with_size(sz)
                         .outline()
                         .icon(Icon::new(IconName::Sparkles))
                         .label(s.storage_vacuum)
                         .on_click(cx.listener(|this, _, _, cx| {
+                            let s = i18n::strings(this.state.locale());
                             match this.state.storage.vacuum() {
-                                Ok((before, after)) => this.state.notify_ok(format!(
-                                    "VACUUM done: {} → {}",
-                                    format_bytes(before as i64),
-                                    format_bytes(after as i64)
+                                Ok((before, after)) => this.state.notify_ok(s.fmt_vacuum_done(
+                                    &format_bytes(before as i64),
+                                    &format_bytes(after as i64),
                                 )),
                                 Err(e) => this.state.notify_err(e.to_string()),
                             }
@@ -841,9 +831,9 @@ fn render_storage_tab(
                         })),
                 )
                 .child({
-                    let danger_col = p.danger;
+                    let danger_col = theme.colors.danger;
                     Button::new("storage-clear")
-                        .small()
+                        .with_size(sz)
                         .danger()
                         .icon(Icon::new(IconName::Trash))
                         .label(s.storage_clear_all)
@@ -862,10 +852,11 @@ fn render_storage_tab(
                                     .cancel_text(s.cancel)
                                     .on_ok(move |_, _, cx| {
                                         entity_ok.update(cx, |this, cx| {
+                                            let s = i18n::strings(this.state.locale());
                                             match this.state.storage.clear_traffic(None) {
                                                 Ok(()) => this
                                                     .state
-                                                    .notify_ok("Cleared all recorded traffic data"),
+                                                    .notify_ok(s.toast_cleared_all_traffic),
                                                 Err(e) => this.state.notify_err(e.to_string()),
                                             }
                                             cx.notify();
@@ -878,13 +869,13 @@ fn render_storage_tab(
         );
 
     let range_required_msg = s.storage_range_required;
-    let danger_col = p.danger;
+    let danger_col = theme.colors.danger;
     let range_picker = DatePicker::new(&app.storage_date_picker)
-        .small()
+        .with_size(sz)
         .cleanable(true)
         .placeholder(s.storage_range_placeholder);
     let clear_range_btn = Button::new("storage-clear-range")
-        .small()
+        .with_size(sz)
         .danger()
         .icon(Icon::new(IconName::Trash))
         .label(s.storage_clear_range)
@@ -914,14 +905,15 @@ fn render_storage_tab(
                     .cancel_text(s.cancel)
                     .on_ok(move |_, _, cx| {
                         entity_ok.update(cx, |this, cx| {
+                            let s = i18n::strings(this.state.locale());
                             match this.state.storage.clear_traffic_range(
                                 None,
                                 Some(s_ms),
                                 Some(e_ms),
                             ) {
-                                Ok((d_det, d_sum)) => this.state.notify_ok(format!(
-                                    "Deleted {d_det} detail rows & {d_sum} daily rows"
-                                )),
+                                Ok((d_det, d_sum)) => {
+                                    this.state.notify_ok(s.fmt_deleted_range_rows(d_det, d_sum))
+                                }
                                 Err(e) => this.state.notify_err(e.to_string()),
                             }
                             cx.notify();
@@ -946,68 +938,73 @@ fn render_storage_tab(
             .into_any_element()
     };
 
-    let range_card = card_surface(p)
-        .p_5()
-        .gap_3p5()
-        .child(section_header(
-            p,
-            IconName::Calendar,
-            p.danger,
-            s.storage_range_title,
-            None,
-        ))
+    let range_group = setting_group("settings-grp-cleanup", theme, m, s.storage_range_title)
         .child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .children(
-                    [
-                        (7i64, s.storage_older_7d),
-                        (30, s.storage_older_30d),
-                        (90, s.storage_older_90d),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, (days, lbl))| {
-                        Button::new(("storage-older", idx))
-                            .small()
-                            .outline()
-                            .label(lbl)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let cutoff =
-                                    chrono::Utc::now().timestamp_millis() - days * DAILY_BUCKET_MS;
-                                match this
+            h_flex().flex_wrap().gap_2().children(
+                [
+                    (7i64, s.storage_older_7d),
+                    (30, s.storage_older_30d),
+                    (90, s.storage_older_90d),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (days, lbl))| {
+                    Button::new(("storage-older", idx))
+                        .with_size(sz)
+                        .outline()
+                        .label(lbl)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let s = i18n::strings(this.state.locale());
+                            let cutoff =
+                                chrono::Utc::now().timestamp_millis() - days * DAILY_BUCKET_MS;
+                            match this
+                                .state
+                                .storage
+                                .clear_traffic_range(None, None, Some(cutoff))
+                            {
+                                Ok((d_det, d_sum)) => this
                                     .state
-                                    .storage
-                                    .clear_traffic_range(None, None, Some(cutoff))
-                                {
-                                    Ok((d_det, d_sum)) => this.state.notify_ok(format!(
-                                        "Deleted {d_det} detail rows & {d_sum} daily rows older than {days}d"
-                                    )),
-                                    Err(e) => this.state.notify_err(e.to_string()),
-                                }
-                                cx.notify();
-                            }))
-                    }),
-                ),
+                                    .notify_ok(s.fmt_deleted_older_rows(d_det, d_sum, days)),
+                                Err(e) => this.state.notify_err(e.to_string()),
+                            }
+                            cx.notify();
+                        }))
+                }),
+            ),
         )
+        .child(Separator::horizontal())
         .child(range_inputs);
 
     v_flex()
-        .gap_4()
-        .child(summary_card)
-        .child(range_card)
+        .gap(m.section_gap)
+        .child(summary_group)
+        .child(range_group)
         .into_any_element()
 }
 
 #[inline(never)]
-fn render_about_tab(app: &MiPulseApp, p: &Palette, s: &'static i18n::Strings) -> AnyElement {
+fn render_about_tab(
+    app: &MiPulseApp,
+    theme: &Theme,
+    m: &UiMetrics,
+    s: &'static i18n::Strings,
+    is_compact: bool,
+) -> AnyElement {
     let logo = app.state.icons.logo();
     let state_for_link = app.state.clone();
+    let sz = m.control_size;
 
-    card_surface(p)
-        .p_6()
-        .gap_5()
+    let info_list = DescriptionList::horizontal()
+        .with_size(sz)
+        .columns(if is_compact { 1 } else { 2 })
+        .label_width(px(96.0))
+        .item(s.about_version, format!("v{APP_VERSION}"), 1)
+        .item(s.about_license, "AGPL-3.0-only", 1)
+        .item(s.about_tech_stack, "Rust · GPUI Kit · Tokio · SQLite", 2);
+
+    card_surface(theme)
+        .p(m.card_pad)
+        .gap(m.section_gap)
         .child(
             h_flex()
                 .flex_wrap()
@@ -1021,16 +1018,16 @@ fn render_about_tab(app: &MiPulseApp, p: &Palette, s: &'static i18n::Strings) ->
                         .min_w_0()
                         .child(
                             div()
-                                .size(px(56.0))
-                                .rounded(p.radius.lg)
+                                .size(px(52.0))
+                                .rounded(theme.radius)
                                 .border_1()
-                                .border_color(p.border_subtle)
-                                .bg(p.card_elevated)
+                                .border_color(theme.colors.border)
+                                .bg(theme.colors.muted)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .flex_shrink_0()
-                                .child(img(ImageSource::Render(logo)).size(px(38.0))),
+                                .child(img(ImageSource::Render(logo)).size(px(36.0))),
                         )
                         .child(
                             v_flex()
@@ -1040,20 +1037,23 @@ fn render_about_tab(app: &MiPulseApp, p: &Palette, s: &'static i18n::Strings) ->
                                     h_flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xl()
-                                                .font_weight(FontWeight::BOLD)
-                                                .child(s.app_title),
-                                        )
-                                        .child(status_pill(p, format!("v{APP_VERSION}"), p.info)),
+                                        .child(page_title(theme, m, s.app_title))
+                                        .child(status_tag(
+                                            format!("v{APP_VERSION}"),
+                                            TagVariant::Info,
+                                        )),
                                 )
-                                .child(div().text_xs().text_color(p.muted).child(s.app_subtitle)),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.colors.muted_foreground)
+                                        .child(s.app_subtitle),
+                                ),
                         ),
                 )
                 .child(
                     Button::new("about-open-github")
-                        .small()
+                        .with_size(sz)
                         .primary()
                         .icon(Icon::new(IconName::ExternalLink))
                         .label(s.about_open_github)
@@ -1064,53 +1064,27 @@ fn render_about_tab(app: &MiPulseApp, p: &Palette, s: &'static i18n::Strings) ->
                         }),
                 ),
         )
+        .child(Separator::horizontal())
         .child(
             div()
                 .text_xs()
-                .text_color(p.foreground)
+                .text_color(theme.colors.foreground)
                 .child(s.about_description),
         )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_3()
-                .child(stat_chip(p, s.about_version, format!("v{APP_VERSION}")))
-                .child(stat_chip(p, s.about_license, "AGPL-3.0-only".into())),
-        )
+        .child(info_list)
         .into_any_element()
-}
-
-fn stat_chip(p: &Palette, label: &str, value: String) -> Div {
-    v_flex()
-        .px_3()
-        .py_2()
-        .rounded(p.radius.md)
-        .border_1()
-        .border_color(p.border_subtle)
-        .bg(p.card_elevated)
-        .gap_0p5()
-        .child(div().text_xs().text_color(p.muted).child(label.to_string()))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.foreground)
-                .child(value),
-        )
 }
 
 impl MiPulseApp {
     pub fn apply_autostart(&mut self, level: AutostartLevel, cx: &mut Context<Self>) {
+        let s = i18n::strings(self.state.locale());
         let delay = self.autostart_delay_seconds;
         let status = AutostartStatus {
             level,
             delay_seconds: delay,
         };
         match self.state.core.set_autostart(status) {
-            Ok(()) => {
-                self.state
-                    .notify_ok(format!("Autostart set to {} ({}s)", level.as_str(), delay))
-            }
+            Ok(()) => self.state.notify_ok(s.fmt_autostart_updated(level, delay)),
             Err(e) => self.state.notify_err(e.to_string()),
         }
         cx.notify();

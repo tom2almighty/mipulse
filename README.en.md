@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="mipulse logo" width="84" height="84" />
   <h1>mipulse</h1>
   <p><strong>Native Cross-Platform Mihomo Desktop Controller &amp; Deep Traffic Monitor</strong></p>
-  <p>Built with <strong>Rust</strong> · <strong>GPUI Kit</strong> · <strong>Tokio</strong> · <strong>SQLite (WAL)</strong> — zero WebView, zero local HTTP port, lightweight tray footprint</p>
+  <p>Built with <strong>Rust</strong> · <strong>GPUI Kit</strong> · <strong>Tokio</strong> · <strong>SQLite (WAL)</strong></p>
 
   <p>
     <a href="README.md">简体中文</a> · English
@@ -25,20 +25,11 @@
 
 ## Key Features
 
-### Native UI & Appearance
-- **Lightweight Native Rendering**: Built with Rust and GPUI Kit with zero WebView and no local HTTP port. Closing the window destroys GPU views while keeping the tray and background collector alive.
-- **Responsive & Customizable**: Collapsible desktop sidebar automatically switches to bottom navigation below `820px`; supports light/dark/system modes, curated color palettes, custom accent/radius/font, and Chinese/English UI.
-- **Native Color Flag Emoji**: Bundles the Twemoji COLR font to render flag emojis inline inside node names without altering original names.
-
-### Managed Mihomo Core
-- **Read-Only Multi-Profile Support**: Switch between local YAML files and remote subscription URLs (with local cache fallback) without ever mutating user YAML files.
-- **Quick Runtime Control**: Start, stop, restart, or attach to a running local core; toggle system proxy and TUN independently (runtime `PATCH /configs`); copy shell proxy env snippets or launch an external WebUI in one click.
-- **Cross-Platform Integration**: Native autostart via Windows Task Scheduler, macOS `LaunchAgents`, and Linux `XDG Autostart`, paired with a 3-state dynamic system tray icon.
-
-### Multi-Backend Traffic Analytics
-- **Unified Monitoring**: Automatically tracks the managed local core and supports adding remote Mihomo backends (e.g. routers) for single-node or aggregated views.
-- **Deep Insights & Live Connections**: Traffic trend charts (line, bar, split download/upload), drill-down rankings (outbound, process, domain, rule, device), Fake-IP attribution, and a virtualized live connections table.
-- **Compact SQLite Storage**: WAL-mode SQLite with rolling minute-level retention, permanent daily summaries, date-range cleanup, and `VACUUM` space reclamation.
+- **Pure Native, Low Footprint**: Rendered natively with Rust and GPUI Kit; closing the window releases GPU views while keeping only the tray and collector resident.
+- **Read-Only Multi-Profile Management**: Supports local YAML files and remote subscriptions (with cache fallback) without ever overwriting your original configuration files.
+- **Quick Runtime Control**: One-click start, stop, restart, or attach to the local core; toggle system proxy and TUN independently (runtime hot-reload); copy shell proxy env commands and launch an external WebUI.
+- **Cross-Platform System Integration**: Native autostart via Windows Task Scheduler, macOS `LaunchAgents`, and Linux `XDG Autostart`, paired with a 3-state dynamic system tray icon.
+- **Persistent Traffic Auditing**: Locally persists traffic history so you can review domain and process usage across any time range and quickly pinpoint abnormal or high-bandwidth hosts.
 
 ---
 
@@ -50,7 +41,7 @@ By default, data is stored in the following directories (overridable via `MIPULS
 - **macOS**: `~/Library/Application Support/mipulse/`
 - **Linux**: `$XDG_DATA_HOME/mipulse/` or `~/.local/share/mipulse/`
 
-Contents include `mipulse.toml` (configuration), `mipulse.db` (SQLite traffic database), and `cache/profiles/` (cached remote subscriptions).
+Contents include `mipulse.db` (SQLite settings & traffic database) and `cache/profiles/` (cached remote subscriptions).
 
 ---
 

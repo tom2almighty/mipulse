@@ -9,9 +9,30 @@ use url::Url;
 
 pub const APP_NAME: &str = "mipulse";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CONFIG_FILENAME: &str = "mipulse.toml";
+pub const LEGACY_CONFIG_FILENAME: &str = "mipulse.toml";
 pub const DB_FILENAME: &str = "mipulse.db";
 pub const LOG_FILENAME: &str = "mipulse.log";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiDensity {
+    XSmall,
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+impl UiDensity {
+    pub fn to_gpui_size(self) -> gpui_kit::component::Size {
+        match self {
+            UiDensity::XSmall => gpui_kit::component::Size::XSmall,
+            UiDensity::Small => gpui_kit::component::Size::Small,
+            UiDensity::Medium => gpui_kit::component::Size::Medium,
+            UiDensity::Large => gpui_kit::component::Size::Large,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -189,6 +210,8 @@ pub struct UiConfig {
     pub radius_preset: RadiusPreset,
     #[serde(default = "default_custom_radius_px")]
     pub custom_radius_px: u8,
+    #[serde(default)]
+    pub ui_density: UiDensity,
     #[serde(default = "default_true")]
     pub shadow_enabled: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -210,6 +233,7 @@ impl Default for UiConfig {
             custom_primary_hex: default_custom_primary_hex(),
             radius_preset: RadiusPreset::Default,
             custom_radius_px: default_custom_radius_px(),
+            ui_density: UiDensity::Small,
             shadow_enabled: true,
             font_family: String::new(),
             start_minimized: false,
@@ -327,24 +351,17 @@ impl AppConfig {
         }
     }
 
-    pub fn load(path: &Path) -> Result<Self> {
+    /// One-time migration helper for legacy `mipulse.toml` files from earlier versions.
+    pub fn load_legacy_toml(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
-            return Ok(Self::default());
+            return Ok(None);
         }
         let raw = fs::read_to_string(path)
-            .with_context(|| format!("Read config file {}", path.display()))?;
+            .with_context(|| format!("Read legacy config file {}", path.display()))?;
         let mut cfg: AppConfig = toml::from_str(&raw)
-            .with_context(|| format!("Parse TOML config {}", path.display()))?;
+            .with_context(|| format!("Parse legacy TOML config {}", path.display()))?;
         cfg.normalize();
-        Ok(cfg)
-    }
-
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let mut copy = self.clone();
-        copy.normalize();
-        let body = toml::to_string_pretty(&copy).context("Serialize AppConfig to TOML")?;
-        let header = "# mipulse Desktop Configuration\n\n";
-        atomic_write(path, format!("{header}{body}").as_bytes())
+        Ok(Some(cfg))
     }
 }
 
@@ -353,7 +370,7 @@ pub struct AppPaths {
     pub exe_path: PathBuf,
     pub base_dir: PathBuf,
     pub data_dir: PathBuf,
-    pub config_path: PathBuf,
+    pub legacy_config_path: PathBuf,
     pub db_path: PathBuf,
     pub log_path: PathBuf,
     pub profile_cache_dir: PathBuf,
@@ -374,7 +391,7 @@ impl AppPaths {
     }
 
     pub fn from_dirs(exe_path: PathBuf, base_dir: PathBuf, data_dir: PathBuf) -> Self {
-        let config_path = data_dir.join(CONFIG_FILENAME);
+        let legacy_config_path = data_dir.join(LEGACY_CONFIG_FILENAME);
         let db_path = data_dir.join(DB_FILENAME);
         let log_path = data_dir.join(LOG_FILENAME);
         let profile_cache_dir = data_dir.join("cache").join("profiles");
@@ -382,7 +399,7 @@ impl AppPaths {
             exe_path,
             base_dir,
             data_dir,
-            config_path,
+            legacy_config_path,
             db_path,
             log_path,
             profile_cache_dir,
@@ -521,13 +538,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_round_trip() {
-        let dir = std::env::temp_dir().join(format!(
-            "mipulse-cfg-test-{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let path = dir.join("mipulse.toml");
-
+    fn config_json_round_trip() {
         let mut cfg = AppConfig::default();
         cfg.core.path = "mihomo.exe".into();
         cfg.core.active_profile = "work".into();
@@ -537,6 +548,7 @@ mod tests {
         cfg.ui.custom_primary_hex = "#16A34A".into();
         cfg.ui.radius_preset = RadiusPreset::Custom;
         cfg.ui.custom_radius_px = 12;
+        cfg.ui.ui_density = UiDensity::Medium;
         cfg.monitor.retention_days = 60;
         cfg.profiles.insert(
             "work".into(),
@@ -547,11 +559,10 @@ mod tests {
             },
         );
 
-        cfg.save(&path).expect("save config");
-        let loaded = AppConfig::load(&path).expect("load config");
+        let json = serde_json::to_string(&cfg).expect("serialize config");
+        let mut loaded: AppConfig = serde_json::from_str(&json).expect("deserialize config");
+        loaded.normalize();
         assert_eq!(loaded, cfg);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

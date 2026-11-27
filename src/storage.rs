@@ -175,8 +175,15 @@ impl Storage {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -1024;
             PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key         TEXT PRIMARY KEY,
+                value       TEXT NOT NULL,
+                updated_at  INTEGER NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS backends (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -237,6 +244,47 @@ impl Storage {
             "#,
         )?;
         Ok(())
+    }
+
+    // --- App Settings (SQLite-backed configuration) ---
+
+    pub fn load_app_config(&self) -> Result<Option<crate::config::AppConfig>> {
+        let conn = self.conn.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'app_config' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(json) = raw else {
+            return Ok(None);
+        };
+        let mut cfg: crate::config::AppConfig =
+            serde_json::from_str(&json).context("Parse app_config JSON from SQLite")?;
+        cfg.normalize();
+        Ok(Some(cfg))
+    }
+
+    pub fn save_app_config(&self, cfg: &crate::config::AppConfig) -> Result<()> {
+        let mut copy = cfg.clone();
+        copy.normalize();
+        let json = serde_json::to_string(&copy).context("Serialize AppConfig to JSON")?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO app_settings (key, value, updated_at)
+             VALUES ('app_config', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![json, now],
+        )?;
+        Ok(())
+    }
+
+    /// Ask SQLite to release unused page cache memory when running headless in tray.
+    pub fn shrink_memory(&self) {
+        let conn = self.conn.lock();
+        let _ = conn.execute_batch("PRAGMA shrink_memory;");
     }
 
     // --- Backend CRUD ---
@@ -1496,5 +1544,24 @@ mod tests {
 
         let (s_ms, e_ms) = parse_date_range_ms("2026-01-01", "2026-01-31").expect("parse range");
         assert!(s_ms.unwrap() < e_ms.unwrap());
+    }
+
+    #[test]
+    fn sqlite_app_config_round_trip() {
+        let db = Storage::open_in_memory().expect("in-memory db");
+        assert!(db.load_app_config().expect("load empty").is_none());
+
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.core.path = "mihomo.exe".into();
+        cfg.ui.ui_density = crate::config::UiDensity::Medium;
+        cfg.ui.theme = crate::config::ThemeSetting::Dark;
+        db.save_app_config(&cfg).expect("save app config");
+
+        let loaded = db
+            .load_app_config()
+            .expect("load saved")
+            .expect("config present");
+        assert_eq!(loaded, cfg);
+        db.shrink_memory();
     }
 }

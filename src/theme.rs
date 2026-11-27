@@ -24,7 +24,6 @@ pub struct SemanticColors {
     pub muted: Hsla,
     pub muted_foreground: Hsla,
     pub border: Hsla,
-    pub track: Hsla,
     pub info: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
@@ -78,7 +77,6 @@ fn custom_semantic_colors(primary_hex: &str, is_dark: bool) -> SemanticColors {
             muted: hsla(hue, tint_s * 0.8, 0.165, 1.0),
             muted_foreground: hsla(hue, tint_s * 0.6, 0.63, 1.0),
             border: hsla(hue, tint_s * 0.85, 0.22, 1.0),
-            track: hsla(hue, tint_s * 0.75, 0.20, 1.0),
             info: h(212.0, 0.84, 0.62),
             success: h(154.0, 0.68, 0.48),
             warning: h(36.0, 0.92, 0.58),
@@ -101,7 +99,6 @@ fn custom_semantic_colors(primary_hex: &str, is_dark: bool) -> SemanticColors {
             muted: hsla(hue, tint_s * 0.8, 0.94, 1.0),
             muted_foreground: hsla(hue, tint_s * 0.6, 0.45, 1.0),
             border: hsla(hue, tint_s * 0.85, 0.865, 1.0),
-            track: hsla(hue, tint_s * 0.8, 0.905, 1.0),
             info: h(212.0, 0.82, 0.50),
             success: h(154.0, 0.66, 0.40),
             warning: h(36.0, 0.92, 0.48),
@@ -129,7 +126,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(216.0, 0.18, 0.94),
                 muted_foreground: h(216.0, 0.14, 0.44),
                 border: h(216.0, 0.18, 0.87),
-                track: h(216.0, 0.18, 0.91),
                 info: h(212.0, 0.82, 0.50),
                 success: h(154.0, 0.66, 0.40),
                 warning: h(36.0, 0.92, 0.48),
@@ -148,7 +144,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(220.0, 0.16, 0.17),
                 muted_foreground: h(216.0, 0.14, 0.62),
                 border: h(220.0, 0.15, 0.22),
-                track: h(220.0, 0.14, 0.20),
                 info: h(212.0, 0.84, 0.62),
                 success: h(154.0, 0.68, 0.48),
                 warning: h(36.0, 0.92, 0.58),
@@ -172,7 +167,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(240.0, 0.05, 0.95),
                 muted_foreground: h(240.0, 0.04, 0.46),
                 border: h(240.0, 0.06, 0.89),
-                track: h(240.0, 0.05, 0.92),
                 info: h(214.0, 0.78, 0.50),
                 success: h(152.0, 0.64, 0.40),
                 warning: h(38.0, 0.90, 0.48),
@@ -191,7 +185,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(240.0, 0.05, 0.16),
                 muted_foreground: h(240.0, 0.05, 0.64),
                 border: h(240.0, 0.05, 0.20),
-                track: h(240.0, 0.05, 0.19),
                 info: h(214.0, 0.80, 0.64),
                 success: h(152.0, 0.65, 0.50),
                 warning: h(38.0, 0.92, 0.58),
@@ -215,9 +208,8 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(196.0, 0.18, 0.94),
                 muted_foreground: h(200.0, 0.15, 0.44),
                 border: h(196.0, 0.20, 0.86),
-                track: h(196.0, 0.18, 0.90),
-                info: h(192.0, 0.80, 0.40),
-                success: h(158.0, 0.68, 0.40),
+                info: h(210.0, 0.84, 0.48),
+                success: h(148.0, 0.68, 0.39),
                 warning: h(36.0, 0.90, 0.48),
                 danger: h(352.0, 0.78, 0.52),
                 violet: h(250.0, 0.68, 0.56),
@@ -234,9 +226,8 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(205.0, 0.18, 0.16),
                 muted_foreground: h(198.0, 0.14, 0.62),
                 border: h(204.0, 0.18, 0.22),
-                track: h(204.0, 0.18, 0.20),
-                info: h(188.0, 0.82, 0.54),
-                success: h(156.0, 0.68, 0.50),
+                info: h(210.0, 0.86, 0.60),
+                success: h(148.0, 0.70, 0.48),
                 warning: h(38.0, 0.92, 0.58),
                 danger: h(352.0, 0.78, 0.60),
                 violet: h(254.0, 0.72, 0.68),
@@ -258,7 +249,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(152.0, 0.14, 0.94),
                 muted_foreground: h(158.0, 0.12, 0.44),
                 border: h(152.0, 0.16, 0.86),
-                track: h(152.0, 0.14, 0.90),
                 info: h(206.0, 0.80, 0.48),
                 success: h(156.0, 0.68, 0.38),
                 warning: h(38.0, 0.90, 0.48),
@@ -277,7 +267,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(162.0, 0.15, 0.16),
                 muted_foreground: h(156.0, 0.12, 0.62),
                 border: h(162.0, 0.16, 0.21),
-                track: h(162.0, 0.14, 0.19),
                 info: h(206.0, 0.82, 0.60),
                 success: h(154.0, 0.70, 0.50),
                 warning: h(38.0, 0.92, 0.58),
@@ -301,7 +290,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(260.0, 0.16, 0.94),
                 muted_foreground: h(260.0, 0.12, 0.46),
                 border: h(260.0, 0.18, 0.87),
-                track: h(260.0, 0.16, 0.91),
                 info: h(216.0, 0.82, 0.52),
                 success: h(154.0, 0.66, 0.40),
                 warning: h(36.0, 0.92, 0.48),
@@ -320,7 +308,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(258.0, 0.15, 0.17),
                 muted_foreground: h(258.0, 0.14, 0.64),
                 border: h(258.0, 0.16, 0.23),
-                track: h(258.0, 0.14, 0.20),
                 info: h(214.0, 0.84, 0.62),
                 success: h(154.0, 0.68, 0.48),
                 warning: h(36.0, 0.92, 0.58),
@@ -344,7 +331,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(34.0, 0.16, 0.935),
                 muted_foreground: h(28.0, 0.12, 0.45),
                 border: h(32.0, 0.18, 0.86),
-                track: h(32.0, 0.16, 0.90),
                 info: h(210.0, 0.78, 0.48),
                 success: h(152.0, 0.64, 0.39),
                 warning: h(34.0, 0.92, 0.48),
@@ -363,7 +349,6 @@ pub fn preset_spec(preset: ThemePreset) -> PresetSpec {
                 muted: h(24.0, 0.12, 0.17),
                 muted_foreground: h(30.0, 0.10, 0.63),
                 border: h(24.0, 0.12, 0.22),
-                track: h(24.0, 0.12, 0.20),
                 info: h(210.0, 0.82, 0.62),
                 success: h(152.0, 0.66, 0.48),
                 warning: h(36.0, 0.92, 0.58),
@@ -401,7 +386,6 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
     let (base_px, lg_px) = ui.radius_preset.resolve_px(ui.custom_radius_px);
     let radius_base = px(base_px);
     let radius_lg = px(lg_px);
-    let shadow = ui.shadow_enabled;
     let font_family: SharedString = if ui.font_family.trim().is_empty() {
         ".SystemUIFont".into()
     } else {
@@ -411,7 +395,6 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.radius = radius_base;
         theme.radius_lg = radius_lg;
-        theme.shadow = shadow;
         theme.font_family = font_family;
 
         theme.colors.background = sem.background;
@@ -432,10 +415,33 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.colors.ring = sem.primary;
         theme.colors.popover = sem.card;
         theme.colors.popover_foreground = sem.foreground;
+        theme.colors.group_box = sem.card;
+        theme.colors.group_box_foreground = sem.foreground;
+        theme.colors.list = sem.card;
+        theme.colors.list_hover = sem
+            .secondary
+            .opacity(if mode.is_dark() { 0.55 } else { 0.70 });
+        theme.colors.list_active = sem
+            .primary
+            .opacity(if mode.is_dark() { 0.18 } else { 0.12 });
+        theme.colors.list_active_border = sem.primary.opacity(0.45);
+        theme.colors.list_head = sem.card_elevated;
         theme.colors.sidebar = sem.sidebar;
+        theme.colors.sidebar_foreground = sem.foreground;
         theme.colors.sidebar_border = sem.border;
+        theme.colors.sidebar_accent = sem
+            .primary
+            .opacity(if mode.is_dark() { 0.18 } else { 0.12 });
+        theme.colors.sidebar_accent_foreground = sem.primary;
+        theme.colors.sidebar_primary = sem.primary;
+        theme.colors.sidebar_primary_foreground = sem.primary_foreground;
         theme.colors.title_bar = sem.sidebar;
         theme.colors.title_bar_border = sem.border;
+        theme.colors.status_bar = sem.sidebar;
+        theme.colors.status_bar_border = sem.border;
+        theme.colors.description_list_label = sem.card_elevated;
+        theme.colors.description_list_label_foreground = sem.muted_foreground;
+        theme.colors.switch = sem.border;
 
         // TabBar & Segmented tab tokens aligned with global palette
         theme.colors.tab_bar = sem.sidebar;
@@ -445,19 +451,32 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.colors.tab_foreground = sem.muted_foreground;
         theme.colors.tab_active_foreground = sem.foreground;
 
-        // Unified semantic status tokens
+        // Chart tokens aligned with semantic palette
+        theme.colors.chart_1 = sem.info;
+        theme.colors.chart_2 = sem.success;
+        theme.colors.chart_3 = sem.warning;
+        theme.colors.chart_4 = sem.violet;
+        theme.colors.chart_5 = sem.danger;
+        theme.colors.chart_grid = sem.border.opacity(if mode.is_dark() { 0.45 } else { 0.65 });
+
+        // Unified semantic status tokens (including foregrounds for native Tag/Badge)
+        let light_fg = hsla(0.0, 0.0, 1.0, 1.0);
         theme.colors.info = sem.info;
         theme.colors.info_hover = sem.info.opacity(0.90);
         theme.colors.info_active = sem.info.opacity(0.82);
+        theme.colors.info_foreground = light_fg;
         theme.colors.success = sem.success;
         theme.colors.success_hover = sem.success.opacity(0.90);
         theme.colors.success_active = sem.success.opacity(0.82);
+        theme.colors.success_foreground = light_fg;
         theme.colors.warning = sem.warning;
         theme.colors.warning_hover = sem.warning.opacity(0.90);
         theme.colors.warning_active = sem.warning.opacity(0.82);
+        theme.colors.warning_foreground = light_fg;
         theme.colors.danger = sem.danger;
         theme.colors.danger_hover = sem.danger.opacity(0.90);
         theme.colors.danger_active = sem.danger.opacity(0.82);
+        theme.colors.danger_foreground = light_fg;
         theme.colors.progress_bar = sem.info;
         theme.colors.slider_bar = sem.primary;
     });

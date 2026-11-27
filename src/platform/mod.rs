@@ -73,6 +73,24 @@ pub fn sync_native_menu_theme(setting: crate::config::ThemeSetting) {
     let _ = setting;
 }
 
+/// Native pixel size for system tray icon rasterization (DPI-aware on Windows).
+pub fn tray_icon_size() -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        windows::tray_icon_size()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        32
+    }
+}
+
+/// Releases idle working-set pages back to the OS when the UI window is closed to tray.
+pub fn trim_working_set() {
+    #[cfg(target_os = "windows")]
+    windows::trim_working_set();
+}
+
 pub trait PlatformAdapter: Send + Sync {
     fn capabilities(&self) -> PlatformCapabilities;
 

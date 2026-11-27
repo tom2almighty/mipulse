@@ -18,7 +18,7 @@ use app_state::AppState;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use tray::{TrayAction, TrayController, TrayRenderState};
@@ -32,7 +32,9 @@ fn main() {
         )
         .init();
 
+    // Limit Tokio worker threads to 2 for lightweight background footprint
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .expect("Failed to initialize Tokio runtime");
@@ -73,22 +75,26 @@ fn main() {
         gpui_kit::init(cx);
         i18n::sync_gpui_locale(app_state.locale());
 
-        // Register bundled Twemoji COLR color font so flag emojis render in full color on Windows.
-        if let Err(err) = cx
-            .text_system()
-            .add_fonts(vec![Cow::Borrowed(icons::TWEMOJI_FONT_TTF)])
-        {
-            tracing::warn!("Failed to register bundled Twemoji font: {err:#}");
-        }
-
+        let twemoji_loaded = Rc::new(Cell::new(false));
         let main_window: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
         let main_win_close = main_window.clone();
-        cx.on_window_closed(move |_cx, closed_id| {
+        let state_on_close = app_state.clone();
+        cx.on_window_closed(move |cx, closed_id| {
             let mut slot = main_win_close.borrow_mut();
             if let Some(handle) = *slot
                 && handle.window_id() == closed_id
             {
                 *slot = None;
+                state_on_close.collector.set_ui_active(false);
+                state_on_close.storage.shrink_memory();
+                // Allow GPUI to finish tearing down window surfaces, then trim OS working set.
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    platform::trim_working_set();
+                })
+                .detach();
             }
         })
         .detach();
@@ -103,7 +109,7 @@ fn main() {
         .detach();
 
         if !start_minimized {
-            open_or_focus_window(&app_state, &main_window, cx);
+            open_or_focus_window(&app_state, &main_window, &twemoji_loaded, cx);
         }
 
         // Sync Windows Win32 tray menu theme (dark/light/system) before building the tray icon.
@@ -115,11 +121,12 @@ fn main() {
             Ok(mut tray_ctrl) => {
                 let st_tray = app_state.clone();
                 let win_tray = main_window.clone();
+                let twemoji_tray = twemoji_loaded.clone();
                 cx.spawn(async move |cx| {
                     let mut ticks: u64 = 0;
                     loop {
                         cx.background_executor()
-                            .timer(Duration::from_millis(120))
+                            .timer(Duration::from_millis(80))
                             .await;
                         ticks = ticks.wrapping_add(1);
 
@@ -128,7 +135,12 @@ fn main() {
                             match action {
                                 TrayAction::OpenWindow => {
                                     cx.update(|cx| {
-                                        open_or_focus_window(&st_tray, &win_tray, cx);
+                                        open_or_focus_window(
+                                            &st_tray,
+                                            &win_tray,
+                                            &twemoji_tray,
+                                            cx,
+                                        );
                                     });
                                 }
                                 TrayAction::StartCore => {
@@ -195,7 +207,7 @@ fn main() {
                         }
 
                         // Refresh tray icon state & tooltip every ~2s (menu only rebuilds when state changes)
-                        if ticks.is_multiple_of(16) {
+                        if ticks.is_multiple_of(25) {
                             let next_state = build_tray_state(&st_tray);
                             tray_ctrl.update(&next_state);
                         }
@@ -215,6 +227,7 @@ fn main() {
 fn open_or_focus_window(
     state: &AppState,
     slot: &Rc<RefCell<Option<AnyWindowHandle>>>,
+    twemoji_loaded: &Rc<Cell<bool>>,
     cx: &mut App,
 ) {
     if let Some(handle) = *slot.borrow() {
@@ -228,6 +241,19 @@ fn open_or_focus_window(
             return;
         }
     }
+
+    // Lazily register bundled Twemoji COLR color font only when a window is actually opened.
+    if !twemoji_loaded.get() {
+        if let Err(err) = cx
+            .text_system()
+            .add_fonts(vec![Cow::Borrowed(icons::TWEMOJI_FONT_TTF)])
+        {
+            tracing::warn!("Failed to register bundled Twemoji font: {err:#}");
+        }
+        twemoji_loaded.set(true);
+    }
+
+    state.collector.set_ui_active(true);
 
     let mut titlebar = TitleBar::title_bar_options();
     titlebar.title = Some(config::APP_NAME.into());
@@ -252,23 +278,26 @@ fn open_or_focus_window(
             cx.activate(true);
         }
         Err(err) => {
+            state.collector.set_ui_active(false);
             tracing::error!("Failed to open main window: {err:#}");
         }
     }
 }
 
 fn build_tray_state(state: &AppState) -> TrayRenderState {
+    let locale = state.locale();
+    let s = i18n::strings(locale);
     let snap = state.core.snapshot();
     let cfg = state.core.config();
     let live = state.collector.aggregated_status(None);
     let tooltip = format!(
         "mipulse · {} · ↓ {} ↑ {}",
-        if snap.running { "Running" } else { "Stopped" },
+        if snap.running { s.running } else { s.stopped },
         format::format_speed(live.download_speed),
         format::format_speed(live.upload_speed),
     );
     TrayRenderState {
-        locale: state.locale(),
+        locale,
         theme_setting: cfg.ui.theme,
         core_running: snap.running,
         proxy_enabled: snap.proxy_enabled,

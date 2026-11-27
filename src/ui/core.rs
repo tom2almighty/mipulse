@@ -1,17 +1,22 @@
 use crate::config::{AppConfig, ProfileConfig, ProfileKind};
 use crate::core_manager::CoreSnapshot;
 use crate::i18n;
+use crate::storage::BackendRecord;
 use crate::ui::components::{
-    Palette, card_surface, emoji_text, icon_tab, lucide, section_header, status_pill,
+    UiMetrics, card_surface, emoji_text, empty_view, icon_tab, lucide, option_button, page_title,
+    setting_group, setting_row, status_tag, subtle_surface,
 };
 use crate::ui::{CoreTab, MiPulseApp};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::tag::TagVariant;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -24,76 +29,102 @@ pub fn render_core(
     let s = i18n::strings(app.state.locale());
     let theme = cx.theme().clone();
     let cfg = app.state.core.config();
-    let p = Palette::from_theme(&theme, &cfg.ui);
+    let m = UiMetrics::from_density(cfg.ui.ui_density);
     let snap = app.state.core.snapshot();
+    let backends = app.state.storage.list_backends().unwrap_or_default();
     let has_webui = app.preferred_webui_url().is_some();
 
     let tab_idx = match app.core_tab {
-        CoreTab::Runtime => 0,
-        CoreTab::Profiles => 1,
-        CoreTab::Binary => 2,
+        CoreTab::Control => 0,
+        CoreTab::Engine => 1,
     };
+    let sz = m.control_size;
     let tab_bar = TabBar::new("core-inner-tabs")
-        .segmented()
+        .underline()
+        .with_size(sz)
+        .max_w_full()
+        .min_w_0()
         .last_empty_space(div())
         .selected_index(tab_idx)
         .child(icon_tab(IconName::Cpu, s.core_tab_runtime))
-        .child(icon_tab(IconName::FileText, s.core_tab_profiles))
-        .child(icon_tab(IconName::HardDrive, s.core_tab_binary))
+        .child(icon_tab(IconName::Server, s.core_tab_engine))
         .on_click(cx.listener(|this, idx: &usize, _, cx| {
-            this.core_tab = match *idx {
-                0 => CoreTab::Runtime,
-                1 => CoreTab::Profiles,
-                _ => CoreTab::Binary,
+            this.core_tab = if *idx == 0 {
+                CoreTab::Control
+            } else {
+                CoreTab::Engine
             };
             cx.notify();
         }));
 
-    let tab_body = match app.core_tab {
-        CoreTab::Runtime => render_core_hero_card(&p, s, &snap, has_webui, is_compact, cx),
-        CoreTab::Profiles => render_core_profiles_card(app, &p, s, &cfg, is_compact, cx),
-        CoreTab::Binary => render_core_binary_card(app, &p, s, &cfg, is_compact, cx),
+    let header = v_flex()
+        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2p5()
+                .child(page_title(&theme, &m, s.core_title))
+                .child(status_tag(
+                    if snap.running { s.running } else { s.stopped },
+                    if snap.running {
+                        TagVariant::Success
+                    } else {
+                        TagVariant::Secondary
+                    },
+                )),
+        )
+        .child(div().w_full().min_w_0().child(tab_bar));
+
+    let body: AnyElement = match app.core_tab {
+        CoreTab::Control => v_flex()
+            .w_full()
+            .max_w(px(920.0))
+            .gap(m.section_gap)
+            .child(render_core_hero_card(
+                &theme, &m, s, &snap, has_webui, is_compact, cx,
+            ))
+            .child(render_core_profiles_group(
+                app, &theme, &m, s, &cfg, is_compact, cx,
+            ))
+            .into_any_element(),
+        CoreTab::Engine => v_flex()
+            .w_full()
+            .max_w(px(920.0))
+            .gap(m.section_gap)
+            .child(render_core_binary_group(
+                app, &theme, &m, s, &cfg, is_compact, cx,
+            ))
+            .child(render_core_backends_group(
+                app, &theme, &m, s, backends, is_compact, cx,
+            ))
+            .into_any_element(),
     };
 
-    let header: AnyElement = if is_compact {
-        v_flex()
-            .gap_2p5()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(s.core_title),
-            )
-            .child(h_flex().justify_start().child(tab_bar))
-            .into_any_element()
-    } else {
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(s.core_title),
-            )
-            .child(tab_bar)
-            .into_any_element()
-    };
-
-    let mut root = v_flex().size_full().overflow_y_scrollbar();
+    let mut root = v_flex().size_full().min_w_0().overflow_y_scrollbar();
     root = if is_compact {
-        root.px_3().pt_3().pb(px(94.0)).gap_3()
+        root.p_3()
     } else {
-        root.p_6().gap_5()
+        root.p(m.page_pad)
     };
 
-    root.child(header).child(tab_body)
+    root.child(
+        v_flex()
+            .w_full()
+            .max_w(px(920.0))
+            .mx_auto()
+            .gap(m.section_gap)
+            .child(header)
+            .child(body),
+    )
 }
 
 #[inline(never)]
 fn render_core_hero_card(
-    p: &Palette,
+    theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     snap: &CoreSnapshot,
     has_webui: bool,
@@ -101,8 +132,14 @@ fn render_core_hero_card(
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let caps = snap.capabilities;
-    let status_color = if snap.running { p.success } else { p.muted };
+    let status_color = if snap.running {
+        theme.colors.success
+    } else {
+        theme.colors.muted_foreground
+    };
+    let tun_on = snap.tun_enabled.unwrap_or(false);
     let sys_proxy_note = s.system_proxy_note(caps.platform, caps.supports_system_proxy);
+    let sz = m.control_size;
 
     let hero_actions = h_flex()
         .flex_wrap()
@@ -110,7 +147,7 @@ fn render_core_hero_card(
         .when(!snap.running, |el| {
             el.child(
                 Button::new("core-start")
-                    .small()
+                    .with_size(sz)
                     .primary()
                     .icon(Icon::new(IconName::Play))
                     .label(s.core_start)
@@ -122,7 +159,7 @@ fn render_core_hero_card(
         .when(snap.running, |el| {
             el.child(
                 Button::new("core-restart")
-                    .small()
+                    .with_size(sz)
                     .outline()
                     .icon(Icon::new(IconName::RotateCw))
                     .label(s.core_restart)
@@ -132,7 +169,7 @@ fn render_core_hero_card(
             )
             .child(
                 Button::new("core-stop")
-                    .small()
+                    .with_size(sz)
                     .danger()
                     .icon(Icon::new(IconName::Square))
                     .label(s.core_stop)
@@ -149,8 +186,8 @@ fn render_core_hero_card(
         .child(
             div()
                 .size(px(42.0))
-                .rounded(p.radius.md)
-                .bg(status_color.opacity(if p.is_dark { 0.20 } else { 0.12 }))
+                .rounded(theme.radius)
+                .bg(status_color.opacity(if theme.is_dark() { 0.18 } else { 0.12 }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -162,37 +199,27 @@ fn render_core_hero_card(
                 .min_w_0()
                 .gap_0p5()
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(s.core_status),
-                        )
-                        .child(status_pill(
-                            p,
-                            if snap.running { s.running } else { s.stopped },
-                            status_color,
-                        )),
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.foreground)
+                        .child(if snap.version.is_empty() {
+                            s.core_status.to_string()
+                        } else {
+                            format!("{} · {}", s.core_status, snap.version)
+                        }),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(p.muted)
+                        .text_color(theme.colors.muted_foreground)
                         .truncate()
                         .child(format!(
-                            "PID {} · {} · {} · Port {}",
+                            "PID {} · {} · Port {}",
                             if snap.pid > 0 {
                                 snap.pid.to_string()
                             } else {
                                 "-".into()
-                            },
-                            if snap.version.is_empty() {
-                                "Mihomo"
-                            } else {
-                                &snap.version
                             },
                             if snap.endpoint.is_empty() {
                                 "-"
@@ -216,6 +243,7 @@ fn render_core_hero_card(
             .into_any_element()
     } else {
         h_flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_3()
@@ -224,49 +252,151 @@ fn render_core_hero_card(
             .into_any_element()
     };
 
-    card_surface(p)
-        .p_5()
-        .gap_4()
+    // Tactile toggle tiles for System Proxy & TUN Mode
+    let proxy_tile = subtle_surface(theme).flex_1().p_3().child(
+        h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(lucide(
+                        IconName::Globe,
+                        16.0,
+                        if snap.proxy_enabled {
+                            theme.colors.primary
+                        } else {
+                            theme.colors.muted_foreground
+                        },
+                    ))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.colors.foreground)
+                                    .truncate()
+                                    .child(s.system_proxy),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child(if snap.proxy_enabled {
+                                        s.enabled
+                                    } else {
+                                        s.disabled
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                Switch::new("core-sys-proxy")
+                    .with_size(sz)
+                    .checked(snap.proxy_enabled)
+                    .on_click(cx.listener(|this, _, _, _| {
+                        this.toggle_system_proxy();
+                    })),
+            ),
+    );
+
+    let tun_tile = subtle_surface(theme).flex_1().p_3().child(
+        h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(lucide(
+                        if tun_on {
+                            IconName::ShieldCheck
+                        } else {
+                            IconName::Shield
+                        },
+                        16.0,
+                        if tun_on {
+                            theme.colors.success
+                        } else {
+                            theme.colors.muted_foreground
+                        },
+                    ))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.colors.foreground)
+                                    .truncate()
+                                    .child(s.tun_mode),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .child(if tun_on { s.enabled } else { s.disabled }),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .when(caps.supports_elevate_relaunch && !snap.is_elevated, |el| {
+                        el.child(
+                            Button::new("core-relaunch-admin")
+                                .xsmall()
+                                .outline()
+                                .icon(Icon::new(IconName::Shield))
+                                .label(s.restart_as_admin)
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.relaunch_as_admin();
+                                })),
+                        )
+                    })
+                    .child(
+                        Switch::new("core-tun")
+                            .with_size(sz)
+                            .checked(tun_on)
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.toggle_tun();
+                            })),
+                    ),
+            ),
+    );
+
+    let toggle_deck: AnyElement = if is_compact {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .when(caps.supports_system_proxy, |el| el.child(proxy_tile))
+            .child(tun_tile)
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .gap_3()
+            .when(caps.supports_system_proxy, |el| el.child(proxy_tile))
+            .child(tun_tile)
+            .into_any_element()
+    };
+
+    card_surface(theme)
+        .w_full()
+        .p(m.card_pad)
+        .gap(m.section_gap)
         .child(hero_top)
-        .child(
-            h_flex()
-                .flex_wrap()
-                .items_center()
-                .gap_5()
-                .pt_3()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .when(caps.supports_system_proxy, |el| {
-                    el.child(
-                        Switch::new("core-sys-proxy")
-                            .checked(snap.proxy_enabled)
-                            .label(s.system_proxy)
-                            .on_click(cx.listener(|this, _, _, _| {
-                                this.toggle_system_proxy();
-                            })),
-                    )
-                })
-                .child(
-                    Switch::new("core-tun")
-                        .checked(snap.tun_enabled.unwrap_or(false))
-                        .label(s.tun_mode)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.toggle_tun();
-                        })),
-                )
-                .when(caps.supports_elevate_relaunch && !snap.is_elevated, |el| {
-                    el.child(
-                        Button::new("core-relaunch-admin")
-                            .small()
-                            .outline()
-                            .icon(Icon::new(IconName::Shield))
-                            .label(s.restart_as_admin)
-                            .on_click(cx.listener(|this, _, _, _| {
-                                this.relaunch_as_admin();
-                            })),
-                    )
-                }),
-        )
+        .child(toggle_deck)
+        .child(Separator::horizontal())
         .child(
             h_flex()
                 .flex_wrap()
@@ -275,7 +405,7 @@ fn render_core_hero_card(
                 .when(has_webui, |el| {
                     el.child(
                         Button::new("open-webui")
-                            .small()
+                            .with_size(sz)
                             .primary()
                             .icon(Icon::new(IconName::ExternalLink))
                             .label(s.open_webui)
@@ -286,7 +416,7 @@ fn render_core_hero_card(
                 })
                 .child(
                     Button::new("open-yaml")
-                        .small()
+                        .with_size(sz)
                         .outline()
                         .icon(Icon::new(IconName::FileCode))
                         .label(s.open_yaml)
@@ -296,7 +426,7 @@ fn render_core_hero_card(
                 )
                 .child(
                     Button::new("copy-ps")
-                        .small()
+                        .with_size(sz)
                         .ghost()
                         .icon(Icon::new(IconName::Terminal))
                         .label(s.copy_proxy_ps)
@@ -306,7 +436,7 @@ fn render_core_hero_card(
                 )
                 .child(
                     Button::new("copy-cmd")
-                        .small()
+                        .with_size(sz)
                         .ghost()
                         .icon(Icon::new(IconName::Copy))
                         .label(s.copy_proxy_cmd)
@@ -316,7 +446,7 @@ fn render_core_hero_card(
                 )
                 .child(
                     Button::new("copy-bash")
-                        .small()
+                        .with_size(sz)
                         .ghost()
                         .icon(Icon::new(IconName::Terminal))
                         .label(s.copy_proxy_bash)
@@ -330,162 +460,78 @@ fn render_core_hero_card(
                 .items_center()
                 .gap_1p5()
                 .text_xs()
-                .text_color(p.muted)
-                .child(lucide(IconName::Info, 13.0, p.muted))
+                .text_color(theme.colors.muted_foreground)
+                .child(lucide(IconName::Info, 13.0, theme.colors.muted_foreground))
                 .child(s.webui_hint),
         )
         .when(!snap.notice.is_empty(), |el| {
-            el.child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(p.radius.md)
-                    .bg(p.warning.opacity(0.14))
-                    .child(lucide(IconName::TriangleAlert, 14.0, p.warning))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.warning)
-                            .child(snap.notice.clone()),
-                    ),
-            )
+            el.child(Alert::warning("core-notice-alert", snap.notice.clone()).small())
         })
         .when_some(sys_proxy_note, |el, note| {
-            el.child(div().text_xs().text_color(p.muted).child(note))
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(note),
+            )
         })
         .into_any_element()
 }
 
 #[inline(never)]
-fn render_core_binary_card(
+fn render_core_profiles_group(
     app: &MiPulseApp,
-    p: &Palette,
+    theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     cfg: &AppConfig,
     is_compact: bool,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
-    let input_el = div()
-        .flex_1()
-        .min_w_0()
-        .child(Input::new(&app.core_path_input));
-    let buttons = h_flex()
-        .gap_2()
-        .child(
-            Button::new("browse-core-bin")
-                .small()
-                .outline()
-                .icon(Icon::new(IconName::FolderOpen))
-                .label(s.core_browse)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(path) = rfd::FileDialog::new().pick_file() {
-                        let p_str = path.display().to_string();
-                        this.core_path_input.update(cx, |st, cx| {
-                            st.set_value(p_str, window, cx);
-                        });
-                    }
-                })),
-        )
-        .child(
-            Button::new("save-core-bin")
-                .small()
-                .primary()
-                .icon(Icon::new(IconName::Check))
-                .label(s.apply)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let val = this.core_path_input.read(cx).value().to_string();
-                    let mut next = this.state.core.config();
-                    next.core.path = val.trim().to_string();
-                    match this.state.core.save_config(next) {
-                        Ok(()) => this.state.notify_ok("Saved Mihomo binary path"),
-                        Err(e) => this.state.notify_err(e.to_string()),
-                    }
-                    cx.notify();
-                })),
-        );
-
-    let binary_form: AnyElement = if is_compact {
-        v_flex()
-            .gap_2()
-            .child(input_el)
-            .child(buttons)
-            .into_any_element()
-    } else {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(input_el)
-            .child(buttons)
-            .into_any_element()
-    };
-
-    card_surface(p)
-        .p_5()
-        .gap_4()
-        .child(section_header(
-            p,
-            IconName::HardDrive,
-            p.info,
-            s.core_binary_path,
-            None,
-        ))
-        .child(binary_form)
-        .child(
-            Switch::new("core-auto-start-switch")
-                .checked(cfg.core.auto_start_core)
-                .label(s.core_auto_start)
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    let mut next = this.state.core.config();
-                    next.core.auto_start_core = *checked;
-                    let _ = this.state.core.save_config(next);
-                    cx.notify();
-                })),
-        )
-        .into_any_element()
-}
-
-#[inline(never)]
-fn render_core_profiles_card(
-    app: &MiPulseApp,
-    p: &Palette,
-    s: &'static i18n::Strings,
-    cfg: &AppConfig,
-    is_compact: bool,
-    cx: &mut Context<MiPulseApp>,
-) -> AnyElement {
-    let name_in = Input::new(&app.profile_name_input);
-    let src_in = Input::new(&app.profile_source_input);
+    let sz = m.control_size;
+    let name_in = Input::new(&app.profile_name_input).with_size(sz);
+    let src_in = Input::new(&app.profile_source_input).with_size(sz);
     let browse_and_add = h_flex()
         .gap_2()
         .when(app.new_profile_kind == ProfileKind::Local, |el| {
             el.child(
                 Button::new("browse-yaml")
-                    .small()
+                    .with_size(sz)
                     .outline()
                     .icon(Icon::new(IconName::FolderOpen))
                     .label(s.core_browse)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("YAML", &["yaml", "yml"])
-                            .pick_file()
-                        {
-                            let ps = path.display().to_string();
-                            this.profile_source_input.update(cx, |st, cx| {
-                                st.set_value(ps, window, cx);
-                            });
-                        }
+                        let prompt_title = i18n::strings(this.state.locale()).pick_yaml_prompt;
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: true,
+                            directories: false,
+                            multiple: false,
+                            prompt: Some(prompt_title.into()),
+                        });
+                        cx.spawn_in(window, async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await
+                                && let Some(path) = paths.into_iter().next()
+                            {
+                                let ps = path.display().to_string();
+                                let _ = this.update_in(cx, |this, window, cx| {
+                                    this.profile_source_input.update(cx, |st, cx| {
+                                        st.set_value(ps, window, cx);
+                                    });
+                                });
+                            }
+                        })
+                        .detach();
                     })),
             )
         })
         .child(
             Button::new("add-profile-btn")
-                .small()
+                .with_size(sz)
                 .primary()
                 .icon(Icon::new(IconName::Plus))
                 .label(s.add)
                 .on_click(cx.listener(|this, _, window, cx| {
+                    let s = i18n::strings(this.state.locale());
                     let name = this.profile_name_input.read(cx).value().trim().to_string();
                     let src = this
                         .profile_source_input
@@ -494,8 +540,7 @@ fn render_core_profiles_card(
                         .trim()
                         .to_string();
                     if name.is_empty() || src.is_empty() {
-                        this.state
-                            .notify_err("Profile name and path/URL are required");
+                        this.state.notify_err(s.toast_profile_fields_required);
                         return;
                     }
                     let prof = match this.new_profile_kind {
@@ -517,7 +562,7 @@ fn render_core_profiles_card(
                     }
                     match this.state.core.save_config(next) {
                         Ok(()) => {
-                            this.state.notify_ok(format!("Saved profile '{name}'"));
+                            this.state.notify_ok(s.fmt_saved_profile(&name));
                             this.profile_name_input
                                 .update(cx, |st, cx| st.set_value("", window, cx));
                             this.profile_source_input
@@ -546,155 +591,412 @@ fn render_core_profiles_card(
             .into_any_element()
     };
 
-    let kind_idx = match app.new_profile_kind {
-        ProfileKind::Local => 0,
-        ProfileKind::Url => 1,
-    };
-    let kind_toggle = TabBar::new("new-prof-kind-tabs")
-        .segmented()
-        .small()
-        .last_empty_space(div())
-        .selected_index(kind_idx)
-        .child(icon_tab(IconName::FileCode, s.profile_local))
-        .child(icon_tab(IconName::Link, s.profile_url))
-        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-            this.new_profile_kind = if *idx == 0 {
-                ProfileKind::Local
-            } else {
-                ProfileKind::Url
-            };
-            cx.notify();
-        }));
+    let kind_toggle = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(
+            option_button(
+                "prof-kind-local",
+                s.profile_local,
+                app.new_profile_kind == ProfileKind::Local,
+                sz,
+                Some(IconName::FileCode),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.new_profile_kind = ProfileKind::Local;
+                cx.notify();
+            })),
+        )
+        .child(
+            option_button(
+                "prof-kind-url",
+                s.profile_url,
+                app.new_profile_kind == ProfileKind::Url,
+                sz,
+                Some(IconName::Link),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.new_profile_kind = ProfileKind::Url;
+                cx.notify();
+            })),
+        );
 
-    card_surface(p)
-        .p_5()
-        .gap_4()
-        .child(section_header(
-            p,
-            IconName::FileText,
-            p.info,
-            s.profiles_title,
-            None,
-        ))
+    let profile_list: AnyElement = if cfg.profiles.is_empty() {
+        empty_view(IconName::FileText, s.no_data, None).into_any_element()
+    } else {
+        v_flex()
+            .gap_2()
+            .children(cfg.profiles.iter().enumerate().map(|(idx, (name, prof))| {
+                let is_active = name == &cfg.core.active_profile;
+                let name_for_activate = name.clone();
+                let name_for_del = name.clone();
+                let can_delete = cfg.profiles.len() > 1 && !is_active;
+                let (kind_icon, src_display) = match prof.kind {
+                    ProfileKind::Local => (
+                        IconName::FileCode,
+                        format!("{} · {}", s.profile_local, prof.path),
+                    ),
+                    ProfileKind::Url => {
+                        (IconName::Link, format!("{} · {}", s.profile_url, prof.url))
+                    }
+                };
+
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_3()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(if is_active {
+                        theme.colors.primary.opacity(0.6)
+                    } else {
+                        theme.colors.border.opacity(0.75)
+                    })
+                    .bg(if is_active {
+                        theme
+                            .colors
+                            .primary
+                            .opacity(if theme.is_dark() { 0.14 } else { 0.08 })
+                    } else {
+                        theme
+                            .colors
+                            .muted
+                            .opacity(if theme.is_dark() { 0.58 } else { 0.48 })
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(lucide(
+                                kind_icon,
+                                16.0,
+                                if is_active {
+                                    theme.colors.primary
+                                } else {
+                                    theme.colors.muted_foreground
+                                },
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.colors.foreground)
+                                                    .child(emoji_text(name)),
+                                            )
+                                            .when(is_active, |el| {
+                                                el.child(status_tag(
+                                                    s.profile_active_badge,
+                                                    TagVariant::Success,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.colors.muted_foreground)
+                                            .truncate()
+                                            .child(src_display),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .flex_shrink_0()
+                            .when(!is_active, |el| {
+                                el.child(
+                                    Button::new(("prof-act", idx))
+                                        .with_size(sz)
+                                        .primary()
+                                        .label(s.profile_activate)
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            this.switch_profile(name_for_activate.clone());
+                                        })),
+                                )
+                            })
+                            .when(can_delete, |el| {
+                                el.child(
+                                    Button::new(("prof-del", idx))
+                                        .with_size(sz)
+                                        .ghost()
+                                        .icon(Icon::new(IconName::Trash))
+                                        .tooltip(s.delete)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut next = this.state.core.config();
+                                            next.profiles.remove(&name_for_del);
+                                            let _ = this.state.core.save_config(next);
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+            }))
+            .into_any_element()
+    };
+
+    setting_group("core-grp-profiles", theme, m, s.profiles_title)
+        .child(profile_list)
+        .child(Separator::horizontal())
         .child(
             v_flex()
-                .gap_2()
-                .children(cfg.profiles.iter().enumerate().map(|(idx, (name, prof))| {
-                    let is_active = name == &cfg.core.active_profile;
-                    let name_for_activate = name.clone();
-                    let name_for_del = name.clone();
-                    let can_delete = cfg.profiles.len() > 1 && !is_active;
-                    let (kind_icon, src_display) = match prof.kind {
-                        ProfileKind::Local => (
-                            IconName::FileCode,
-                            format!("{} · {}", s.profile_local, prof.path),
-                        ),
-                        ProfileKind::Url => {
-                            (IconName::Link, format!("{} · {}", s.profile_url, prof.url))
-                        }
-                    };
+                .gap_2p5()
+                .child(kind_toggle)
+                .child(add_profile_inputs),
+        )
+        .into_any_element()
+}
 
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .p_3()
-                        .rounded(p.radius.md)
-                        .border_1()
-                        .border_color(if is_active {
-                            p.brand.opacity(0.65)
-                        } else {
-                            p.border_subtle
-                        })
-                        .bg(if is_active {
-                            p.brand_soft
-                        } else {
-                            p.card_elevated
-                        })
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2p5()
-                                .flex_1()
-                                .min_w_0()
-                                .child(lucide(
-                                    kind_icon,
-                                    16.0,
-                                    if is_active { p.brand } else { p.muted },
-                                ))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(emoji_text(name)),
-                                                )
-                                                .when(is_active, |el| {
-                                                    el.child(status_pill(
-                                                        p,
-                                                        s.profile_active_badge,
-                                                        p.success,
-                                                    ))
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.muted)
-                                                .truncate()
-                                                .child(src_display),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .flex_shrink_0()
-                                .when(!is_active, |el| {
-                                    el.child(
-                                        Button::new(("prof-act", idx))
-                                            .small()
-                                            .primary()
-                                            .label(s.profile_activate)
-                                            .on_click(cx.listener(move |this, _, _, _| {
-                                                this.switch_profile(name_for_activate.clone());
-                                            })),
-                                    )
-                                })
-                                .when(can_delete, |el| {
-                                    el.child(
-                                        Button::new(("prof-del", idx))
-                                            .small()
-                                            .ghost()
-                                            .icon(Icon::new(IconName::Trash))
-                                            .tooltip(s.delete)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut next = this.state.core.config();
-                                                next.profiles.remove(&name_for_del);
-                                                let _ = this.state.core.save_config(next);
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        )
+#[inline(never)]
+fn render_core_binary_group(
+    app: &MiPulseApp,
+    theme: &Theme,
+    m: &UiMetrics,
+    s: &'static i18n::Strings,
+    cfg: &AppConfig,
+    is_compact: bool,
+    cx: &mut Context<MiPulseApp>,
+) -> AnyElement {
+    let sz = m.control_size;
+    let input_el = div()
+        .flex_1()
+        .min_w_0()
+        .child(Input::new(&app.core_path_input).with_size(sz));
+    let buttons = h_flex()
+        .gap_2()
+        .child(
+            Button::new("browse-core-bin")
+                .with_size(sz)
+                .outline()
+                .icon(Icon::new(IconName::FolderOpen))
+                .label(s.core_browse)
+                .on_click(cx.listener(|_this, _, window, cx| {
+                    let prompt_title = i18n::strings(_this.state.locale()).pick_core_binary_prompt;
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some(prompt_title.into()),
+                    });
+                    cx.spawn_in(window, async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await
+                            && let Some(path) = paths.into_iter().next()
+                        {
+                            let p_str = path.display().to_string();
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.core_path_input.update(cx, |st, cx| {
+                                    st.set_value(p_str, window, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
                 })),
         )
         .child(
-            v_flex()
-                .pt_3()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .gap_2p5()
-                .child(h_flex().justify_start().child(kind_toggle))
-                .child(add_profile_inputs),
-        )
+            Button::new("save-core-bin")
+                .with_size(sz)
+                .primary()
+                .icon(Icon::new(IconName::Check))
+                .label(s.apply)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let s = i18n::strings(this.state.locale());
+                    let val = this.core_path_input.read(cx).value().to_string();
+                    let mut next = this.state.core.config();
+                    next.core.path = val.trim().to_string();
+                    match this.state.core.save_config(next) {
+                        Ok(()) => this.state.notify_ok(s.toast_saved_core_path),
+                        Err(e) => this.state.notify_err(e.to_string()),
+                    }
+                    cx.notify();
+                })),
+        );
+
+    let binary_form: AnyElement = if is_compact {
+        v_flex()
+            .gap_2()
+            .child(input_el)
+            .child(buttons)
+            .into_any_element()
+    } else {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(input_el)
+            .child(buttons)
+            .into_any_element()
+    };
+
+    setting_group("core-grp-binary", theme, m, s.core_binary_path)
+        .child(binary_form)
+        .child(Separator::horizontal())
+        .child(setting_row(
+            theme,
+            s.core_auto_start,
+            None,
+            Switch::new("core-auto-start-switch")
+                .with_size(sz)
+                .checked(cfg.core.auto_start_core)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.core.auto_start_core = *checked;
+                    let _ = this.state.core.save_config(next);
+                    cx.notify();
+                })),
+        ))
+        .into_any_element()
+}
+
+#[inline(never)]
+fn render_core_backends_group(
+    app: &MiPulseApp,
+    theme: &Theme,
+    m: &UiMetrics,
+    s: &'static i18n::Strings,
+    backends: Vec<BackendRecord>,
+    is_compact: bool,
+    cx: &mut Context<MiPulseApp>,
+) -> AnyElement {
+    let sz = m.control_size;
+    let name_in = Input::new(&app.backend_name_input).with_size(sz);
+    let url_in = Input::new(&app.backend_url_input).with_size(sz);
+    let secret_in = Input::new(&app.backend_secret_input).with_size(sz);
+    let add_btn = Button::new("add-backend-btn")
+        .with_size(sz)
+        .primary()
+        .icon(Icon::new(IconName::Plus))
+        .label(s.add)
+        .on_click(cx.listener(|this, _, window, cx| {
+            let s = i18n::strings(this.state.locale());
+            let name = this.backend_name_input.read(cx).value().to_string();
+            let url = this.backend_url_input.read(cx).value().to_string();
+            let secret = this.backend_secret_input.read(cx).value().to_string();
+            match this
+                .state
+                .storage
+                .create_backend(&name, &url, &secret, true)
+            {
+                Ok(_) => {
+                    let _ = this.state.collector.reload_backends();
+                    this.state.notify_ok(s.toast_added_backend);
+                    this.backend_name_input
+                        .update(cx, |st, cx| st.set_value("", window, cx));
+                    this.backend_url_input
+                        .update(cx, |st, cx| st.set_value("", window, cx));
+                    this.backend_secret_input
+                        .update(cx, |st, cx| st.set_value("", window, cx));
+                }
+                Err(e) => this.state.notify_err(e.to_string()),
+            }
+            cx.notify();
+        }));
+
+    let add_backend_form: AnyElement = if is_compact {
+        v_flex()
+            .gap_2()
+            .child(name_in)
+            .child(url_in)
+            .child(secret_in)
+            .child(h_flex().justify_end().child(add_btn))
+            .into_any_element()
+    } else {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(140.0)).child(name_in))
+            .child(div().flex_1().min_w_0().child(url_in))
+            .child(div().w(px(150.0)).child(secret_in))
+            .child(add_btn)
+            .into_any_element()
+    };
+
+    let backend_list: AnyElement = if backends.is_empty() {
+        empty_view(IconName::Server, s.no_data, None).into_any_element()
+    } else {
+        v_flex()
+            .gap_2()
+            .children(backends.into_iter().map(|b| {
+                let bid = b.id;
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.colors.border.opacity(0.75))
+                    .bg(theme
+                        .colors
+                        .muted
+                        .opacity(if theme.is_dark() { 0.58 } else { 0.48 }))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.colors.foreground)
+                                            .truncate()
+                                            .child(b.name),
+                                    )
+                                    .when(b.is_managed, |el| {
+                                        el.child(status_tag(
+                                            s.managed_core_badge,
+                                            TagVariant::Success,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .truncate()
+                                    .child(b.url),
+                            ),
+                    )
+                    .when(!b.is_managed, |el| {
+                        el.child(
+                            Button::new(("del-backend", bid as usize))
+                                .with_size(sz)
+                                .ghost()
+                                .icon(Icon::new(IconName::Trash))
+                                .tooltip(s.delete)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.state.storage.delete_backend(bid);
+                                    let _ = this.state.collector.reload_backends();
+                                    if this.selected_backend_id == Some(bid) {
+                                        this.selected_backend_id = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+            }))
+            .into_any_element()
+    };
+
+    setting_group("core-grp-backends", theme, m, s.backends_title)
+        .child(backend_list)
+        .child(Separator::horizontal())
+        .child(add_backend_form)
         .into_any_element()
 }

@@ -1,114 +1,81 @@
-use crate::config::UiConfig;
+use crate::config::UiDensity;
 use crate::icons::{self, TWEMOJI_FONT_FAMILY};
-use crate::theme::resolve_semantic_colors;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::empty::{
+    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_kit::component::tab::Tab;
-use gpui_kit::component::{Icon, Theme, h_flex, v_flex};
+use gpui_kit::component::tag::{Tag, TagVariant};
+use gpui_kit::component::{Icon, Sizable, Size, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub const COMPACT_BREAKPOINT_PX: f32 = 820.0;
+pub const COMPACT_BREAKPOINT_PX: f32 = 760.0;
 
-/// Unified radius scale derived strictly from `Theme::radius` and `Theme::radius_lg`.
-/// Keeps every card, button, badge, and the floating iOS capsule geometrically coherent.
+/// Unified spacing, typography, and control-size scale driven by `UiDensity`.
+/// All colors come directly from `cx.theme()` — zero custom color palettes.
 #[derive(Clone, Copy)]
-pub struct Radii {
-    pub sm: Pixels,
-    pub md: Pixels,
-    pub lg: Pixels,
-    pub capsule: Pixels,
-    pub capsule_inner: Pixels,
-    pub dot: Pixels,
+pub struct UiMetrics {
+    pub control_size: Size,
+    pub titlebar_height: Pixels,
+    pub logo_px: Pixels,
+    pub page_pad: Pixels,
+    pub card_pad: Pixels,
+    pub section_gap: Pixels,
+    pub title_px: Pixels,
+    pub icon_md: f32,
+    pub swatch_px: Pixels,
 }
 
-impl Radii {
-    pub fn from_theme(theme: &Theme) -> Self {
-        let base = theme.radius.as_f32().max(0.0);
-        let lg = theme.radius_lg.as_f32().max(base);
-        let sm = if base == 0.0 {
-            0.0
-        } else {
-            (base * 0.6).round().max(2.0)
-        };
-        // Scale capsule radius smoothly with the global radius token
-        let capsule = if base == 0.0 {
-            6.0
-        } else {
-            (base * 2.5).clamp(12.0, 32.0)
-        };
-        let capsule_pad = 5.0;
-        Self {
-            sm: px(sm),
-            md: px(base),
-            lg: px(lg),
-            capsule: px(capsule),
-            capsule_inner: px((capsule - capsule_pad).max(sm)),
-            dot: px((base * 10.0).max(99.0)),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub is_dark: bool,
-    pub shadow: bool,
-    pub radius: Radii,
-    pub canvas: Hsla,
-    pub titlebar: Hsla,
-    pub sidebar: Hsla,
-    pub card: Hsla,
-    pub card_elevated: Hsla,
-    pub capsule_bg: Hsla,
-    pub capsule_border: Hsla,
-    pub capsule_active_bg: Hsla,
-    pub capsule_active_border: Hsla,
-    pub capsule_hover_bg: Hsla,
-    pub border_subtle: Hsla,
-    pub foreground: Hsla,
-    pub muted: Hsla,
-    pub track: Hsla,
-    pub hover: Hsla,
-    pub brand: Hsla,
-    pub brand_soft: Hsla,
-    // Unified semantic status tokens
-    pub info: Hsla,
-    pub success: Hsla,
-    pub warning: Hsla,
-    pub danger: Hsla,
-    pub violet: Hsla,
-}
-
-impl Palette {
-    pub fn from_theme(theme: &Theme, ui: &UiConfig) -> Self {
-        let is_dark = theme.is_dark();
-        let radius = Radii::from_theme(theme);
-        let sem = resolve_semantic_colors(ui, is_dark);
-        Self {
-            is_dark,
-            shadow: theme.shadow,
-            radius,
-            canvas: sem.background,
-            titlebar: sem.sidebar,
-            sidebar: sem.sidebar,
-            card: sem.card,
-            card_elevated: sem.card_elevated,
-            capsule_bg: sem.card.opacity(if is_dark { 0.97 } else { 0.98 }),
-            capsule_border: sem.border.opacity(if is_dark { 0.95 } else { 0.98 }),
-            capsule_active_bg: sem.primary.opacity(if is_dark { 0.22 } else { 0.13 }),
-            capsule_active_border: sem.primary.opacity(if is_dark { 0.42 } else { 0.28 }),
-            capsule_hover_bg: sem.secondary.opacity(if is_dark { 0.72 } else { 0.85 }),
-            border_subtle: sem.border.opacity(if is_dark { 0.68 } else { 0.82 }),
-            foreground: sem.foreground,
-            muted: sem.muted_foreground,
-            track: sem.track,
-            hover: sem.secondary.opacity(if is_dark { 0.60 } else { 0.72 }),
-            brand: sem.primary,
-            brand_soft: sem.primary.opacity(if is_dark { 0.18 } else { 0.12 }),
-            info: sem.info,
-            success: sem.success,
-            warning: sem.warning,
-            danger: sem.danger,
-            violet: sem.violet,
+impl UiMetrics {
+    pub fn from_density(density: UiDensity) -> Self {
+        match density {
+            UiDensity::XSmall => Self {
+                control_size: Size::XSmall,
+                titlebar_height: px(36.0),
+                logo_px: px(16.0),
+                page_pad: px(12.0),
+                card_pad: px(10.0),
+                section_gap: px(10.0),
+                title_px: px(16.0),
+                icon_md: 14.0,
+                swatch_px: px(10.0),
+            },
+            UiDensity::Small => Self {
+                control_size: Size::Small,
+                titlebar_height: px(42.0),
+                logo_px: px(18.0),
+                page_pad: px(16.0),
+                card_pad: px(14.0),
+                section_gap: px(12.0),
+                title_px: px(18.0),
+                icon_md: 15.0,
+                swatch_px: px(11.0),
+            },
+            UiDensity::Medium => Self {
+                control_size: Size::Medium,
+                titlebar_height: px(48.0),
+                logo_px: px(20.0),
+                page_pad: px(20.0),
+                card_pad: px(16.0),
+                section_gap: px(14.0),
+                title_px: px(19.0),
+                icon_md: 16.0,
+                swatch_px: px(12.0),
+            },
+            UiDensity::Large => Self {
+                control_size: Size::Large,
+                titlebar_height: px(54.0),
+                logo_px: px(22.0),
+                page_pad: px(24.0),
+                card_pad: px(18.0),
+                section_gap: px(16.0),
+                title_px: px(21.0),
+                icon_md: 17.0,
+                swatch_px: px(14.0),
+            },
         }
     }
 }
@@ -117,185 +84,283 @@ pub fn lucide(name: IconName, size_px: f32, color: Hsla) -> Icon {
     Icon::new(name).size(px(size_px)).text_color(color)
 }
 
-/// Renders a GPUI Kit `Tab` with icon + label inside the inner padded content box
-/// (avoiding `Tab::prefix` which sits outside the padded pill and misaligns segmented indicators).
+/// Interactive cluster wrapper inside `TitleBar`.
+///
+/// Stopping left mouse-down propagation on interactive clusters prevents Windows
+/// `DefWindowProcW(WM_NCLBUTTONDOWN, HTCAPTION)` from starting a caption-drag loop
+/// and swallowing `WM_NCLBUTTONUP`, while empty bar space stays natively draggable.
+pub fn titlebar_cluster() -> Div {
+    h_flex()
+        .items_center()
+        .gap_1()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+}
+
+/// Renders a GPUI Kit `Tab` with icon + label inside the inner padded content box.
 pub fn icon_tab(icon: IconName, label: &'static str) -> Tab {
     Tab::new().aria_label(label).child(
         h_flex()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .child(Icon::new(icon).size(px(13.0)))
             .child(label),
     )
 }
 
-pub fn card_surface(p: &Palette) -> Div {
-    let elevation = if p.is_dark {
-        vec![
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.36),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(10.0),
-                spread_radius: px(-2.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.24),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(3.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
-    } else {
-        vec![
-            BoxShadow {
-                color: hsla(220.0 / 360.0, 0.25, 0.12, 0.08),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(10.0),
-                spread_radius: px(-2.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(220.0 / 360.0, 0.25, 0.12, 0.05),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(2.5),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+/// Native GPUI Kit `GroupBox` surface with clean title & subtle hairline border.
+pub fn setting_group(
+    id: impl Into<ElementId>,
+    theme: &Theme,
+    m: &UiMetrics,
+    title: impl Into<SharedString>,
+) -> GroupBox {
+    let content_style = StyleRefinement {
+        border_widths: EdgesRefinement {
+            top: Some(px(1.0).into()),
+            right: Some(px(1.0).into()),
+            bottom: Some(px(1.0).into()),
+            left: Some(px(1.0).into()),
+        },
+        border_color: Some(theme.colors.border),
+        padding: EdgesRefinement {
+            top: Some(m.card_pad.into()),
+            right: Some(m.card_pad.into()),
+            bottom: Some(m.card_pad.into()),
+            left: Some(m.card_pad.into()),
+        },
+        gap: SizeRefinement {
+            width: Some(px(10.0).into()),
+            height: Some(px(10.0).into()),
+        },
+        ..Default::default()
     };
 
-    v_flex()
-        .rounded(p.radius.lg)
-        .border_1()
-        .border_color(p.border_subtle)
-        .bg(p.card)
-        .when(p.shadow, move |el| el.shadow(elevation))
+    GroupBox::new()
+        .id(id)
+        .fill()
+        .title(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.colors.muted_foreground)
+                .child(title.into()),
+        )
+        .content_style(content_style)
 }
 
+/// Clean desktop preference row: label (+ optional description) on the left,
+/// right-aligned control that wraps gracefully on narrow windows with zero overflow.
+pub fn setting_row(
+    theme: &Theme,
+    label: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    let mut left = v_flex().gap_0p5().min_w_0().child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.colors.foreground)
+            .child(label.into()),
+    );
+    if let Some(desc) = description {
+        left = left.child(
+            div()
+                .text_xs()
+                .text_color(theme.colors.muted_foreground)
+                .child(desc),
+        );
+    }
+
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x_4()
+        .gap_y_2()
+        .child(left)
+        .child(
+            h_flex()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(control),
+        )
+}
+
+/// Tactile selectable option button that scales with `UiDensity` and wraps cleanly in
+/// `flex_wrap()` rows — eliminating horizontal overflow at any window width.
+pub fn option_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    active: bool,
+    sz: Size,
+    icon: Option<IconName>,
+) -> Button {
+    let mut btn = Button::new(id).with_size(sz).label(label);
+    if let Some(ic) = icon {
+        btn = btn.icon(Icon::new(ic));
+    }
+    if active { btn.primary() } else { btn.outline() }
+}
+
+/// Clean card surface consuming `Theme` tokens directly (`group_box`, `border`, `radius`).
+pub fn card_surface(theme: &Theme) -> Div {
+    v_flex()
+        .min_w_0()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.group_box)
+}
+
+/// Subtle inner sub-surface (inset stat chip, active profile row, slider container).
+pub fn subtle_surface(theme: &Theme) -> Div {
+    v_flex()
+        .min_w_0()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.colors.border.opacity(0.75))
+        .bg(theme
+            .colors
+            .muted
+            .opacity(if theme.is_dark() { 0.62 } else { 0.50 }))
+}
+
+/// Unified page title element used across all top-level views.
+pub fn page_title(theme: &Theme, m: &UiMetrics, title: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(m.title_px)
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme.colors.foreground)
+        .child(title.into())
+}
+
+/// Clean section header with icon, semibold title, and optional trailing slot.
 pub fn section_header(
-    p: &Palette,
+    theme: &Theme,
+    m: &UiMetrics,
     icon: IconName,
     accent: Hsla,
     title: impl Into<SharedString>,
     trailing: Option<AnyElement>,
 ) -> Div {
-    let mut row = h_flex().items_center().justify_between().gap_2().child(
-        h_flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .child(
-                div()
-                    .size(px(26.0))
-                    .rounded(p.radius.sm)
-                    .bg(accent.opacity(if p.is_dark { 0.18 } else { 0.11 }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(lucide(icon, 14.0, accent)),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.foreground)
-                    .truncate()
-                    .child(title.into()),
-            ),
-    );
+    let mut row = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(lucide(icon, m.icon_md, accent))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.foreground)
+                        .truncate()
+                        .child(title.into()),
+                ),
+        );
     if let Some(el) = trailing {
         row = row.child(el);
     }
     row
 }
 
-pub fn status_pill(p: &Palette, text: impl Into<SharedString>, color: Hsla) -> Div {
-    h_flex()
-        .items_center()
-        .gap_1p5()
-        .px_2p5()
-        .py_0p5()
-        .rounded(p.radius.capsule)
-        .bg(color.opacity(if p.is_dark { 0.18 } else { 0.12 }))
-        .border_1()
-        .border_color(color.opacity(if p.is_dark { 0.35 } else { 0.24 }))
-        .child(div().size(px(6.0)).rounded(p.radius.dot).bg(color))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(color)
-                .child(text.into()),
-        )
+/// Native GPUI Kit `Tag` wrapper for consistent semantic status badges.
+pub fn status_tag(label: impl Into<SharedString>, variant: TagVariant) -> Tag {
+    Tag::new()
+        .with_variant(variant)
+        .outline()
+        .small()
+        .rounded_full()
+        .child(label.into())
 }
 
-/// Semantic progress bar using unified semantic tokens (`info`, `success`, `warning`, `danger`).
-pub fn progress_bar(p: &Palette, ratio: f32, fill: Hsla, height_px: f32) -> Div {
+/// Native GPUI Kit `Empty` state component.
+pub fn empty_view(icon: IconName, title: impl Into<SharedString>, hint: Option<&str>) -> Empty {
+    let mut header = EmptyHeader::new()
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .child(Icon::new(icon)),
+        )
+        .title(EmptyTitle::new().child(title.into()));
+    if let Some(h) = hint {
+        header = header.description(EmptyDescription::new().child(h.to_string()));
+    }
+    Empty::new().header(header)
+}
+
+/// Semantic progress bar using `theme.colors.muted` track and semantic fill color.
+pub fn progress_bar(theme: &Theme, ratio: f32, fill: Hsla, height_px: f32) -> Div {
     div()
         .h(px(height_px))
         .w_full()
-        .rounded(p.radius.dot)
-        .bg(p.track)
+        .rounded_full()
+        .bg(theme.colors.muted)
         .overflow_hidden()
         .child(
             div()
                 .h_full()
                 .w(relative(ratio.clamp(0.015, 1.0)))
-                .rounded(p.radius.dot)
+                .rounded_full()
                 .bg(fill),
         )
 }
 
-pub fn empty_state(
-    p: &Palette,
-    icon: IconName,
-    title: impl Into<SharedString>,
-    hint: Option<&str>,
+/// Dual-color stacked bar illustrating total relative magnitude plus download (`chart_1`) vs
+/// upload (`chart_2`) split in a single clean track.
+pub fn stacked_traffic_bar(
+    theme: &Theme,
+    total_ratio: f32,
+    download_bytes: i64,
+    upload_bytes: i64,
+    height_px: f32,
 ) -> Div {
-    let mut box_el = v_flex()
+    let total = (download_bytes + upload_bytes).max(1);
+    let down_share = (download_bytes as f32 / total as f32).clamp(0.0, 1.0);
+    let clamped_total = total_ratio.clamp(0.015, 1.0);
+
+    div()
+        .h(px(height_px))
         .w_full()
-        .py_6()
-        .px_4()
-        .items_center()
-        .justify_center()
-        .gap_1p5()
+        .rounded_full()
+        .bg(theme.colors.muted)
+        .overflow_hidden()
         .child(
-            div()
-                .size(px(36.0))
-                .rounded(p.radius.capsule)
-                .bg(p.track)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(lucide(icon, 16.0, p.muted)),
+            h_flex()
+                .h_full()
+                .w(relative(clamped_total))
+                .rounded_full()
+                .overflow_hidden()
+                .when(download_bytes > 0, |el| {
+                    el.child(
+                        div()
+                            .h_full()
+                            .w(relative(down_share))
+                            .bg(theme.colors.chart_1),
+                    )
+                })
+                .when(upload_bytes > 0, |el| {
+                    el.child(div().h_full().flex_1().bg(theme.colors.chart_2))
+                }),
         )
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.foreground)
-                .child(title.into()),
-        );
-    if let Some(h) = hint {
-        box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(p.muted)
-                .text_center()
-                .max_w(px(340.0))
-                .child(h.to_string()),
-        );
-    }
-    box_el
 }
 
 /// Renders text verbatim without ever injecting or prepending synthetic flags.
-/// When the string already contains Unicode flag or color emoji codepoints (e.g. "🇭🇰 香港 01"),
-/// only those emoji spans are styled with `"Twemoji Mozilla"` so Windows DirectWrite renders
-/// full-color Twemoji glyphs inline while keeping Latin/CJK/digits on the crisp native UI font.
+/// Emoji spans are rendered with bundled `"Twemoji Mozilla"` COLR glyphs while keeping
+/// Latin/CJK/digits on the native UI font.
 pub fn emoji_text(text: &str) -> AnyElement {
     if !icons::has_emoji(text) {
         return div()

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use gpui_kit::RenderImage;
 use smallvec::smallvec;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub const LOGO_SVG: &[u8] = include_bytes!("../assets/logo.svg");
 pub const TRAY_STOPPED_SVG: &[u8] = include_bytes!("../assets/tray-stopped.svg");
@@ -75,25 +75,32 @@ pub fn build_tray_icon(state: TrayIconState) -> Result<tray_icon::Icon> {
         TrayIconState::Running => TRAY_RUNNING_SVG,
         TrayIconState::Active => TRAY_ACTIVE_SVG,
     };
-    let rgba = rasterize_svg_rgba(svg, 32, 32)?;
-    tray_icon::Icon::from_rgba(rgba, 32, 32).context("Create tray_icon::Icon")
+    let size = crate::platform::tray_icon_size();
+    let rgba = rasterize_svg_rgba(svg, size, size)?;
+    tray_icon::Icon::from_rgba(rgba, size, size).context("Create tray_icon::Icon")
 }
 
-/// Holds the pre-rasterized brand logo for GPUI rendering.
+/// Holds the lazily rasterized brand logo for GPUI rendering (avoids allocating bitmap
+/// memory when starting minimized to tray).
 #[derive(Clone)]
 pub struct IconCache {
-    logo: Arc<RenderImage>,
+    logo: Arc<OnceLock<Arc<RenderImage>>>,
 }
 
 impl IconCache {
     pub fn new() -> Self {
-        let logo = svg_to_render_image(LOGO_SVG, 64, 64)
-            .unwrap_or_else(|_| rgba_to_render_image(vec![0; 4], 1, 1).unwrap());
-        Self { logo }
+        Self {
+            logo: Arc::new(OnceLock::new()),
+        }
     }
 
     pub fn logo(&self) -> Arc<RenderImage> {
-        self.logo.clone()
+        self.logo
+            .get_or_init(|| {
+                svg_to_render_image(LOGO_SVG, 128, 128)
+                    .unwrap_or_else(|_| rgba_to_render_image(vec![0; 4], 1, 1).unwrap())
+            })
+            .clone()
     }
 }
 

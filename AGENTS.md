@@ -11,7 +11,7 @@ These instructions apply to the entire `mipulse` repository (native Rust + GPUI 
 - Canonical brand logo lives at `assets/logo.svg`, with 3-state tray variants at `assets/tray-stopped.svg`, `assets/tray-running.svg`, and `assets/tray-active.svg`.
 - Bundled Twemoji COLR color font lives at `assets/fonts/Twemoji.Mozilla.ttf` (family `"Twemoji Mozilla"`) so flag emojis render natively inline on Windows without ever injecting synthetic flags before node names.
 - Source modules live under `src/`:
-  - `config`: TOML settings (`data/mipulse.toml`), portable/platform data paths, profiles.
+  - `config`: SQLite-persisted app settings (with one-time legacy `mipulse.toml` migration), portable/platform data paths, profiles.
   - `mihomo`: Mihomo REST & WebSocket API client (`/version`, `/configs`, `/connections`), YAML connection extractor, Fake-IP CIDR detector.
   - `storage`: Fresh SQLite schema (WAL), minute-level aggregated traffic buckets, permanent daily summaries, multi-backend records, preferences, VACUUM & pruning.
   - `collector`: Multi-backend WS `/connections` collector (with HTTP poll fallback), in-memory minute bucket buffer, live telemetry snapshots, periodic maintenance.
