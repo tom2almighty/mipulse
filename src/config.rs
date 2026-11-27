@@ -216,8 +216,8 @@ pub struct UiConfig {
     pub shadow_enabled: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub font_family: String,
-    #[serde(default)]
-    pub start_minimized: bool,
+    #[serde(default = "default_true")]
+    pub autostart_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
     #[serde(default)]
@@ -236,7 +236,7 @@ impl Default for UiConfig {
             ui_density: UiDensity::Small,
             shadow_enabled: true,
             font_family: String::new(),
-            start_minimized: false,
+            autostart_to_tray: true,
             close_to_tray: true,
             sidebar_collapsed: false,
         }
@@ -549,6 +549,8 @@ mod tests {
         cfg.ui.radius_preset = RadiusPreset::Custom;
         cfg.ui.custom_radius_px = 12;
         cfg.ui.ui_density = UiDensity::Medium;
+        cfg.ui.autostart_to_tray = false;
+        cfg.ui.close_to_tray = false;
         cfg.monitor.retention_days = 60;
         cfg.profiles.insert(
             "work".into(),

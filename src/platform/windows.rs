@@ -1,8 +1,8 @@
 #![cfg(target_os = "windows")]
 
 use super::{
-    AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities, PlatformKind,
-    SystemProxyStatus,
+    AUTOSTART_ARG, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities,
+    PlatformKind, SystemProxyStatus, args_contain_autostart,
 };
 use crate::config::ThemeSetting;
 use anyhow::{Context, Result, anyhow};
@@ -295,9 +295,13 @@ impl PlatformAdapter for WindowsPlatform {
                 } else {
                     AutostartLevel::Normal
                 };
+                let has_launch_arg = level != AutostartLevel::Off
+                    && extract_xml_tag(&text, "Arguments")
+                        .is_some_and(|a| args_contain_autostart(&a));
                 Ok(AutostartStatus {
                     level,
                     delay_seconds: delay,
+                    has_launch_arg,
                 })
             }
             Err(_) => Ok(AutostartStatus::default()),
@@ -335,7 +339,7 @@ impl PlatformAdapter for WindowsPlatform {
   <Triggers><LogonTrigger><Enabled>true</Enabled>{user_id_tag}<Delay>PT{delay}S</Delay></LogonTrigger></Triggers>\r\n\
   <Principals><Principal id=\"Author\">{user_id_tag}<LogonType>InteractiveToken</LogonType><RunLevel>{run_level}</RunLevel></Principal></Principals>\r\n\
   <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>\r\n\
-  <Actions Context=\"Author\"><Exec><Command>{exe_str}</Command><WorkingDirectory>{work_dir}</WorkingDirectory></Exec></Actions>\r\n\
+  <Actions Context=\"Author\"><Exec><Command>{exe_str}</Command><Arguments>{AUTOSTART_ARG}</Arguments><WorkingDirectory>{work_dir}</WorkingDirectory></Exec></Actions>\r\n\
 </Task>"
         );
 
@@ -623,5 +627,20 @@ fn current_user_sid() -> Result<String> {
         let sid_str = sid_pwstr.to_string().unwrap_or_default();
         let _ = LocalFree(windows::Win32::Foundation::HLOCAL(sid_pwstr.0 as *mut _));
         Ok(sid_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_autostart_arguments_from_task_xml() {
+        let xml = r#"<Actions Context="Author"><Exec><Command>C:\mipulse.exe</Command><Arguments>--autostart</Arguments><WorkingDirectory>C:\</WorkingDirectory></Exec></Actions>"#;
+        let args = extract_xml_tag(xml, "Arguments").expect("Arguments tag");
+        assert!(args_contain_autostart(&args));
+
+        let legacy_xml = r#"<Actions Context="Author"><Exec><Command>C:\mipulse.exe</Command><WorkingDirectory>C:\</WorkingDirectory></Exec></Actions>"#;
+        assert!(extract_xml_tag(legacy_xml, "Arguments").is_none());
     }
 }

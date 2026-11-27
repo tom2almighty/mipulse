@@ -9,6 +9,7 @@ use crate::storage::Storage;
 use anyhow::Result;
 use parking_lot::RwLock;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct ToastMessage {
@@ -28,6 +29,7 @@ pub struct AppState {
     pub icons: IconCache,
     pub runtime: tokio::runtime::Handle,
     pub notifications: Arc<RwLock<Vec<ToastMessage>>>,
+    tray_available: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -91,7 +93,16 @@ impl AppState {
             icons,
             runtime,
             notifications: Arc::new(RwLock::new(Vec::new())),
+            tray_available: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn set_tray_available(&self, available: bool) {
+        self.tray_available.store(available, Ordering::Relaxed);
+    }
+
+    pub fn is_tray_available(&self) -> bool {
+        self.tray_available.load(Ordering::Relaxed)
     }
 
     pub fn locale(&self) -> Locale {

@@ -1,8 +1,8 @@
 #![cfg(all(unix, not(target_os = "macos")))]
 
 use super::{
-    AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities, PlatformKind,
-    SystemProxyStatus,
+    AUTOSTART_ARG, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities,
+    PlatformKind, SystemProxyStatus, args_contain_autostart,
 };
 use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
@@ -146,14 +146,21 @@ impl PlatformAdapter for LinuxPlatform {
     fn get_autostart(&self, _exe: &Path) -> Result<AutostartStatus> {
         let desktop = xdg_autostart_path()?;
         if desktop.exists() {
+            let text = std::fs::read_to_string(&desktop).unwrap_or_default();
+            let has_launch_arg = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("Exec="))
+                .any(args_contain_autostart);
             Ok(AutostartStatus {
                 level: AutostartLevel::Normal,
                 delay_seconds: 0,
+                has_launch_arg,
             })
         } else {
             Ok(AutostartStatus {
                 level: AutostartLevel::Off,
                 delay_seconds: 0,
+                has_launch_arg: false,
             })
         }
     }
@@ -170,7 +177,7 @@ impl PlatformAdapter for LinuxPlatform {
             std::fs::create_dir_all(parent)?;
         }
         let body = format!(
-            "[Desktop Entry]\nType=Application\nName=mipulse\nComment=Mihomo Desktop Controller & Traffic Monitor\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName=mipulse\nComment=Mihomo Desktop Controller & Traffic Monitor\nExec=\"{}\" {AUTOSTART_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
             exe.display()
         );
         std::fs::write(&desktop, body)?;

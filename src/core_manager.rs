@@ -4,7 +4,7 @@ use crate::collector::CollectorService;
 use crate::config::{self, AppConfig, AppPaths, ProfileConfig, ProfileKind};
 use crate::mihomo::{self, MihomoClient, YamlConnection};
 use crate::platform::{
-    self, AutostartStatus, PlatformAdapter, PlatformCapabilities, SystemProxyStatus,
+    self, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities, SystemProxyStatus,
 };
 use crate::storage::Storage;
 use anyhow::{Context, Result, anyhow};
@@ -154,6 +154,9 @@ impl CoreManager {
 
     pub async fn boot(&self) {
         self.refresh_os_state();
+        if let Err(err) = self.sync_autostart_launch_arg() {
+            tracing::warn!("upgrade legacy autostart entry: {err:#}");
+        }
         let cfg = self.config();
         if !cfg.has_managed_core_configured() {
             return;
@@ -405,11 +408,24 @@ impl CoreManager {
         Ok(())
     }
 
-    pub fn set_autostart(&self, status: AutostartStatus) -> Result<()> {
+    pub fn set_autostart(&self, mut status: AutostartStatus) -> Result<()> {
+        status.has_launch_arg = status.level != AutostartLevel::Off;
         self.platform
             .set_autostart(&self.paths.exe_path, status.clone())?;
         self.state.write().autostart = status;
         Ok(())
+    }
+
+    pub fn sync_autostart_launch_arg(&self) -> Result<bool> {
+        let autostart = self.state.read().autostart.clone();
+        if autostart.level == AutostartLevel::Off {
+            return Ok(false);
+        }
+        if autostart.has_launch_arg {
+            return Ok(true);
+        }
+        self.set_autostart(autostart)?;
+        Ok(true)
     }
 
     pub fn relaunch_elevated(&self) -> Result<()> {

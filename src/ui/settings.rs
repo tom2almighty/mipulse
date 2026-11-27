@@ -89,8 +89,15 @@ pub fn render_settings(
         SettingsTab::General => v_flex()
             .w_full()
             .gap(m.section_gap)
-            .child(render_autostart_group(app, &theme, &m, s, &snap, cx))
-            .child(render_general_prefs_group(&theme, &m, s, &cfg, cx))
+            .child(render_autostart_group(app, &theme, &m, s, &snap, &cfg, cx))
+            .child(render_general_prefs_group(
+                &theme,
+                &m,
+                s,
+                &cfg,
+                app.state.is_tray_available(),
+                cx,
+            ))
             .into_any_element(),
         SettingsTab::Appearance => v_flex()
             .w_full()
@@ -144,10 +151,12 @@ fn render_autostart_group(
     m: &UiMetrics,
     s: &'static i18n::Strings,
     snap: &CoreSnapshot,
+    cfg: &AppConfig,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let caps = snap.capabilities;
     let sz = m.control_size;
+    let tray_available = app.state.is_tray_available();
 
     // Wrapping native option buttons: cleanly wrap onto a second line on narrow windows,
     // completely eliminating horizontal TabBar background overflow.
@@ -240,6 +249,33 @@ fn render_autostart_group(
                 }),
         ))
     })
+    .child(Separator::horizontal())
+    .child(setting_row(
+        theme,
+        s.pref_autostart_to_tray,
+        Some(
+            if !tray_available {
+                s.pref_tray_unavailable_desc
+            } else if cfg.ui.autostart_to_tray && !cfg.ui.close_to_tray {
+                s.pref_autostart_to_tray_close_warn
+            } else {
+                s.pref_autostart_to_tray_desc
+            }
+            .into(),
+        ),
+        Switch::new("pref-autostart-tray")
+            .with_size(sz)
+            .checked(cfg.ui.autostart_to_tray)
+            .on_click(cx.listener(|this, checked, _, cx| {
+                let mut next = this.state.core.config();
+                next.ui.autostart_to_tray = *checked;
+                let _ = this.state.core.save_config(next);
+                if *checked && let Err(e) = this.state.core.sync_autostart_launch_arg() {
+                    this.state.notify_err(e.to_string());
+                }
+                cx.notify();
+            })),
+    ))
     .into_any_element()
 }
 
@@ -249,6 +285,7 @@ fn render_general_prefs_group(
     m: &UiMetrics,
     s: &'static i18n::Strings,
     cfg: &AppConfig,
+    tray_available: bool,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let sz = m.control_size;
@@ -314,7 +351,14 @@ fn render_general_prefs_group(
         .child(setting_row(
             theme,
             s.pref_close_to_tray,
-            None,
+            Some(
+                if tray_available {
+                    s.pref_close_to_tray_desc
+                } else {
+                    s.pref_tray_unavailable_desc
+                }
+                .into(),
+            ),
             Switch::new("pref-close-tray")
                 .with_size(sz)
                 .checked(cfg.ui.close_to_tray)
@@ -322,7 +366,7 @@ fn render_general_prefs_group(
                     let mut next = this.state.core.config();
                     next.ui.close_to_tray = *checked;
                     let _ = this.state.core.save_config(next);
-                    cx.set_quit_mode(if *checked {
+                    cx.set_quit_mode(if *checked && this.state.is_tray_available() {
                         QuitMode::Explicit
                     } else {
                         QuitMode::LastWindowClosed
@@ -1082,6 +1126,7 @@ impl MiPulseApp {
         let status = AutostartStatus {
             level,
             delay_seconds: delay,
+            has_launch_arg: level != AutostartLevel::Off,
         };
         match self.state.core.set_autostart(status) {
             Ok(()) => self.state.notify_ok(s.fmt_autostart_updated(level, delay)),

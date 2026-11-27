@@ -24,10 +24,13 @@ impl AutostartLevel {
     }
 }
 
+pub const AUTOSTART_ARG: &str = "--autostart";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutostartStatus {
     pub level: AutostartLevel,
     pub delay_seconds: u32,
+    pub has_launch_arg: bool,
 }
 
 impl Default for AutostartStatus {
@@ -35,8 +38,13 @@ impl Default for AutostartStatus {
         Self {
             level: AutostartLevel::Off,
             delay_seconds: 15,
+            has_launch_arg: false,
         }
     }
+}
+
+pub fn args_contain_autostart(raw: &str) -> bool {
+    raw.split_whitespace().any(|tok| tok == AUTOSTART_ARG)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -168,4 +176,18 @@ pub fn proxy_server_targets_port(server: &str, port: u16) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_autostart_arg_token() {
+        assert!(args_contain_autostart("--autostart"));
+        assert!(args_contain_autostart(" --foo   --autostart --bar "));
+        assert!(!args_contain_autostart(""));
+        assert!(!args_contain_autostart("--autostart-foo"));
+        assert!(!args_contain_autostart("--tray"));
+    }
 }

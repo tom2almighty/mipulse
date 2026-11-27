@@ -1,8 +1,8 @@
 #![cfg(target_os = "macos")]
 
 use super::{
-    AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities, PlatformKind,
-    SystemProxyStatus,
+    AUTOSTART_ARG, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities,
+    PlatformKind, SystemProxyStatus,
 };
 use anyhow::{Context, Result, anyhow};
 use std::path::Path;
@@ -131,14 +131,18 @@ impl PlatformAdapter for MacOsPlatform {
     fn get_autostart(&self, _exe: &Path) -> Result<AutostartStatus> {
         let plist = launch_agent_path()?;
         if plist.exists() {
+            let text = std::fs::read_to_string(&plist).unwrap_or_default();
+            let has_launch_arg = text.contains(&format!("<string>{AUTOSTART_ARG}</string>"));
             Ok(AutostartStatus {
                 level: AutostartLevel::Normal,
                 delay_seconds: 0,
+                has_launch_arg,
             })
         } else {
             Ok(AutostartStatus {
                 level: AutostartLevel::Off,
                 delay_seconds: 0,
+                has_launch_arg: false,
             })
         }
     }
@@ -164,6 +168,7 @@ impl PlatformAdapter for MacOsPlatform {
   <key>ProgramArguments</key>
   <array>
     <string>{}</string>
+    <string>{AUTOSTART_ARG}</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
