@@ -26,12 +26,16 @@ pub fn render_core(
     is_compact: bool,
     cx: &mut Context<MiPulseApp>,
 ) -> impl IntoElement {
+    if !app.backends_loaded {
+        app.request_backends_refresh(cx);
+    }
+
     let s = i18n::strings(app.state.locale());
     let theme = cx.theme().clone();
     let cfg = app.state.core.config();
     let m = UiMetrics::from_density(cfg.ui.ui_density);
     let snap = app.state.core.snapshot();
-    let backends = app.state.storage.list_backends().unwrap_or_default();
+    let backends = app.backends_cache.clone();
     let has_webui = app.preferred_webui_url().is_some();
 
     let tab_idx = match app.core_tab {
@@ -890,6 +894,8 @@ fn render_core_backends_group(
             {
                 Ok(_) => {
                     let _ = this.state.collector.reload_backends();
+                    this.request_backends_refresh(cx);
+                    this.request_overview_refresh(true, this.last_is_compact, cx);
                     this.state.notify_ok(s.toast_added_backend);
                     this.backend_name_input
                         .update(cx, |st, cx| st.set_value("", window, cx));
@@ -986,6 +992,8 @@ fn render_core_backends_group(
                                     if this.selected_backend_id == Some(bid) {
                                         this.selected_backend_id = None;
                                     }
+                                    this.request_backends_refresh(cx);
+                                    this.request_overview_refresh(true, this.last_is_compact, cx);
                                     cx.notify();
                                 })),
                         )

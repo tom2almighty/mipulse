@@ -128,6 +128,8 @@ pub struct Strings {
     pub traffic_breakdown_title: &'static str,
     pub traffic_direction_title: &'static str,
     pub click_to_explore_hint: &'static str,
+    pub filter_hide_direct: &'static str,
+    pub toggle_domain_grouping_short: &'static str,
 
     // Explorer
     pub explorer_title: &'static str,
@@ -161,6 +163,11 @@ pub struct Strings {
     pub col_speed: &'static str,
     pub col_traffic: &'static str,
     pub col_action: &'static str,
+    pub conn_pause: &'static str,
+    pub conn_resume: &'static str,
+    pub conn_paused_badge: &'static str,
+    pub conn_page_size_label: &'static str,
+    pub conn_showing_range: &'static str,
 
     // Core tabs & controls
     pub core_title: &'static str,
@@ -213,7 +220,9 @@ pub struct Strings {
     pub autostart_normal: &'static str,
     pub autostart_admin: &'static str,
     pub autostart_delay: &'static str,
+    pub tray_behavior_title: &'static str,
     pub prefs_title: &'static str,
+    pub pref_interface_group: &'static str,
     pub pref_language: &'static str,
     pub pref_theme: &'static str,
     pub pref_theme_preset: &'static str,
@@ -415,6 +424,13 @@ impl Strings {
                 .replace("{level}", self.autostart_level_label(level))
                 .replace("{delay}", &delay.to_string())
         }
+    }
+
+    pub fn fmt_conn_showing_range(&self, start: usize, end: usize, total: usize) -> String {
+        self.conn_showing_range
+            .replace("{start}", &start.to_string())
+            .replace("{end}", &end.to_string())
+            .replace("{total}", &total.to_string())
     }
 }
 

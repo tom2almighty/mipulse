@@ -92,6 +92,39 @@ pub struct OverviewStats {
     pub rule_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    Total,
+    Download,
+    Upload,
+}
+
+impl SortBy {
+    pub fn value(self, row: &AggregatedRow) -> i64 {
+        match self {
+            SortBy::Total => row.total,
+            SortBy::Download => row.download,
+            SortBy::Upload => row.upload,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OverviewTrendSnapshot {
+    pub overview: OverviewStats,
+    pub dns_rows: Vec<AggregatedRow>,
+    pub trend: Vec<TrendPoint>,
+    pub breakdown_rows: Vec<AggregatedRow>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OverviewAnalyticsSnapshot {
+    pub overview: OverviewStats,
+    pub rows: Vec<AggregatedRow>,
+    pub effective_sel: Option<String>,
+    pub substats: Vec<AggregatedRow>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StorageStats {
     pub db_size_bytes: u64,
@@ -169,13 +202,13 @@ impl Storage {
     }
 
     fn init_schema(&self) -> Result<()> {
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA temp_store = MEMORY;
-            PRAGMA cache_size = -1024;
+            PRAGMA cache_size = -4096;
             PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
 
@@ -231,10 +264,11 @@ impl Storage {
                 label           TEXT NOT NULL,
                 secondary_label TEXT NOT NULL DEFAULT '',
                 dns_mode        TEXT NOT NULL,
+                is_direct       INTEGER NOT NULL DEFAULT 0,
                 upload          INTEGER NOT NULL DEFAULT 0,
                 download        INTEGER NOT NULL DEFAULT 0,
                 hit_count       INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode)
+                UNIQUE(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, is_direct)
             );
 
             CREATE INDEX IF NOT EXISTS idx_daily_dim_time
@@ -243,6 +277,74 @@ impl Storage {
                 ON traffic_daily (backend_id, dimension, day_start, day_end);
             "#,
         )?;
+        Self::migrate_traffic_daily_if_needed(&mut conn)?;
+        Ok(())
+    }
+
+    fn migrate_traffic_daily_if_needed(conn: &mut Connection) -> Result<()> {
+        let has_is_direct = {
+            let mut stmt = conn.prepare("PRAGMA table_info(traffic_daily)")?;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            let mut found = false;
+            for col in cols {
+                if col? == "is_direct" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if has_is_direct {
+            return Ok(());
+        }
+
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            r#"
+            CREATE TABLE traffic_daily_v2 (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                backend_id      INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+                day_start       INTEGER NOT NULL,
+                day_end         INTEGER NOT NULL,
+                dimension       TEXT NOT NULL,
+                label           TEXT NOT NULL,
+                secondary_label TEXT NOT NULL DEFAULT '',
+                dns_mode        TEXT NOT NULL,
+                is_direct       INTEGER NOT NULL DEFAULT 0,
+                upload          INTEGER NOT NULL DEFAULT 0,
+                download        INTEGER NOT NULL DEFAULT 0,
+                hit_count       INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, is_direct)
+            );
+            INSERT INTO traffic_daily_v2
+            (id, backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, is_direct, upload, download, hit_count)
+            SELECT id,
+                   backend_id,
+                   day_start,
+                   day_end,
+                   dimension,
+                   label,
+                   secondary_label,
+                   dns_mode,
+                   CASE WHEN dimension = 'outbound' AND UPPER(label) = 'DIRECT' THEN 1 ELSE 0 END,
+                   upload,
+                   download,
+                   hit_count
+            FROM traffic_daily;
+            DROP TABLE traffic_daily;
+            ALTER TABLE traffic_daily_v2 RENAME TO traffic_daily;
+            CREATE INDEX IF NOT EXISTS idx_daily_dim_time
+                ON traffic_daily (dimension, day_start, day_end);
+            CREATE INDEX IF NOT EXISTS idx_daily_backend_dim_time
+                ON traffic_daily (backend_id, dimension, day_start, day_end);
+            DELETE FROM traffic_daily
+            WHERE day_start >= COALESCE(
+                (SELECT (MIN(bucket_start) / 86400000) * 86400000 FROM traffic_buckets),
+                9223372036854775807
+            );
+            "#,
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -498,11 +600,12 @@ impl Storage {
         ];
 
         let tx = conn.transaction()?;
+        let direct_expr = "CASE WHEN UPPER(outbound) = 'DIRECT' OR LOWER(chains_json) LIKE '%\"direct\"%' THEN 1 ELSE 0 END";
         for (dim, label_expr, sec_expr, group_by) in dims {
             let sql = format!(
                 r#"
                 INSERT INTO traffic_daily
-                (backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, upload, download, hit_count)
+                (backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, is_direct, upload, download, hit_count)
                 SELECT backend_id,
                        ((bucket_start / ?1) * ?1) AS d_start,
                        ((bucket_start / ?1) * ?1) + ?1 AS d_end,
@@ -510,13 +613,14 @@ impl Storage {
                        {label_expr},
                        {sec_expr},
                        dns_mode,
+                       {direct_expr},
                        COALESCE(SUM(upload), 0),
                        COALESCE(SUM(download), 0),
                        COALESCE(SUM(hit_count), 0)
                 FROM traffic_buckets
                 WHERE bucket_start >= ?3 AND bucket_start < ?4
-                GROUP BY ((bucket_start / ?1) * ?1), {group_by}
-                ON CONFLICT(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode)
+                GROUP BY ((bucket_start / ?1) * ?1), {group_by}, {direct_expr}
+                ON CONFLICT(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, is_direct)
                 DO UPDATE SET
                     upload    = excluded.upload,
                     download  = excluded.download,
@@ -687,6 +791,7 @@ impl Storage {
         use_summary: bool,
         dns_filter: &str,
         domain_grouping: bool,
+        exclude_direct: bool,
         buffer: &[TrafficBucketEntry],
     ) -> Result<Vec<AggregatedRow>> {
         let mut merged: HashMap<String, AggregatedRow> = HashMap::new();
@@ -694,7 +799,14 @@ impl Storage {
         if use_summary {
             let (sum_dim, label_col) = dim.summary_parts();
             let rows = self.query_daily_table(
-                backend_id, sum_dim, label_col, None, start_ms, end_ms, dns_filter,
+                backend_id,
+                sum_dim,
+                label_col,
+                None,
+                start_ms,
+                end_ms,
+                dns_filter,
+                exclude_direct,
             )?;
             merge_rows(&mut merged, rows);
 
@@ -708,6 +820,7 @@ impl Storage {
                     tail_start,
                     end_ms,
                     dns_filter,
+                    exclude_direct,
                 )?;
                 merge_rows(&mut merged, tail);
             }
@@ -719,12 +832,13 @@ impl Storage {
                 start_ms,
                 end_ms,
                 dns_filter,
+                exclude_direct,
             )?;
             merge_rows(&mut merged, rows);
         }
 
         for e in buffer {
-            if !entry_matches_common(e, backend_id, start_ms, end_ms, dns_filter) {
+            if !entry_matches_common(e, backend_id, start_ms, end_ms, dns_filter, exclude_direct) {
                 continue;
             }
             let label = entry_dim_value(e, dim);
@@ -754,6 +868,7 @@ impl Storage {
         use_summary: bool,
         dns_filter: &str,
         domain_grouping: bool,
+        exclude_direct: bool,
         buffer: &[TrafficBucketEntry],
     ) -> Result<Vec<AggregatedRow>> {
         let mut merged: HashMap<String, AggregatedRow> = HashMap::new();
@@ -851,6 +966,7 @@ impl Storage {
                 start_ms,
                 end_ms,
                 dns_filter,
+                exclude_direct,
             )?;
             merge_rows(&mut merged, rows);
 
@@ -864,6 +980,7 @@ impl Storage {
                     tail_start,
                     end_ms,
                     dns_filter,
+                    exclude_direct,
                 )?;
                 merge_rows(&mut merged, tail);
             }
@@ -875,12 +992,13 @@ impl Storage {
                 start_ms,
                 end_ms,
                 dns_filter,
+                exclude_direct,
             )?;
             merge_rows(&mut merged, rows);
         }
 
         for e in buffer {
-            if !entry_matches_common(e, backend_id, start_ms, end_ms, dns_filter) {
+            if !entry_matches_common(e, backend_id, start_ms, end_ms, dns_filter, exclude_direct) {
                 continue;
             }
             let matches_primary = if dim == Dimension::Host && domain_grouping && !is_ip {
@@ -911,6 +1029,7 @@ impl Storage {
         end_ms: i64,
         use_summary: bool,
         domain_grouping: bool,
+        exclude_direct: bool,
         buffer: &[TrafficBucketEntry],
     ) -> Result<OverviewStats> {
         let dns_rows = self.query_aggregate(
@@ -921,10 +1040,38 @@ impl Storage {
             use_summary,
             "",
             false,
+            exclude_direct,
             buffer,
         )?;
+        self.build_overview_from_dns(
+            backend_id,
+            start_ms,
+            end_ms,
+            use_summary,
+            domain_grouping,
+            exclude_direct,
+            &dns_rows,
+            None,
+            None,
+            buffer,
+        )
+    }
+
+    fn build_overview_from_dns(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: i64,
+        end_ms: i64,
+        use_summary: bool,
+        domain_grouping: bool,
+        exclude_direct: bool,
+        dns_rows: &[AggregatedRow],
+        known_process_count: Option<usize>,
+        known_host_count: Option<usize>,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<OverviewStats> {
         let mut stats = OverviewStats::default();
-        for r in &dns_rows {
+        for r in dns_rows {
             stats.total_upload += r.upload;
             stats.total_download += r.download;
             stats.total_bytes += r.total;
@@ -948,67 +1095,212 @@ impl Storage {
         if stats.total_bytes > 0 {
             stats.fake_ip_ratio = stats.fake_ip_bytes as f64 / stats.total_bytes as f64;
         }
-        stats.process_count = self
-            .query_aggregate(
-                backend_id,
-                Dimension::Process,
-                start_ms,
-                end_ms,
-                use_summary,
-                "",
-                false,
-                buffer,
-            )?
-            .len();
-        stats.host_count = self
-            .query_aggregate(
-                backend_id,
-                Dimension::Host,
-                start_ms,
-                end_ms,
-                use_summary,
-                "",
-                domain_grouping,
-                buffer,
-            )?
-            .len();
-        stats.outbound_count = self
-            .query_aggregate(
-                backend_id,
-                Dimension::Outbound,
-                start_ms,
-                end_ms,
-                use_summary,
-                "",
-                false,
-                buffer,
-            )?
-            .len();
-        stats.source_ip_count = self
-            .query_aggregate(
-                backend_id,
-                Dimension::SourceIp,
-                start_ms,
-                end_ms,
-                use_summary,
-                "",
-                false,
-                buffer,
-            )?
-            .len();
-        stats.rule_count = self
-            .query_aggregate(
-                backend_id,
-                Dimension::Rule,
-                start_ms,
-                end_ms,
-                use_summary,
-                "",
-                false,
-                buffer,
-            )?
-            .len();
+        stats.process_count = match known_process_count {
+            Some(c) => c,
+            None => self
+                .query_aggregate(
+                    backend_id,
+                    Dimension::Process,
+                    start_ms,
+                    end_ms,
+                    use_summary,
+                    "",
+                    false,
+                    exclude_direct,
+                    buffer,
+                )?
+                .len(),
+        };
+        stats.host_count = match known_host_count {
+            Some(c) => c,
+            None => self
+                .query_aggregate(
+                    backend_id,
+                    Dimension::Host,
+                    start_ms,
+                    end_ms,
+                    use_summary,
+                    "",
+                    domain_grouping,
+                    exclude_direct,
+                    buffer,
+                )?
+                .len(),
+        };
         Ok(stats)
+    }
+
+    pub fn query_overview_trend_snapshot(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: i64,
+        end_ms: i64,
+        bucket_ms: i64,
+        use_summary: bool,
+        dns_filter: &str,
+        breakdown_dim: Dimension,
+        domain_grouping: bool,
+        exclude_direct: bool,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<OverviewTrendSnapshot> {
+        let dns_rows = self.query_aggregate(
+            backend_id,
+            Dimension::DnsMode,
+            start_ms,
+            end_ms,
+            use_summary,
+            "",
+            false,
+            exclude_direct,
+            buffer,
+        )?;
+        let mut breakdown_rows = self.query_aggregate(
+            backend_id,
+            breakdown_dim,
+            start_ms,
+            end_ms,
+            use_summary,
+            dns_filter,
+            domain_grouping && breakdown_dim == Dimension::Host,
+            exclude_direct,
+            buffer,
+        )?;
+        let known_process_count = if dns_filter.is_empty() && breakdown_dim == Dimension::Process {
+            Some(breakdown_rows.len())
+        } else {
+            None
+        };
+        let known_host_count = if dns_filter.is_empty() && breakdown_dim == Dimension::Host {
+            Some(breakdown_rows.len())
+        } else {
+            None
+        };
+        breakdown_rows.truncate(12);
+        let overview = self.build_overview_from_dns(
+            backend_id,
+            start_ms,
+            end_ms,
+            use_summary,
+            domain_grouping,
+            exclude_direct,
+            &dns_rows,
+            known_process_count,
+            known_host_count,
+            buffer,
+        )?;
+        let trend = self.query_trend(
+            backend_id,
+            start_ms,
+            end_ms,
+            bucket_ms,
+            use_summary,
+            dns_filter,
+            exclude_direct,
+            buffer,
+        )?;
+        Ok(OverviewTrendSnapshot {
+            overview,
+            dns_rows,
+            trend,
+            breakdown_rows,
+        })
+    }
+
+    pub fn query_overview_analytics_snapshot(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: i64,
+        end_ms: i64,
+        use_summary: bool,
+        dim: Dimension,
+        dns_filter: &str,
+        domain_grouping: bool,
+        exclude_direct: bool,
+        selected_label: Option<&str>,
+        is_compact: bool,
+        sort_by: SortBy,
+        buffer: &[TrafficBucketEntry],
+    ) -> Result<OverviewAnalyticsSnapshot> {
+        let mut rows = self.query_aggregate(
+            backend_id,
+            dim,
+            start_ms,
+            end_ms,
+            use_summary,
+            dns_filter,
+            domain_grouping,
+            exclude_direct,
+            buffer,
+        )?;
+        sort_rows_by(&mut rows, sort_by);
+
+        let known_process_count = if dns_filter.is_empty() && dim == Dimension::Process {
+            Some(rows.len())
+        } else {
+            None
+        };
+        let known_host_count = if dns_filter.is_empty() && dim == Dimension::Host {
+            Some(rows.len())
+        } else {
+            None
+        };
+
+        let explicit_sel = selected_label
+            .filter(|lbl| rows.iter().any(|r| r.label == *lbl))
+            .map(str::to_string);
+        let effective_sel = if is_compact {
+            explicit_sel
+        } else {
+            explicit_sel.or_else(|| rows.first().map(|r| r.label.clone()))
+        };
+
+        let mut substats = match effective_sel.as_deref() {
+            Some(lbl) => self.query_substats(
+                backend_id,
+                dim,
+                lbl,
+                start_ms,
+                end_ms,
+                use_summary,
+                dns_filter,
+                domain_grouping,
+                exclude_direct,
+                buffer,
+            )?,
+            None => Vec::new(),
+        };
+        sort_rows_by(&mut substats, sort_by);
+
+        let dns_rows = self.query_aggregate(
+            backend_id,
+            Dimension::DnsMode,
+            start_ms,
+            end_ms,
+            use_summary,
+            "",
+            false,
+            exclude_direct,
+            buffer,
+        )?;
+        let overview = self.build_overview_from_dns(
+            backend_id,
+            start_ms,
+            end_ms,
+            use_summary,
+            domain_grouping,
+            exclude_direct,
+            &dns_rows,
+            known_process_count,
+            known_host_count,
+            buffer,
+        )?;
+
+        Ok(OverviewAnalyticsSnapshot {
+            overview,
+            rows,
+            effective_sel,
+            substats,
+        })
     }
 
     pub fn query_trend(
@@ -1019,6 +1311,7 @@ impl Storage {
         mut bucket_ms: i64,
         use_summary: bool,
         dns_filter: &str,
+        exclude_direct: bool,
         buffer: &[TrafficBucketEntry],
     ) -> Result<Vec<TrendPoint>> {
         if bucket_ms <= 0 {
@@ -1053,6 +1346,9 @@ impl Storage {
                 end_ms.into(),
             ];
             append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+            if exclude_direct {
+                where_parts.push("is_direct = 0".into());
+            }
             let sql = format!(
                 "SELECT ((day_start / ?) * ?) AS b, COALESCE(SUM(upload), 0), COALESCE(SUM(download), 0)
                  FROM traffic_daily WHERE {} GROUP BY b ORDER BY b ASC",
@@ -1076,9 +1372,14 @@ impl Storage {
             let covered = self.summary_covered_end()?;
             let tail_start = covered.max(effective_start);
             if tail_start <= end_ms {
-                for p in
-                    self.query_trend_buckets(backend_id, tail_start, end_ms, bucket_ms, dns_filter)?
-                {
+                for p in self.query_trend_buckets(
+                    backend_id,
+                    tail_start,
+                    end_ms,
+                    bucket_ms,
+                    dns_filter,
+                    exclude_direct,
+                )? {
                     merge_trend(&mut map, p);
                 }
             }
@@ -1089,13 +1390,21 @@ impl Storage {
                 end_ms,
                 bucket_ms,
                 dns_filter,
+                exclude_direct,
             )? {
                 merge_trend(&mut map, p);
             }
         }
 
         for e in buffer {
-            if !entry_matches_common(e, backend_id, effective_start, end_ms, dns_filter) {
+            if !entry_matches_common(
+                e,
+                backend_id,
+                effective_start,
+                end_ms,
+                dns_filter,
+                exclude_direct,
+            ) {
                 continue;
             }
             let ts = (e.bucket_start / bucket_ms) * bucket_ms;
@@ -1130,6 +1439,7 @@ impl Storage {
         end_ms: i64,
         bucket_ms: i64,
         dns_filter: &str,
+        exclude_direct: bool,
     ) -> Result<Vec<TrendPoint>> {
         let conn = self.conn.lock();
         let mut where_parts = vec![
@@ -1143,6 +1453,9 @@ impl Storage {
             end_ms.into(),
         ];
         append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+        if exclude_direct {
+            where_parts.push(SQL_BUCKET_NOT_DIRECT.into());
+        }
         let sql = format!(
             "SELECT ((bucket_start / ?) * ?) AS b, COALESCE(SUM(upload), 0), COALESCE(SUM(download), 0)
              FROM traffic_buckets WHERE {} GROUP BY b ORDER BY b ASC",
@@ -1213,6 +1526,7 @@ impl Storage {
         start_ms: i64,
         end_ms: i64,
         dns_filter: &str,
+        exclude_direct: bool,
     ) -> Result<Vec<AggregatedRow>> {
         let conn = self.conn.lock();
         let mut where_parts = vec![
@@ -1221,6 +1535,9 @@ impl Storage {
         ];
         let mut vals: Vec<rusqlite::types::Value> = vec![start_ms.into(), end_ms.into()];
         append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+        if exclude_direct {
+            where_parts.push(SQL_BUCKET_NOT_DIRECT.into());
+        }
         if let Some((clause, extra_vals)) = extra {
             where_parts.push(clause.to_string());
             vals.extend(extra_vals.iter().cloned());
@@ -1260,6 +1577,7 @@ impl Storage {
         start_ms: i64,
         end_ms: i64,
         dns_filter: &str,
+        exclude_direct: bool,
     ) -> Result<Vec<AggregatedRow>> {
         let conn = self.conn.lock();
         let mut where_parts = vec![
@@ -1270,6 +1588,9 @@ impl Storage {
         let mut vals: Vec<rusqlite::types::Value> =
             vec![dim.to_string().into(), start_ms.into(), end_ms.into()];
         append_backend_and_dns(&mut where_parts, &mut vals, backend_id, dns_filter);
+        if exclude_direct {
+            where_parts.push("is_direct = 0".into());
+        }
         if let Some((clause, extra_vals)) = extra {
             where_parts.push(clause.to_string());
             vals.extend(extra_vals.iter().cloned());
@@ -1299,6 +1620,24 @@ impl Storage {
         }
         Ok(out)
     }
+}
+
+const SQL_BUCKET_NOT_DIRECT: &str =
+    "NOT (UPPER(outbound) = 'DIRECT' OR LOWER(chains_json) LIKE '%\"direct\"%')";
+
+fn entry_is_direct(e: &TrafficBucketEntry) -> bool {
+    e.outbound.eq_ignore_ascii_case(mihomo::DIRECT_OUTBOUND)
+        || e.chains_json.to_ascii_lowercase().contains("\"direct\"")
+}
+
+fn sort_rows_by(rows: &mut [AggregatedRow], sort_by: SortBy) {
+    rows.sort_by(|a, b| {
+        sort_by
+            .value(b)
+            .cmp(&sort_by.value(a))
+            .then_with(|| b.total.cmp(&a.total))
+            .then_with(|| a.label.cmp(&b.label))
+    });
 }
 
 fn append_backend_and_dns(
@@ -1333,6 +1672,7 @@ fn entry_matches_common(
     start_ms: i64,
     end_ms: i64,
     dns_filter: &str,
+    exclude_direct: bool,
 ) -> bool {
     if let Some(bid) = backend_id
         && bid > 0
@@ -1341,6 +1681,9 @@ fn entry_matches_common(
         return false;
     }
     if !(e.bucket_end > start_ms && e.bucket_start <= end_ms) {
+        return false;
+    }
+    if exclude_direct && entry_is_direct(e) {
         return false;
     }
     match dns_filter.trim().to_ascii_lowercase().as_str() {
@@ -1518,6 +1861,7 @@ mod tests {
                 false,
                 "",
                 true,
+                false,
                 &[],
             )
             .expect("query host");
@@ -1526,7 +1870,7 @@ mod tests {
         assert_eq!(hosts[0].total, 7000);
 
         let ov = db
-            .query_overview(Some(b.id), ts - 1, ts + 120_000, false, true, &[])
+            .query_overview(Some(b.id), ts - 1, ts + 120_000, false, true, false, &[])
             .expect("overview");
         assert_eq!(ov.total_bytes, 7000);
         assert_eq!(ov.fake_ip_bytes, 7000);
@@ -1538,12 +1882,219 @@ mod tests {
         assert_eq!(del_d, 2);
 
         let after = db
-            .query_overview(Some(b.id), ts - 1, ts + 120_000, false, true, &[])
+            .query_overview(Some(b.id), ts - 1, ts + 120_000, false, true, false, &[])
             .expect("overview after clear");
         assert_eq!(after.total_bytes, 0);
 
         let (s_ms, e_ms) = parse_date_range_ms("2026-01-01", "2026-01-31").expect("parse range");
         assert!(s_ms.unwrap() < e_ms.unwrap());
+    }
+
+    #[test]
+    fn exclude_direct_filters_detail_daily_and_buffer() {
+        let db = Storage::open_in_memory().expect("open in-memory db");
+        let b = db
+            .upsert_managed_backend("Local Mihomo", "http://127.0.0.1:9090", "")
+            .expect("upsert managed");
+        let day0 = 1_700_006_400_000i64 - (1_700_006_400_000i64 % DAILY_BUCKET_MS);
+        db.flush_buckets(&[
+            TrafficBucketEntry {
+                backend_id: b.id,
+                bucket_start: day0 + 60_000,
+                bucket_end: day0 + 120_000,
+                source_ip: "127.0.0.1".into(),
+                host: "proxy.example.com".into(),
+                destination_ip: "1.1.1.1".into(),
+                process: "chrome.exe".into(),
+                outbound: "HK-01".into(),
+                chains_json: r#"["HK-01","Proxy"]"#.into(),
+                rule_group: "match".into(),
+                dns_mode: DNS_MODE_FAKE_IP.into(),
+                network: "tcp".into(),
+                upload: 100,
+                download: 900,
+                hit_count: 1,
+            },
+            TrafficBucketEntry {
+                backend_id: b.id,
+                bucket_start: day0 + 60_000,
+                bucket_end: day0 + 120_000,
+                source_ip: "127.0.0.1".into(),
+                host: "direct.local".into(),
+                destination_ip: "192.168.1.1".into(),
+                process: "curl.exe".into(),
+                outbound: "DIRECT".into(),
+                chains_json: r#"["DIRECT"]"#.into(),
+                rule_group: "geoip:private".into(),
+                dns_mode: mihomo::DNS_MODE_NORMAL.into(),
+                network: "tcp".into(),
+                upload: 200,
+                download: 800,
+                hit_count: 1,
+            },
+        ])
+        .expect("flush");
+        db.backfill_daily_summary(day0 + DAILY_BUCKET_MS + 1)
+            .expect("backfill");
+
+        let buf = [TrafficBucketEntry {
+            backend_id: b.id,
+            bucket_start: day0 + DAILY_BUCKET_MS + 60_000,
+            bucket_end: day0 + DAILY_BUCKET_MS + 120_000,
+            source_ip: "127.0.0.1".into(),
+            host: "buf-direct.local".into(),
+            destination_ip: "10.0.0.1".into(),
+            process: "ping.exe".into(),
+            outbound: "DIRECT".into(),
+            chains_json: r#"["DIRECT"]"#.into(),
+            rule_group: "direct".into(),
+            dns_mode: mihomo::DNS_MODE_NORMAL.into(),
+            network: "tcp".into(),
+            upload: 50,
+            download: 50,
+            hit_count: 1,
+        }];
+
+        // Detail query
+        let all_det = db
+            .query_aggregate(
+                Some(b.id),
+                Dimension::Outbound,
+                day0,
+                day0 + DAILY_BUCKET_MS * 2,
+                false,
+                "",
+                false,
+                false,
+                &buf,
+            )
+            .expect("all detail");
+        assert_eq!(all_det.len(), 2);
+
+        let no_direct_det = db
+            .query_aggregate(
+                Some(b.id),
+                Dimension::Outbound,
+                day0,
+                day0 + DAILY_BUCKET_MS * 2,
+                false,
+                "",
+                false,
+                true,
+                &buf,
+            )
+            .expect("no direct detail");
+        assert_eq!(no_direct_det.len(), 1);
+        assert_eq!(no_direct_det[0].label, "HK-01");
+
+        // Summary query
+        let sum_no_direct = db
+            .query_overview_trend_snapshot(
+                Some(b.id),
+                day0,
+                day0 + DAILY_BUCKET_MS * 2,
+                DAILY_BUCKET_MS,
+                true,
+                "",
+                Dimension::Outbound,
+                false,
+                true,
+                &buf,
+            )
+            .expect("summary snapshot");
+        assert_eq!(sum_no_direct.overview.total_bytes, 1000);
+        assert_eq!(sum_no_direct.breakdown_rows.len(), 1);
+        assert_eq!(sum_no_direct.breakdown_rows[0].label, "HK-01");
+    }
+
+    #[test]
+    fn migrates_legacy_traffic_daily_without_is_direct() {
+        let mut conn = Connection::open_in_memory().expect("open mem");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE backends (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                url TEXT NOT NULL,
+                secret TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                is_managed INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO backends (id, name, url, created_at, updated_at) VALUES (1, 'b', 'http://127.0.0.1:9090', 0, 0);
+            CREATE TABLE traffic_buckets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                backend_id INTEGER NOT NULL,
+                bucket_start INTEGER NOT NULL,
+                bucket_end INTEGER NOT NULL,
+                source_ip TEXT NOT NULL,
+                host TEXT NOT NULL,
+                destination_ip TEXT NOT NULL,
+                process TEXT NOT NULL,
+                outbound TEXT NOT NULL,
+                chains_json TEXT NOT NULL,
+                rule_group TEXT NOT NULL,
+                dns_mode TEXT NOT NULL,
+                network TEXT NOT NULL,
+                upload INTEGER NOT NULL DEFAULT 0,
+                download INTEGER NOT NULL DEFAULT 0,
+                hit_count INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE traffic_daily (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                backend_id INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+                day_start INTEGER NOT NULL,
+                day_end INTEGER NOT NULL,
+                dimension TEXT NOT NULL,
+                label TEXT NOT NULL,
+                secondary_label TEXT NOT NULL DEFAULT '',
+                dns_mode TEXT NOT NULL,
+                upload INTEGER NOT NULL DEFAULT 0,
+                download INTEGER NOT NULL DEFAULT 0,
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode)
+            );
+            INSERT INTO traffic_daily (backend_id, day_start, day_end, dimension, label, secondary_label, dns_mode, upload, download, hit_count)
+            VALUES (1, 0, 86400000, 'outbound', 'DIRECT', 'a.com', 'normal', 10, 20, 1);
+            "#,
+        )
+        .expect("setup legacy");
+
+        Storage::migrate_traffic_daily_if_needed(&mut conn).expect("migrate");
+        let storage = Storage {
+            conn: Arc::new(Mutex::new(conn)),
+            db_path: None,
+        };
+        let rows = storage
+            .query_aggregate(
+                Some(1),
+                Dimension::Outbound,
+                0,
+                DAILY_BUCKET_MS,
+                true,
+                "",
+                false,
+                true,
+                &[],
+            )
+            .expect("query migrated");
+        assert!(rows.is_empty());
+        let rows_all = storage
+            .query_aggregate(
+                Some(1),
+                Dimension::Outbound,
+                0,
+                DAILY_BUCKET_MS,
+                true,
+                "",
+                false,
+                false,
+                &[],
+            )
+            .expect("query migrated all");
+        assert_eq!(rows_all.len(), 1);
+        assert_eq!(rows_all[0].total, 30);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use anyhow::Result;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -105,6 +105,7 @@ pub struct CollectorService {
     runtime_handle: tokio::runtime::Handle,
     inner: Arc<RwLock<CollectorInner>>,
     ui_active: Arc<AtomicBool>,
+    data_version: Arc<AtomicU64>,
 }
 
 impl CollectorService {
@@ -129,10 +130,19 @@ impl CollectorService {
             runtime_handle,
             inner: Arc::new(RwLock::new(inner)),
             ui_active: Arc::new(AtomicBool::new(false)),
+            data_version: Arc::new(AtomicU64::new(1)),
         };
         svc.reload_backends()?;
         svc.start_maintenance_loop();
         Ok(svc)
+    }
+
+    pub fn data_version(&self) -> u64 {
+        self.data_version.load(Ordering::Relaxed)
+    }
+
+    pub fn bump_data_version(&self) {
+        self.data_version.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Toggles whether the UI window is open. When headless in tray, skips building
@@ -226,6 +236,7 @@ impl CollectorService {
                 });
             }
         }
+        self.bump_data_version();
         Ok(())
     }
 
@@ -580,7 +591,6 @@ impl CollectorService {
         let bucket_end = bucket_start + 60_000;
 
         let mut guard = self.inner.write();
-        let filter_direct = guard.monitor_cfg.filter_direct_traffic;
 
         let Some(rt) = guard.runtimes.get_mut(&backend_id) else {
             return;
@@ -667,9 +677,7 @@ impl CollectorService {
             let chains_json =
                 serde_json::to_string(&resolved.chains).unwrap_or_else(|_| "[\"DIRECT\"]".into());
 
-            if (up_delta > 0 || down_delta > 0)
-                && !(filter_direct && mihomo::is_direct_connection(&resolved.chains))
-            {
+            if up_delta > 0 || down_delta > 0 {
                 pending_deltas.push((
                     BucketKey {
                         backend_id,
@@ -740,6 +748,7 @@ impl CollectorService {
         rt.status.last_updated_ms = now_ms;
 
         // Release borrow on rt and merge deltas into shared bucket buffer
+        let has_deltas = !pending_deltas.is_empty();
         for (key, du, dd) in pending_deltas {
             if let Some(entry) = guard.buffer.get_mut(&key) {
                 entry.upload += du;
@@ -765,6 +774,9 @@ impl CollectorService {
                 };
                 guard.buffer.insert(key, entry);
             }
+        }
+        if has_deltas {
+            self.bump_data_version();
         }
     }
 }

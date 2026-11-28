@@ -69,6 +69,7 @@ pub struct CoreManager {
     client: MihomoClient,
     collector: CollectorService,
     state: Arc<RwLock<CoreState>>,
+    is_elevated: bool,
 }
 
 impl CoreManager {
@@ -80,8 +81,8 @@ impl CoreManager {
         client: MihomoClient,
         collector: CollectorService,
     ) -> Self {
-        let autostart = platform.get_autostart(&paths.exe_path).unwrap_or_default();
         let proxy = platform.get_system_proxy().unwrap_or_default();
+        let is_elevated = platform.is_elevated();
         let state = CoreState {
             pid: 0,
             owned_pid: 0,
@@ -90,7 +91,7 @@ impl CoreManager {
             connection: None,
             tun_enabled: None,
             proxy,
-            autostart,
+            autostart: AutostartStatus::default(),
             mode: String::new(),
             version: String::new(),
             notice: String::new(),
@@ -104,6 +105,7 @@ impl CoreManager {
             client,
             collector,
             state: Arc::new(RwLock::new(state)),
+            is_elevated,
         }
     }
 
@@ -145,7 +147,7 @@ impl CoreManager {
             endpoint,
             active_yaml_path: st.active_yaml.clone(),
             autostart: st.autostart.clone(),
-            is_elevated: self.platform.is_elevated(),
+            is_elevated: self.is_elevated,
             notice: st.notice.clone(),
             last_error: st.last_error.clone(),
             capabilities: self.platform.capabilities(),
@@ -153,8 +155,13 @@ impl CoreManager {
     }
 
     pub async fn boot(&self) {
-        self.refresh_os_state();
-        if let Err(err) = self.sync_autostart_launch_arg() {
+        self.refresh_proxy_state();
+        self.refresh_autostart_state_async().await;
+        let core = self.clone();
+        if let Err(err) = tokio::task::spawn_blocking(move || core.sync_autostart_launch_arg())
+            .await
+            .unwrap_or_else(|e| Err(anyhow!("join autostart sync: {e}")))
+        {
             tracing::warn!("upgrade legacy autostart entry: {err:#}");
         }
         let cfg = self.config();
@@ -171,19 +178,23 @@ impl CoreManager {
         }
     }
 
-    pub fn refresh_os_state(&self) {
+    pub fn refresh_proxy_state(&self) {
         let proxy = self.platform.get_system_proxy().unwrap_or_default();
-        let autostart = self
-            .platform
-            .get_autostart(&self.paths.exe_path)
-            .unwrap_or_default();
-        let mut st = self.state.write();
-        st.proxy = proxy;
-        st.autostart = autostart;
+        self.state.write().proxy = proxy;
+    }
+
+    pub async fn refresh_autostart_state_async(&self) {
+        let platform = self.platform.clone();
+        let exe = self.paths.exe_path.clone();
+        let autostart =
+            tokio::task::spawn_blocking(move || platform.get_autostart(&exe).unwrap_or_default())
+                .await
+                .unwrap_or_default();
+        self.state.write().autostart = autostart;
     }
 
     pub async fn refresh_live_status(&self) {
-        self.refresh_os_state();
+        self.refresh_proxy_state();
         let cfg = self.config();
         let exe = config::resolve_path(&self.paths.base_dir, &cfg.core.path);
 
@@ -297,7 +308,7 @@ impl CoreManager {
                     }
                     if owned != 0
                         && src.connection.tun_enabled
-                        && !self.platform.is_elevated()
+                        && !self.is_elevated
                         && !kc.tun.enable
                     {
                         let locale = crate::i18n::Locale::resolve(self.config().ui.language);
@@ -354,7 +365,7 @@ impl CoreManager {
             st.notice.clear();
             st.last_error.clear();
         }
-        self.refresh_os_state();
+        self.refresh_proxy_state();
         Ok(())
     }
 
@@ -376,7 +387,7 @@ impl CoreManager {
             let port = self.resolve_proxy_port().await?;
             self.platform.set_system_proxy(true, port)?;
         }
-        self.refresh_os_state();
+        self.refresh_proxy_state();
         Ok(())
     }
 

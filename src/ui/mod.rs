@@ -6,12 +6,16 @@ mod overview;
 mod settings;
 
 use crate::app_state::AppState;
+use crate::collector::LiveConnection;
 use crate::config::{
     LanguageSetting, ProfileKind, RadiusPreset, ThemePreset, ThemeSetting, UiDensity,
 };
 use crate::format::format_speed;
 use crate::i18n;
-use crate::storage::{DAILY_BUCKET_MS, Dimension, parse_date_range_ms};
+use crate::storage::{
+    BackendRecord, DAILY_BUCKET_MS, Dimension, OverviewAnalyticsSnapshot, OverviewTrendSnapshot,
+    SortBy, StorageStats, parse_date_range_ms,
+};
 use crate::theme::{apply_ui_theme, hsla_to_hex, parse_hex_color};
 use components::{COMPACT_BREAKPOINT_PX, UiMetrics, icon_tab, lucide, titlebar_cluster};
 use gpui_kit::assets::IconName;
@@ -33,7 +37,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -145,6 +149,22 @@ pub enum SettingsTab {
     About,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OverviewQueryKey {
+    sub_tab: OverviewSubTab,
+    backend_id: Option<i64>,
+    time_range: TimeRange,
+    custom_range_ms: Option<(i64, i64)>,
+    dns_filter: String,
+    insight_tab: OverviewInsightTab,
+    explorer_dim: Dimension,
+    explorer_metric: TrendMetric,
+    explorer_selected_label: Option<String>,
+    domain_grouping: bool,
+    exclude_direct: bool,
+    is_compact: bool,
+}
+
 pub struct MiPulseApp {
     pub state: AppState,
     pub active_tab: NavTab,
@@ -165,7 +185,33 @@ pub struct MiPulseApp {
     pub dns_filter: String,
     pub new_profile_kind: ProfileKind,
     pub font_default_sentinel: String,
+    pub fonts_loaded: bool,
     pub autostart_delay_seconds: u32,
+    pub last_is_compact: bool,
+
+    // Connections pagination & pause state
+    pub conn_page: usize,
+    pub conn_page_size: usize,
+    pub conn_paused: bool,
+    pub conn_paused_snapshot: Vec<LiveConnection>,
+
+    // Async view-model caches (keep render() free of synchronous SQLite I/O)
+    pub overview_trend_cache: OverviewTrendSnapshot,
+    pub overview_analytics_cache: OverviewAnalyticsSnapshot,
+    overview_loaded_key: Option<OverviewQueryKey>,
+    overview_pending_key: Option<OverviewQueryKey>,
+    overview_loaded_data_ver: u64,
+    overview_last_refresh_at: Option<Instant>,
+    overview_fetch_seq: u64,
+    overview_fetch_in_flight: bool,
+
+    pub storage_stats_cache: StorageStats,
+    pub storage_stats_loaded: bool,
+    storage_stats_in_flight: bool,
+
+    pub backends_cache: Vec<BackendRecord>,
+    pub backends_loaded: bool,
+    backends_in_flight: bool,
 
     // Stateful GPUI Kit components
     pub conn_search_input: Entity<InputState>,
@@ -223,23 +269,17 @@ impl MiPulseApp {
                 .number_of_months(2)
         });
 
-        let mut installed_fonts = cx.text_system().all_font_names();
-        installed_fonts.retain(|name| !name.starts_with('@') && !name.trim().is_empty());
-        installed_fonts.sort_by_key(|f| f.to_ascii_lowercase());
-        installed_fonts.dedup();
-
         let font_default_sentinel = s.font_system_default.to_string();
-        let mut font_options = Vec::with_capacity(installed_fonts.len() + 1);
+        let trimmed_font = cfg.ui.font_family.trim().to_string();
+        let mut font_options = Vec::with_capacity(2);
         font_options.push(font_default_sentinel.clone());
-        font_options.extend(installed_fonts);
-
-        let selected_font_idx = if cfg.ui.font_family.trim().is_empty() {
+        if !trimmed_font.is_empty() {
+            font_options.push(trimmed_font.clone());
+        }
+        let selected_font_idx = if trimmed_font.is_empty() {
             Some(IndexPath::default().row(0))
         } else {
-            font_options
-                .iter()
-                .position(|f| f == cfg.ui.font_family.trim())
-                .map(|row| IndexPath::default().row(row))
+            Some(IndexPath::default().row(1))
         };
         let font_select = cx.new(|cx| {
             SelectState::new(
@@ -286,6 +326,18 @@ impl MiPulseApp {
         }));
 
         subscriptions.push(cx.subscribe_in(
+            &conn_search_input,
+            window,
+            |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.conn_page = 1;
+                    this.conn_scroll_handle = VirtualListScrollHandle::new();
+                    cx.notify();
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
             &data_date_picker,
             window,
             |this, _, ev: &DatePickerEvent, _, cx| {
@@ -299,6 +351,7 @@ impl MiPulseApp {
                         this.time_range = TimeRange::Hour24;
                     }
                 }
+                this.request_overview_refresh(true, this.last_is_compact, cx);
                 cx.notify();
             },
         ));
@@ -377,11 +430,23 @@ impl MiPulseApp {
             },
         ));
 
+        // Kick off initial background data loads immediately after constructing view
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, |app, cx| {
+                app.request_overview_refresh(true, false, cx);
+                app.request_backends_refresh(cx);
+            });
+        })
+        .detach();
+
         // Periodic 1-second UI refresh for live speeds, active connections, charts, and toasts
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let updated = this.update(cx, |_, cx| {
+                let updated = this.update(cx, |app, cx| {
+                    if app.active_tab == NavTab::Overview {
+                        app.request_overview_refresh(false, app.last_is_compact, cx);
+                    }
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -411,7 +476,27 @@ impl MiPulseApp {
             dns_filter: String::new(),
             new_profile_kind: ProfileKind::Local,
             font_default_sentinel,
+            fonts_loaded: false,
             autostart_delay_seconds,
+            last_is_compact: false,
+            conn_page: 1,
+            conn_page_size: 50,
+            conn_paused: false,
+            conn_paused_snapshot: Vec::new(),
+            overview_trend_cache: OverviewTrendSnapshot::default(),
+            overview_analytics_cache: OverviewAnalyticsSnapshot::default(),
+            overview_loaded_key: None,
+            overview_pending_key: None,
+            overview_loaded_data_ver: 0,
+            overview_last_refresh_at: None,
+            overview_fetch_seq: 0,
+            overview_fetch_in_flight: false,
+            storage_stats_cache: StorageStats::default(),
+            storage_stats_loaded: false,
+            storage_stats_in_flight: false,
+            backends_cache: Vec::new(),
+            backends_loaded: false,
+            backends_in_flight: false,
             conn_search_input,
             core_path_input,
             profile_name_input,
@@ -430,13 +515,258 @@ impl MiPulseApp {
         }
     }
 
+    pub fn ensure_fonts_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fonts_loaded {
+            return;
+        }
+        self.fonts_loaded = true;
+        let mut installed_fonts = cx.text_system().all_font_names();
+        installed_fonts.retain(|name| !name.starts_with('@') && !name.trim().is_empty());
+        installed_fonts.sort_by_key(|f| f.to_ascii_lowercase());
+        installed_fonts.dedup();
+
+        let mut font_options = Vec::with_capacity(installed_fonts.len() + 1);
+        font_options.push(self.font_default_sentinel.clone());
+        font_options.extend(installed_fonts);
+
+        let cur_font = self.state.core.config().ui.font_family.trim().to_string();
+        let selected_idx = if cur_font.is_empty() {
+            Some(IndexPath::default().row(0))
+        } else {
+            font_options
+                .iter()
+                .position(|f| f == &cur_font)
+                .map(|row| IndexPath::default().row(row))
+        };
+
+        self.font_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(font_options), window, cx);
+            sel.set_selected_index(selected_idx, window, cx);
+        });
+    }
+
+    fn current_overview_key(&self, is_compact: bool) -> OverviewQueryKey {
+        let mon = &self.state.config.read().monitor;
+        OverviewQueryKey {
+            sub_tab: self.overview_sub_tab,
+            backend_id: self.selected_backend_id,
+            time_range: self.time_range,
+            custom_range_ms: self.custom_range_ms,
+            dns_filter: if self.overview_sub_tab == OverviewSubTab::Trend {
+                self.overview_dns_filter.clone()
+            } else {
+                self.dns_filter.clone()
+            },
+            insight_tab: self.overview_insight_tab,
+            explorer_dim: self.explorer_dim,
+            explorer_metric: self.explorer_metric,
+            explorer_selected_label: self.explorer_selected_label.clone(),
+            domain_grouping: mon.domain_grouping_enabled,
+            exclude_direct: mon.filter_direct_traffic,
+            is_compact,
+        }
+    }
+
+    pub fn request_overview_refresh(
+        &mut self,
+        force: bool,
+        is_compact: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.current_overview_key(is_compact);
+        let data_ver = self.state.collector.data_version();
+
+        if !force {
+            let matches_loaded = self.overview_loaded_key.as_ref() == Some(&key);
+            if matches_loaded {
+                let data_changed = data_ver != self.overview_loaded_data_ver;
+                let throttled_ok = self
+                    .overview_last_refresh_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                let rolling_window_stale =
+                    matches!(key.time_range, TimeRange::Hour1 | TimeRange::Hour24)
+                        && self
+                            .overview_last_refresh_at
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
+                if !(data_changed && throttled_ok) && !rolling_window_stale {
+                    return;
+                }
+            }
+            if self.overview_fetch_in_flight && self.overview_pending_key.as_ref() == Some(&key) {
+                return;
+            }
+        }
+
+        self.overview_fetch_seq = self.overview_fetch_seq.wrapping_add(1);
+        let seq = self.overview_fetch_seq;
+        self.overview_fetch_in_flight = true;
+        self.overview_pending_key = Some(key.clone());
+
+        let state = self.state.clone();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let (start_ms, end_ms, bucket_ms, use_summary, _) =
+            key.time_range.query_params(now_ms, key.custom_range_ms);
+        let breakdown_dim = match key.insight_tab {
+            OverviewInsightTab::Outbounds => Dimension::Outbound,
+            OverviewInsightTab::Processes => Dimension::Process,
+            OverviewInsightTab::Hosts => Dimension::Host,
+        };
+        let sort_by = match key.explorer_metric {
+            TrendMetric::Both => SortBy::Total,
+            TrendMetric::Download => SortBy::Download,
+            TrendMetric::Upload => SortBy::Upload,
+        };
+
+        cx.spawn(async move |this, cx| {
+            let key_bg = key.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let buf = state.collector.snapshot_buffer();
+                    match key_bg.sub_tab {
+                        OverviewSubTab::Trend => state
+                            .storage
+                            .query_overview_trend_snapshot(
+                                key_bg.backend_id,
+                                start_ms,
+                                end_ms,
+                                bucket_ms,
+                                use_summary,
+                                &key_bg.dns_filter,
+                                breakdown_dim,
+                                key_bg.domain_grouping,
+                                key_bg.exclude_direct,
+                                &buf,
+                            )
+                            .map(Ok),
+                        OverviewSubTab::Analytics => state
+                            .storage
+                            .query_overview_analytics_snapshot(
+                                key_bg.backend_id,
+                                start_ms,
+                                end_ms,
+                                use_summary,
+                                key_bg.explorer_dim,
+                                &key_bg.dns_filter,
+                                key_bg.domain_grouping,
+                                key_bg.exclude_direct,
+                                key_bg.explorer_selected_label.as_deref(),
+                                key_bg.is_compact,
+                                sort_by,
+                                &buf,
+                            )
+                            .map(Err),
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.overview_fetch_seq != seq {
+                    return;
+                }
+                app.overview_fetch_in_flight = false;
+                app.overview_loaded_key = Some(key);
+                app.overview_loaded_data_ver = data_ver;
+                app.overview_last_refresh_at = Some(Instant::now());
+                if let Ok(payload) = res {
+                    match payload {
+                        Ok(trend_snap) => app.overview_trend_cache = trend_snap,
+                        Err(analytics_snap) => app.overview_analytics_cache = analytics_snap,
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_storage_stats_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.storage_stats_in_flight {
+            return;
+        }
+        self.storage_stats_in_flight = true;
+        let storage = self.state.storage.clone();
+        cx.spawn(async move |this, cx| {
+            let stats = cx
+                .background_executor()
+                .spawn(async move { storage.storage_stats().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.storage_stats_cache = stats;
+                app.storage_stats_loaded = true;
+                app.storage_stats_in_flight = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_backends_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.backends_in_flight {
+            return;
+        }
+        self.backends_in_flight = true;
+        let storage = self.state.storage.clone();
+        cx.spawn(async move |this, cx| {
+            let list = cx
+                .background_executor()
+                .spawn(async move { storage.list_backends().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.backends_cache = list;
+                app.backends_loaded = true;
+                app.backends_in_flight = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_filter_direct(&mut self, is_compact: bool, cx: &mut Context<Self>) {
+        let mut next = self.state.core.config();
+        next.monitor.filter_direct_traffic = !next.monitor.filter_direct_traffic;
+        let _ = self.state.core.save_config(next);
+        self.request_overview_refresh(true, is_compact, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_domain_grouping(&mut self, is_compact: bool, cx: &mut Context<Self>) {
+        let mut next = self.state.core.config();
+        next.monitor.domain_grouping_enabled = !next.monitor.domain_grouping_enabled;
+        let _ = self.state.core.save_config(next);
+        self.request_overview_refresh(true, is_compact, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_connections_pause(&mut self, cx: &mut Context<Self>) {
+        if self.conn_paused {
+            self.conn_paused = false;
+            self.conn_paused_snapshot.clear();
+        } else {
+            self.conn_paused_snapshot = self
+                .state
+                .collector
+                .live_connections(self.selected_backend_id);
+            self.conn_paused = true;
+        }
+        cx.notify();
+    }
+
     pub fn switch_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
-        if tab == NavTab::Core {
-            let core = self.state.core.clone();
-            self.state.runtime.spawn(async move {
-                core.refresh_live_status().await;
-            });
+        match tab {
+            NavTab::Overview => self.request_overview_refresh(false, self.last_is_compact, cx),
+            NavTab::Core => {
+                self.request_backends_refresh(cx);
+                let core = self.state.core.clone();
+                self.state.runtime.spawn(async move {
+                    core.refresh_live_status().await;
+                });
+            }
+            NavTab::Settings if self.settings_tab == SettingsTab::Storage => {
+                self.request_storage_stats_refresh(cx);
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -446,6 +776,7 @@ impl MiPulseApp {
         self.explorer_selected_label = Some(label);
         self.active_tab = NavTab::Overview;
         self.overview_sub_tab = OverviewSubTab::Analytics;
+        self.request_overview_refresh(true, self.last_is_compact, cx);
         cx.notify();
     }
 
@@ -535,7 +866,17 @@ impl MiPulseApp {
 
     // --- Async Mihomo & Core Actions ---
 
-    pub fn close_live_connection(&self, backend_id: i64, conn_id: String) {
+    pub fn close_live_connection(
+        &mut self,
+        backend_id: i64,
+        conn_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conn_paused {
+            self.conn_paused_snapshot
+                .retain(|c| !(c.backend_id == backend_id && c.id == conn_id));
+            cx.notify();
+        }
         let Some((_, settings)) = self.state.collector.preferred_controller(Some(backend_id))
         else {
             return;
@@ -548,7 +889,15 @@ impl MiPulseApp {
         });
     }
 
-    pub fn close_all_live_connections(&self) {
+    pub fn close_all_live_connections(&mut self, cx: &mut Context<Self>) {
+        if self.conn_paused {
+            match self.selected_backend_id {
+                Some(bid) if bid > 0 => self.conn_paused_snapshot.retain(|c| c.backend_id != bid),
+                _ => self.conn_paused_snapshot.clear(),
+            }
+            self.conn_page = 1;
+            cx.notify();
+        }
         let Some((_, settings)) = self
             .state
             .collector
@@ -696,11 +1045,10 @@ impl MiPulseApp {
         }
     }
 
-    /// Global backend scope popover placed directly in the top command TitleBar.
+    /// Global backend scope popover placed in the bottom `StatusBar`.
     fn render_backend_popover(
         &self,
         theme: &Theme,
-        m: &UiMetrics,
         backend_label: String,
         is_compact: bool,
         cx: &mut Context<Self>,
@@ -714,15 +1062,13 @@ impl MiPulseApp {
         let all_backends_label = s.all_backends;
         let pop_title = s.backend_select_title;
 
-        let trigger = Button::new("tb-backend-trigger")
-            .with_size(m.control_size)
-            .ghost()
-            .child(
+        let trigger =
+            Button::new("sb-backend-trigger").xsmall().ghost().child(
                 h_flex()
                     .items_center()
                     .gap_1p5()
-                    .max_w(px(if is_compact { 108.0 } else { 156.0 }))
-                    .child(div().size(px(6.5)).flex_shrink_0().rounded_full().bg(
+                    .max_w(px(if is_compact { 100.0 } else { 150.0 }))
+                    .child(div().size(px(6.0)).flex_shrink_0().rounded_full().bg(
                         if any_connected {
                             theme.colors.success
                         } else {
@@ -731,6 +1077,7 @@ impl MiPulseApp {
                     ))
                     .child(
                         div()
+                            .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.colors.foreground)
                             .truncate()
@@ -738,13 +1085,13 @@ impl MiPulseApp {
                     )
                     .child(lucide(
                         IconName::ChevronsUpDown,
-                        (m.icon_md - 2.0).max(11.0),
+                        11.0,
                         theme.colors.muted_foreground,
                     )),
             );
 
-        Popover::new("tb-backend-popover")
-            .anchor(Anchor::TopLeft)
+        Popover::new("sb-backend-popover")
+            .anchor(Anchor::BottomLeft)
             .trigger(trigger)
             .content(move |_, _, cx| {
                 let mut list = v_flex().w(px(220.0)).gap_1().child(
@@ -780,6 +1127,13 @@ impl MiPulseApp {
                         .on_click(cx.listener(move |pop_state, _, window, cx| {
                             app_all.update(cx, |app, cx| {
                                 app.selected_backend_id = None;
+                                app.conn_page = 1;
+                                app.conn_scroll_handle = VirtualListScrollHandle::new();
+                                if app.conn_paused {
+                                    app.conn_paused_snapshot =
+                                        app.state.collector.live_connections(None);
+                                }
+                                app.request_overview_refresh(true, app.last_is_compact, cx);
                                 cx.notify();
                             });
                             pop_state.dismiss(window, cx);
@@ -845,6 +1199,13 @@ impl MiPulseApp {
                             .on_click(cx.listener(move |pop_state, _, window, cx| {
                                 app_one.update(cx, |app, cx| {
                                     app.selected_backend_id = Some(bid);
+                                    app.conn_page = 1;
+                                    app.conn_scroll_handle = VirtualListScrollHandle::new();
+                                    if app.conn_paused {
+                                        app.conn_paused_snapshot =
+                                            app.state.collector.live_connections(Some(bid));
+                                    }
+                                    app.request_overview_refresh(true, app.last_is_compact, cx);
                                     cx.notify();
                                 });
                                 pop_state.dismiss(window, cx);
@@ -927,7 +1288,7 @@ impl MiPulseApp {
             .child(icon_tab(IconName::Settings, s.nav_settings))
     }
 
-    /// Unified Command `TitleBar` — houses Brand + Backend Scope (left), primary 4-page
+    /// Unified Command `TitleBar` — houses Brand (left), primary 4-page
     /// segmented `TabBar` (center on desktop), and Proxy / TUN / Theme / Language controls
     /// (right). Height, button sizes, and corner radii scale with `UiDensity` and `theme.radius`.
     #[inline(never)]
@@ -936,7 +1297,6 @@ impl MiPulseApp {
         theme: &Theme,
         m: &UiMetrics,
         is_compact: bool,
-        backend_label: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = i18n::strings(self.state.locale());
@@ -957,23 +1317,20 @@ impl MiPulseApp {
             format!("{}: English", s.pref_language)
         };
 
-        let left_cluster = titlebar_cluster()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .pr_1()
-                    .child(img(ImageSource::Render(logo)).size(m.logo_px))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.colors.foreground)
-                            .child(s.app_title),
-                    ),
-            )
-            .child(div().h(sep_h).mx_0p5().child(Separator::vertical()))
-            .child(self.render_backend_popover(theme, m, backend_label, is_compact, cx));
+        let left_cluster = titlebar_cluster().child(
+            h_flex()
+                .items_center()
+                .gap_1p5()
+                .pr_1()
+                .child(img(ImageSource::Render(logo)).size(m.logo_px))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.colors.foreground)
+                        .child(s.app_title),
+                ),
+        );
 
         let center_nav =
             titlebar_cluster().child(self.render_primary_nav_tabs("tb-nav-tabs", m, cx));
@@ -1072,15 +1429,14 @@ impl MiPulseApp {
             .into_any_element()
     }
 
-    /// Persistent slim `StatusBar` showing live engine health, Proxy/TUN state, and speeds.
+    /// Persistent slim `StatusBar` showing live engine health, backend selector, Proxy/TUN state, and speeds.
     #[inline(never)]
     fn render_status_bar(
         &self,
         theme: &Theme,
         is_compact: bool,
-        down_speed: i64,
-        up_speed: i64,
-        active_connections: usize,
+        backend_label: String,
+        live: &crate::collector::BackendLiveStatus,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = i18n::strings(self.state.locale());
@@ -1129,6 +1485,8 @@ impl MiPulseApp {
             }))
             .child(div().text_xs().child(engine_label));
 
+        let backend_item = self.render_backend_popover(theme, backend_label, is_compact, cx);
+
         let center_badges = h_flex()
             .items_center()
             .gap_2p5()
@@ -1160,13 +1518,13 @@ impl MiPulseApp {
                 div()
                     .text_color(theme.colors.chart_1)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("↓ {}", format_speed(down_speed))),
+                    .child(format!("↓ {}", format_speed(live.download_speed))),
             )
             .child(
                 div()
                     .text_color(theme.colors.chart_2)
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("↑ {}", format_speed(up_speed))),
+                    .child(format!("↑ {}", format_speed(live.upload_speed))),
             )
             .when(!is_compact, |el| {
                 el.child(div().h(px(10.0)).child(Separator::vertical()))
@@ -1184,12 +1542,14 @@ impl MiPulseApp {
                                 11.0,
                                 theme.colors.muted_foreground,
                             ))
-                            .child(active_connections.to_string()),
+                            .child(live.active_connections.to_string()),
                     )
             });
 
         StatusBar::new()
             .left(left_item)
+            .left(div().h(px(10.0)).child(Separator::vertical()))
+            .left(backend_item)
             .child(center_badges)
             .right(right_metrics)
             .into_any_element()
@@ -1207,6 +1567,7 @@ impl Render for MiPulseApp {
             _ => COMPACT_BREAKPOINT_PX,
         };
         let is_compact = viewport.width < px(compact_bp);
+        self.last_is_compact = is_compact;
 
         for msg in self.state.drain_notifications() {
             let placement = if is_compact {
@@ -1235,15 +1596,8 @@ impl Render for MiPulseApp {
             Some(_) => live.backend_name.clone(),
         };
 
-        let titlebar = self.render_titlebar(&theme, &m, is_compact, backend_label, cx);
-        let status_bar = self.render_status_bar(
-            &theme,
-            is_compact,
-            live.download_speed,
-            live.upload_speed,
-            live.active_connections,
-            cx,
-        );
+        let titlebar = self.render_titlebar(&theme, &m, is_compact, cx);
+        let status_bar = self.render_status_bar(&theme, is_compact, backend_label, &live, cx);
 
         let content: AnyElement = match self.active_tab {
             NavTab::Overview => {
@@ -1253,7 +1607,9 @@ impl Render for MiPulseApp {
                 connections::render_connections(self, is_compact, viewport, cx).into_any_element()
             }
             NavTab::Core => core::render_core(self, is_compact, cx).into_any_element(),
-            NavTab::Settings => settings::render_settings(self, is_compact, cx).into_any_element(),
+            NavTab::Settings => {
+                settings::render_settings(self, is_compact, window, cx).into_any_element()
+            }
         };
 
         v_flex()

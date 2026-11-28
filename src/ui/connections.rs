@@ -11,12 +11,15 @@ use crate::ui::components::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::scroll::{ScrollableElement, Scrollbar};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex, v_virtual_list,
+    ActiveTheme, Icon, Sizable, Theme, VirtualListScrollHandle, WindowExt, h_flex, v_flex,
+    v_virtual_list,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
 
@@ -41,10 +44,13 @@ pub fn render_connections(
         .trim()
         .to_ascii_lowercase();
 
-    let all_conns = app
-        .state
-        .collector
-        .live_connections(app.selected_backend_id);
+    let all_conns = if app.conn_paused {
+        app.conn_paused_snapshot.clone()
+    } else {
+        app.state
+            .collector
+            .live_connections(app.selected_backend_id)
+    };
     let filtered: Vec<_> = all_conns
         .into_iter()
         .filter(|c| {
@@ -70,13 +76,28 @@ pub fn render_connections(
     let total_down_speed: i64 = filtered.iter().map(|c| c.download_speed).sum();
     let total_up_speed: i64 = filtered.iter().map(|c| c.upload_speed).sum();
 
+    let total_items = filtered.len();
+    let page_size = app.conn_page_size.max(1);
+    let total_pages = total_items.div_ceil(page_size).max(1);
+    let current_page = app.conn_page.clamp(1, total_pages);
+    let start_idx = (current_page - 1) * page_size;
+    let end_idx = (start_idx + page_size).min(total_items);
+    let page_rows = if total_items == 0 {
+        Vec::new()
+    } else {
+        filtered[start_idx..end_idx].to_vec()
+    };
+
     let sz = m.control_size;
     let title_row = h_flex()
         .flex_wrap()
         .items_center()
         .gap_2p5()
         .child(page_title(&theme, &m, s.connections_title))
-        .child(status_tag(filtered.len().to_string(), TagVariant::Info))
+        .child(status_tag(total_items.to_string(), TagVariant::Info))
+        .when(app.conn_paused, |el| {
+            el.child(status_tag(s.conn_paused_badge, TagVariant::Warning))
+        })
         .child(
             h_flex()
                 .items_center()
@@ -96,6 +117,29 @@ pub fn render_connections(
                 ),
         );
 
+    let pause_btn = {
+        let btn = Button::new("conn-pause-toggle")
+            .with_size(sz)
+            .icon(Icon::new(if app.conn_paused {
+                IconName::Play
+            } else {
+                IconName::Pause
+            }))
+            .label(if app.conn_paused {
+                s.conn_resume
+            } else {
+                s.conn_pause
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_connections_pause(cx);
+            }));
+        if app.conn_paused {
+            btn.primary()
+        } else {
+            btn.outline()
+        }
+    };
+
     let warn_color = theme.colors.danger;
     let controls_row = h_flex()
         .items_center()
@@ -104,7 +148,7 @@ pub fn render_connections(
         .child(
             div()
                 .flex_1()
-                .min_w(px(if is_compact { 140.0 } else { 250.0 }))
+                .min_w(px(if is_compact { 120.0 } else { 230.0 }))
                 .child(
                     Input::new(&app.conn_search_input)
                         .prefix(IconName::Search)
@@ -112,6 +156,7 @@ pub fn render_connections(
                         .with_size(sz),
                 ),
         )
+        .child(pause_btn)
         .child(
             Button::new("close-all-conns")
                 .with_size(sz)
@@ -132,8 +177,8 @@ pub fn render_connections(
                             .ok_variant(ButtonVariant::Danger)
                             .cancel_text(s.cancel)
                             .on_ok(move |_, _, cx| {
-                                entity_ok.update(cx, |this, _| {
-                                    this.close_all_live_connections();
+                                entity_ok.update(cx, |this, cx| {
+                                    this.close_all_live_connections(cx);
                                 });
                                 true
                             })
@@ -182,6 +227,8 @@ pub fn render_connections(
                 option_button(("conn-dns-btn", idx), lbl, active, sz, icon).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.dns_filter = code.to_string();
+                        this.conn_page = 1;
+                        this.conn_scroll_handle = VirtualListScrollHandle::new();
                         cx.notify();
                     },
                 ))
@@ -189,7 +236,7 @@ pub fn render_connections(
         );
 
     let table_w = (viewport.width.as_f32() - m.page_pad.as_f32() * 2.0).max(320.0);
-    let list_body = if filtered.is_empty() {
+    let list_body = if page_rows.is_empty() {
         card_surface(&theme)
             .flex_1()
             .items_center()
@@ -197,10 +244,69 @@ pub fn render_connections(
             .child(empty_view(IconName::Network, s.no_data, Some(s.empty_hint)))
             .into_any_element()
     } else if is_compact {
-        render_compact_cards(&theme, s, filtered, cx)
+        render_compact_cards(&theme, s, page_rows, cx)
     } else {
-        render_desktop_table(app, &theme, s, filtered, table_w, cx)
+        render_desktop_table(app, &theme, s, page_rows, table_w, cx)
     };
+
+    let page_size_buttons = h_flex()
+        .items_center()
+        .gap_1()
+        .when(!is_compact, |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .mr_1()
+                    .child(s.conn_page_size_label),
+            )
+        })
+        .children([20usize, 50, 100].into_iter().map(|ps| {
+            let active = page_size == ps;
+            let btn = Button::new(("conn-ps", ps))
+                .with_size(gpui_kit::component::Size::XSmall)
+                .label(ps.to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.conn_page_size = ps;
+                    this.conn_page = 1;
+                    this.conn_scroll_handle = VirtualListScrollHandle::new();
+                    cx.notify();
+                }));
+            if active { btn.primary() } else { btn.outline() }
+        }));
+
+    let pagination_bar = h_flex()
+        .flex_shrink_0()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(s.fmt_conn_showing_range(start_idx + 1, end_idx, total_items)),
+                )
+                .child(page_size_buttons),
+        )
+        .child(
+            Pagination::new("conns-pagination")
+                .with_size(sz)
+                .p_0()
+                .current_page(current_page)
+                .total_pages(total_pages)
+                .when(is_compact, |p| p.compact())
+                .on_click(cx.listener(|this, page: &usize, _, cx| {
+                    this.conn_page = *page;
+                    this.conn_scroll_handle = VirtualListScrollHandle::new();
+                    cx.notify();
+                })),
+        );
 
     let mut root = v_flex().size_full().min_w_0();
     root = if is_compact {
@@ -209,7 +315,10 @@ pub fn render_connections(
         root.p(m.page_pad).gap(m.section_gap)
     };
 
-    root.child(header).child(dns_filters).child(list_body)
+    root.child(header)
+        .child(dns_filters)
+        .child(list_body)
+        .when(total_items > 0, |el| el.child(pagination_bar))
 }
 
 #[inline(never)]
@@ -225,7 +334,7 @@ fn render_compact_cards(
         .min_w_0()
         .overflow_y_scrollbar()
         .gap_2()
-        .children(filtered.into_iter().take(200).enumerate().map(|(idx, c)| {
+        .children(filtered.into_iter().enumerate().map(|(idx, c)| {
             let bid = c.backend_id;
             let cid = c.id.clone();
             let host_port = format_host_port(&c.host, &c.destination_port);
@@ -268,8 +377,8 @@ fn render_compact_cards(
                                 .small()
                                 .ghost()
                                 .icon(Icon::new(IconName::X))
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.close_live_connection(bid, cid.clone());
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_live_connection(bid, cid.clone(), cx);
                                 })),
                         ),
                 )
@@ -451,8 +560,8 @@ fn render_desktop_table(
                                 .ghost()
                                 .icon(Icon::new(IconName::X))
                                 .tooltip(s.close_connection)
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.close_live_connection(bid, cid.clone());
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_live_connection(bid, cid.clone(), cx);
                                 })),
                         ),
                     )

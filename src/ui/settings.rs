@@ -35,15 +35,23 @@ const GITHUB_REPO_URL: &str = "https://github.com/tom2almighty/mipulse";
 pub fn render_settings(
     app: &mut MiPulseApp,
     is_compact: bool,
+    window: &mut Window,
     cx: &mut Context<MiPulseApp>,
 ) -> impl IntoElement {
+    if app.settings_tab == SettingsTab::Appearance && !app.fonts_loaded {
+        app.ensure_fonts_loaded(window, cx);
+    }
+    if app.settings_tab == SettingsTab::Storage && !app.storage_stats_loaded {
+        app.request_storage_stats_refresh(cx);
+    }
+
     let locale = app.state.locale();
     let s = i18n::strings(locale);
     let theme = cx.theme().clone();
     let cfg = app.state.core.config();
     let m = UiMetrics::from_density(cfg.ui.ui_density);
     let snap = app.state.core.snapshot();
-    let db_stats = app.state.storage.storage_stats().unwrap_or_default();
+    let db_stats = app.storage_stats_cache.clone();
 
     let tab_idx = match app.settings_tab {
         SettingsTab::General => 0,
@@ -74,6 +82,9 @@ pub fn render_settings(
                 2 => SettingsTab::Storage,
                 _ => SettingsTab::About,
             };
+            if this.settings_tab == SettingsTab::Storage {
+                this.request_storage_stats_refresh(cx);
+            }
             cx.notify();
         }));
 
@@ -89,8 +100,8 @@ pub fn render_settings(
         SettingsTab::General => v_flex()
             .w_full()
             .gap(m.section_gap)
-            .child(render_autostart_group(app, &theme, &m, s, &snap, &cfg, cx))
-            .child(render_general_prefs_group(
+            .child(render_autostart_group(app, &theme, &m, s, &snap, cx))
+            .child(render_tray_behavior_group(
                 &theme,
                 &m,
                 s,
@@ -151,12 +162,10 @@ fn render_autostart_group(
     m: &UiMetrics,
     s: &'static i18n::Strings,
     snap: &CoreSnapshot,
-    cfg: &AppConfig,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let caps = snap.capabilities;
     let sz = m.control_size;
-    let tray_available = app.state.is_tray_available();
 
     // Wrapping native option buttons: cleanly wrap onto a second line on narrow windows,
     // completely eliminating horizontal TabBar background overflow.
@@ -249,38 +258,11 @@ fn render_autostart_group(
                 }),
         ))
     })
-    .child(Separator::horizontal())
-    .child(setting_row(
-        theme,
-        s.pref_autostart_to_tray,
-        Some(
-            if !tray_available {
-                s.pref_tray_unavailable_desc
-            } else if cfg.ui.autostart_to_tray && !cfg.ui.close_to_tray {
-                s.pref_autostart_to_tray_close_warn
-            } else {
-                s.pref_autostart_to_tray_desc
-            }
-            .into(),
-        ),
-        Switch::new("pref-autostart-tray")
-            .with_size(sz)
-            .checked(cfg.ui.autostart_to_tray)
-            .on_click(cx.listener(|this, checked, _, cx| {
-                let mut next = this.state.core.config();
-                next.ui.autostart_to_tray = *checked;
-                let _ = this.state.core.save_config(next);
-                if *checked && let Err(e) = this.state.core.sync_autostart_launch_arg() {
-                    this.state.notify_err(e.to_string());
-                }
-                cx.notify();
-            })),
-    ))
     .into_any_element()
 }
 
 #[inline(never)]
-fn render_general_prefs_group(
+fn render_tray_behavior_group(
     theme: &Theme,
     m: &UiMetrics,
     s: &'static i18n::Strings,
@@ -289,65 +271,8 @@ fn render_general_prefs_group(
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let sz = m.control_size;
-    let lang_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
-        [
-            (LanguageSetting::Auto, "Auto"),
-            (LanguageSetting::ZhCn, "简体中文"),
-            (LanguageSetting::EnUs, "English"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (lang, lbl))| {
-            option_button(
-                ("pref-lang-btn", idx),
-                lbl,
-                cfg.ui.language == lang,
-                sz,
-                None,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let mut next = this.state.core.config();
-                next.ui.language = lang;
-                let _ = this.state.core.save_config(next);
-                i18n::sync_gpui_locale(i18n::Locale::resolve(lang));
-                cx.notify();
-            }))
-        }),
-    );
 
-    setting_group("settings-grp-prefs", theme, m, s.prefs_title)
-        .child(setting_row(theme, s.pref_language, None, lang_buttons))
-        .child(Separator::horizontal())
-        .child(setting_row(
-            theme,
-            s.pref_filter_direct,
-            None,
-            Switch::new("pref-filter-direct")
-                .with_size(sz)
-                .checked(cfg.monitor.filter_direct_traffic)
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    let mut next = this.state.core.config();
-                    next.monitor.filter_direct_traffic = *checked;
-                    let _ = this.state.core.save_config(next);
-                    cx.notify();
-                })),
-        ))
-        .child(Separator::horizontal())
-        .child(setting_row(
-            theme,
-            s.pref_domain_grouping,
-            None,
-            Switch::new("pref-domain-group")
-                .with_size(sz)
-                .checked(cfg.monitor.domain_grouping_enabled)
-                .on_click(cx.listener(|this, checked, _, cx| {
-                    let mut next = this.state.core.config();
-                    next.monitor.domain_grouping_enabled = *checked;
-                    let _ = this.state.core.save_config(next);
-                    cx.notify();
-                })),
-        ))
-        .child(Separator::horizontal())
+    setting_group("settings-grp-tray", theme, m, s.tray_behavior_title)
         .child(setting_row(
             theme,
             s.pref_close_to_tray,
@@ -371,6 +296,44 @@ fn render_general_prefs_group(
                     } else {
                         QuitMode::LastWindowClosed
                     });
+                    cx.notify();
+                })),
+        ))
+        .child(Separator::horizontal())
+        .child(setting_row(
+            theme,
+            s.pref_autostart_to_tray,
+            Some(
+                if !tray_available {
+                    s.pref_tray_unavailable_desc
+                } else if cfg.ui.autostart_to_tray && !cfg.ui.close_to_tray {
+                    s.pref_autostart_to_tray_close_warn
+                } else {
+                    s.pref_autostart_to_tray_desc
+                }
+                .into(),
+            ),
+            Switch::new("pref-autostart-tray")
+                .with_size(sz)
+                .checked(cfg.ui.autostart_to_tray)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.ui.autostart_to_tray = *checked;
+                    let _ = this.state.core.save_config(next);
+                    if *checked {
+                        let core = this.state.core.clone();
+                        let state = this.state.clone();
+                        cx.spawn(async move |_, cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move { core.sync_autostart_launch_arg() })
+                                .await;
+                            if let Err(e) = res {
+                                state.notify_err(e.to_string());
+                            }
+                        })
+                        .detach();
+                    }
                     cx.notify();
                 })),
         ))
@@ -568,7 +531,35 @@ fn render_appearance_tab(
         cfg.ui.font_family.clone()
     };
 
-    let layout_group = setting_group("settings-grp-layout", theme, m, s.pref_ui_density)
+    let lang_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
+        [
+            (LanguageSetting::Auto, "Auto"),
+            (LanguageSetting::ZhCn, "简体中文"),
+            (LanguageSetting::EnUs, "English"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (lang, lbl))| {
+            option_button(
+                ("pref-lang-btn", idx),
+                lbl,
+                cfg.ui.language == lang,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let mut next = this.state.core.config();
+                next.ui.language = lang;
+                let _ = this.state.core.save_config(next);
+                i18n::sync_gpui_locale(i18n::Locale::resolve(lang));
+                cx.notify();
+            }))
+        }),
+    );
+
+    let layout_group = setting_group("settings-grp-layout", theme, m, s.pref_interface_group)
+        .child(setting_row(theme, s.pref_language, None, lang_buttons))
+        .child(Separator::horizontal())
         .child(setting_row(theme, s.pref_ui_density, None, density_buttons))
         .child(Separator::horizontal())
         .child(setting_row(theme, s.pref_radius, None, radius_buttons))
@@ -848,12 +839,24 @@ fn render_storage_tab(
                         .icon(Icon::new(IconName::RefreshCw))
                         .label(s.storage_flush)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let s = i18n::strings(this.state.locale());
-                            match this.state.collector.flush_all_buckets() {
-                                Ok(()) => this.state.notify_ok(s.toast_flushed_buffer),
-                                Err(e) => this.state.notify_err(e.to_string()),
-                            }
-                            cx.notify();
+                            let state = this.state.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move { state.collector.flush_all_buckets() })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    let s = i18n::strings(app.state.locale());
+                                    match res {
+                                        Ok(()) => app.state.notify_ok(s.toast_flushed_buffer),
+                                        Err(e) => app.state.notify_err(e.to_string()),
+                                    }
+                                    app.request_storage_stats_refresh(cx);
+                                    app.request_overview_refresh(true, app.last_is_compact, cx);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         })),
                 )
                 .child(
@@ -863,15 +866,28 @@ fn render_storage_tab(
                         .icon(Icon::new(IconName::Sparkles))
                         .label(s.storage_vacuum)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let s = i18n::strings(this.state.locale());
-                            match this.state.storage.vacuum() {
-                                Ok((before, after)) => this.state.notify_ok(s.fmt_vacuum_done(
-                                    &format_bytes(before as i64),
-                                    &format_bytes(after as i64),
-                                )),
-                                Err(e) => this.state.notify_err(e.to_string()),
-                            }
-                            cx.notify();
+                            let state = this.state.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move { state.storage.vacuum() })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    let s = i18n::strings(app.state.locale());
+                                    match res {
+                                        Ok((before, after)) => {
+                                            app.state.notify_ok(s.fmt_vacuum_done(
+                                                &format_bytes(before as i64),
+                                                &format_bytes(after as i64),
+                                            ))
+                                        }
+                                        Err(e) => app.state.notify_err(e.to_string()),
+                                    }
+                                    app.request_storage_stats_refresh(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         })),
                 )
                 .child({
@@ -896,14 +912,35 @@ fn render_storage_tab(
                                     .cancel_text(s.cancel)
                                     .on_ok(move |_, _, cx| {
                                         entity_ok.update(cx, |this, cx| {
-                                            let s = i18n::strings(this.state.locale());
-                                            match this.state.storage.clear_traffic(None) {
-                                                Ok(()) => this
-                                                    .state
-                                                    .notify_ok(s.toast_cleared_all_traffic),
-                                                Err(e) => this.state.notify_err(e.to_string()),
-                                            }
-                                            cx.notify();
+                                            let state = this.state.clone();
+                                            cx.spawn(async move |this, cx| {
+                                                let res = cx
+                                                    .background_executor()
+                                                    .spawn(async move {
+                                                        state.storage.clear_traffic(None)
+                                                    })
+                                                    .await;
+                                                let _ = this.update(cx, |app, cx| {
+                                                    let s = i18n::strings(app.state.locale());
+                                                    match res {
+                                                        Ok(()) => app
+                                                            .state
+                                                            .notify_ok(s.toast_cleared_all_traffic),
+                                                        Err(e) => {
+                                                            app.state.notify_err(e.to_string())
+                                                        }
+                                                    }
+                                                    app.state.collector.bump_data_version();
+                                                    app.request_storage_stats_refresh(cx);
+                                                    app.request_overview_refresh(
+                                                        true,
+                                                        app.last_is_compact,
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .detach();
                                         });
                                         true
                                     })
@@ -949,18 +986,33 @@ fn render_storage_tab(
                     .cancel_text(s.cancel)
                     .on_ok(move |_, _, cx| {
                         entity_ok.update(cx, |this, cx| {
-                            let s = i18n::strings(this.state.locale());
-                            match this.state.storage.clear_traffic_range(
-                                None,
-                                Some(s_ms),
-                                Some(e_ms),
-                            ) {
-                                Ok((d_det, d_sum)) => {
-                                    this.state.notify_ok(s.fmt_deleted_range_rows(d_det, d_sum))
-                                }
-                                Err(e) => this.state.notify_err(e.to_string()),
-                            }
-                            cx.notify();
+                            let state = this.state.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        state.storage.clear_traffic_range(
+                                            None,
+                                            Some(s_ms),
+                                            Some(e_ms),
+                                        )
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    let s = i18n::strings(app.state.locale());
+                                    match res {
+                                        Ok((d_det, d_sum)) => app
+                                            .state
+                                            .notify_ok(s.fmt_deleted_range_rows(d_det, d_sum)),
+                                        Err(e) => app.state.notify_err(e.to_string()),
+                                    }
+                                    app.state.collector.bump_data_version();
+                                    app.request_storage_stats_refresh(cx);
+                                    app.request_overview_refresh(true, app.last_is_compact, cx);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         });
                         true
                     })
@@ -998,20 +1050,31 @@ fn render_storage_tab(
                         .outline()
                         .label(lbl)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let s = i18n::strings(this.state.locale());
                             let cutoff =
                                 chrono::Utc::now().timestamp_millis() - days * DAILY_BUCKET_MS;
-                            match this
-                                .state
-                                .storage
-                                .clear_traffic_range(None, None, Some(cutoff))
-                            {
-                                Ok((d_det, d_sum)) => this
-                                    .state
-                                    .notify_ok(s.fmt_deleted_older_rows(d_det, d_sum, days)),
-                                Err(e) => this.state.notify_err(e.to_string()),
-                            }
-                            cx.notify();
+                            let state = this.state.clone();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        state.storage.clear_traffic_range(None, None, Some(cutoff))
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |app, cx| {
+                                    let s = i18n::strings(app.state.locale());
+                                    match res {
+                                        Ok((d_det, d_sum)) => app.state.notify_ok(
+                                            s.fmt_deleted_older_rows(d_det, d_sum, days),
+                                        ),
+                                        Err(e) => app.state.notify_err(e.to_string()),
+                                    }
+                                    app.state.collector.bump_data_version();
+                                    app.request_storage_stats_refresh(cx);
+                                    app.request_overview_refresh(true, app.last_is_compact, cx);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
                         }))
                 }),
             ),

@@ -3,7 +3,7 @@ use crate::i18n;
 use crate::mihomo::{
     DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED, DNS_MODE_NORMAL, DNS_MODE_REDIR_HOST,
 };
-use crate::storage::{AggregatedRow, Dimension, OverviewStats, TrendPoint};
+use crate::storage::{AggregatedRow, Dimension, OverviewStats};
 use crate::ui::components::{
     UiMetrics, card_surface, emoji_text, empty_view, icon_tab, lucide, option_button, page_title,
     section_header, stacked_traffic_bar, status_tag, subtle_surface,
@@ -215,10 +215,12 @@ pub fn render_overview(
     viewport: Size<Pixels>,
     cx: &mut Context<MiPulseApp>,
 ) -> impl IntoElement {
+    app.request_overview_refresh(false, is_compact, cx);
+
     let s = i18n::strings(app.state.locale());
     let theme = cx.theme().clone();
-    let ui_cfg = app.state.core.config().ui;
-    let m = UiMetrics::from_density(ui_cfg.ui_density);
+    let cfg = app.state.core.config();
+    let m = UiMetrics::from_density(cfg.ui.ui_density);
     let sz = m.control_size;
 
     let live = app
@@ -226,23 +228,14 @@ pub fn render_overview(
         .collector
         .aggregated_status(app.selected_backend_id);
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let (start_ms, end_ms, bucket_ms, use_summary, daily_fmt) =
-        app.time_range.query_params(now_ms, app.custom_range_ms);
-    let buf = app.state.collector.snapshot_buffer();
-    let domain_grouping = app.state.config.read().monitor.domain_grouping_enabled;
+    let (_, _, _, _, daily_fmt) = app.time_range.query_params(now_ms, app.custom_range_ms);
+    let domain_grouping = cfg.monitor.domain_grouping_enabled;
+    let hide_direct = cfg.monitor.filter_direct_traffic;
 
-    let overview: OverviewStats = app
-        .state
-        .storage
-        .query_overview(
-            app.selected_backend_id,
-            start_ms,
-            end_ms,
-            use_summary,
-            domain_grouping,
-            &buf,
-        )
-        .unwrap_or_default();
+    let overview: OverviewStats = match app.overview_sub_tab {
+        OverviewSubTab::Trend => app.overview_trend_cache.overview.clone(),
+        OverviewSubTab::Analytics => app.overview_analytics_cache.overview.clone(),
+    };
 
     // --- Single-Row Workspace Header: Title + Sub-View Switch + Time Range Controls ---
     let sub_switch = h_flex()
@@ -258,6 +251,7 @@ pub fn render_overview(
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.overview_sub_tab = OverviewSubTab::Trend;
+                this.request_overview_refresh(true, this.last_is_compact, cx);
                 cx.notify();
             })),
         )
@@ -271,6 +265,7 @@ pub fn render_overview(
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.overview_sub_tab = OverviewSubTab::Analytics;
+                this.request_overview_refresh(true, this.last_is_compact, cx);
                 cx.notify();
             })),
         );
@@ -291,6 +286,7 @@ pub fn render_overview(
                 option_button(("ov-range-btn", idx), lbl, active, sz, None).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.time_range = tr;
+                        this.request_overview_refresh(true, this.last_is_compact, cx);
                         cx.notify();
                     },
                 ))
@@ -367,11 +363,8 @@ pub fn render_overview(
                 &theme,
                 &m,
                 s,
-                start_ms,
-                end_ms,
-                use_summary,
-                &buf,
                 domain_grouping,
+                hide_direct,
                 layout.is_narrow,
                 layout.analytics_fit_viewport,
                 layout.analytics_inspector_w,
@@ -395,60 +388,15 @@ pub fn render_overview(
             }
         }
         OverviewSubTab::Trend => {
-            let trend: Vec<TrendPoint> = app
-                .state
-                .storage
-                .query_trend(
-                    app.selected_backend_id,
-                    start_ms,
-                    end_ms,
-                    bucket_ms,
-                    use_summary,
-                    &app.overview_dns_filter,
-                    &buf,
-                )
-                .unwrap_or_default();
-
             let active_breakdown_dim = match app.overview_insight_tab {
                 OverviewInsightTab::Outbounds => Dimension::Outbound,
                 OverviewInsightTab::Processes => Dimension::Process,
                 OverviewInsightTab::Hosts => Dimension::Host,
             };
 
-            let breakdown_rows: Vec<AggregatedRow> = app
-                .state
-                .storage
-                .query_aggregate(
-                    app.selected_backend_id,
-                    active_breakdown_dim,
-                    start_ms,
-                    end_ms,
-                    use_summary,
-                    &app.overview_dns_filter,
-                    domain_grouping && active_breakdown_dim == Dimension::Host,
-                    &buf,
-                )
-                .unwrap_or_default()
-                .into_iter()
-                .take(12)
-                .collect();
-
-            let dns_rows: Vec<AggregatedRow> = app
-                .state
-                .storage
-                .query_aggregate(
-                    app.selected_backend_id,
-                    Dimension::DnsMode,
-                    start_ms,
-                    end_ms,
-                    use_summary,
-                    "",
-                    false,
-                    &buf,
-                )
-                .unwrap_or_default();
-
-            let trend_data: Vec<TrendDatum> = trend
+            let trend_data: Vec<TrendDatum> = app
+                .overview_trend_cache
+                .trend
                 .iter()
                 .map(|pt| {
                     let total = pt.download + pt.upload;
@@ -460,6 +408,9 @@ pub fn render_overview(
                     }
                 })
                 .collect();
+
+            let breakdown_rows = app.overview_trend_cache.breakdown_rows.clone();
+            let dns_rows = &app.overview_trend_cache.dns_rows;
 
             let dns_total: i64 = dns_rows.iter().map(|r| r.total).sum::<i64>().max(1);
             let pie_data: Vec<PieDatum> = dns_rows
@@ -483,8 +434,17 @@ pub fn render_overview(
                 })
                 .collect();
 
-            let trend_card =
-                render_trend_card(app, &theme, &m, s, &overview, trend_data, &layout, cx);
+            let trend_card = render_trend_card(
+                app,
+                &theme,
+                &m,
+                s,
+                &overview,
+                trend_data,
+                hide_direct,
+                &layout,
+                cx,
+            );
             let breakdown_card = render_breakdown_card(
                 app,
                 &theme,
@@ -493,6 +453,7 @@ pub fn render_overview(
                 active_breakdown_dim,
                 breakdown_rows,
                 overview.total_bytes,
+                domain_grouping,
                 &layout,
                 cx,
             );
@@ -779,6 +740,7 @@ fn render_trend_card(
     s: &'static i18n::Strings,
     overview: &OverviewStats,
     trend_data: Vec<TrendDatum>,
+    hide_direct: bool,
     layout: &OverviewLayout,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
@@ -910,11 +872,28 @@ fn render_trend_card(
             option_button(("ov-dns-btn", idx), lbl, active, sz, None).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.overview_dns_filter = code.to_string();
+                    this.request_overview_refresh(true, this.last_is_compact, cx);
                     cx.notify();
                 },
             ))
         }),
     );
+
+    let hide_direct_btn = option_button(
+        "ov-hide-direct-btn",
+        s.filter_hide_direct,
+        hide_direct,
+        sz,
+        Some(if hide_direct {
+            IconName::EyeOff
+        } else {
+            IconName::Funnel
+        }),
+    )
+    .tooltip(s.pref_filter_direct)
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.toggle_filter_direct(this.last_is_compact, cx);
+    }));
 
     let toolbar_row = h_flex()
         .flex_shrink_0()
@@ -931,7 +910,8 @@ fn render_trend_card(
                 .items_center()
                 .gap_2()
                 .when(!app.trend_split, |el| el.child(metric_group))
-                .child(dns_group),
+                .child(dns_group)
+                .child(hide_direct_btn),
         );
 
     let data_len = trend_data.len();
@@ -1346,6 +1326,7 @@ fn render_breakdown_card(
     dim: Dimension,
     rows: Vec<AggregatedRow>,
     total_bytes: i64,
+    domain_grouping: bool,
     layout: &OverviewLayout,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
@@ -1373,6 +1354,7 @@ fn render_breakdown_card(
                 1 => OverviewInsightTab::Processes,
                 _ => OverviewInsightTab::Hosts,
             };
+            this.request_overview_refresh(true, this.last_is_compact, cx);
             cx.notify();
         }));
 
@@ -1483,6 +1465,21 @@ fn render_breakdown_card(
         }
     };
 
+    let header_trailing = (app.overview_insight_tab == OverviewInsightTab::Hosts).then(|| {
+        option_button(
+            "ov-bd-domain-group",
+            s.toggle_domain_grouping_short,
+            domain_grouping,
+            gpui_kit::component::Size::XSmall,
+            Some(IconName::Combine),
+        )
+        .tooltip(s.pref_domain_grouping)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_domain_grouping(this.last_is_compact, cx);
+        }))
+        .into_any_element()
+    });
+
     card_surface(theme)
         .flex_1()
         .min_w_0()
@@ -1496,7 +1493,7 @@ fn render_breakdown_card(
             IconName::Trophy,
             theme.colors.chart_3,
             s.traffic_breakdown_title,
-            None,
+            header_trailing,
         ))
         .child(div().flex_shrink_0().w_full().min_w_0().child(tabs))
         .child(body)

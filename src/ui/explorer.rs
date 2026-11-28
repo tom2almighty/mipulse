@@ -1,7 +1,7 @@
 use crate::format::format_bytes;
 use crate::i18n;
 use crate::mihomo::{DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED, DNS_MODE_NORMAL};
-use crate::storage::{AggregatedRow, Dimension, TrafficBucketEntry};
+use crate::storage::{AggregatedRow, Dimension};
 use crate::ui::components::{
     UiMetrics, card_surface, emoji_text, empty_view, icon_tab, lucide, option_button, progress_bar,
     stacked_traffic_bar, status_tag, subtle_surface,
@@ -33,14 +33,6 @@ fn metric_value(row: &AggregatedRow, metric: TrendMetric) -> i64 {
         TrendMetric::Download => row.download,
         TrendMetric::Upload => row.upload,
     }
-}
-
-fn sort_rows_by_metric(rows: &mut [AggregatedRow], metric: TrendMetric) {
-    rows.sort_by(|a, b| {
-        metric_value(b, metric)
-            .cmp(&metric_value(a, metric))
-            .then_with(|| b.total.cmp(&a.total))
-    });
 }
 
 fn dim_label(s: &'static i18n::Strings, dim: Dimension) -> &'static str {
@@ -86,11 +78,8 @@ pub fn render_analytics_body(
     theme: &Theme,
     m: &UiMetrics,
     s: &'static i18n::Strings,
-    start_ms: i64,
-    end_ms: i64,
-    use_summary: bool,
-    buf: &[TrafficBucketEntry],
     domain_grouping: bool,
+    hide_direct: bool,
     is_compact: bool,
     fit_viewport: bool,
     inspector_width: f32,
@@ -100,21 +89,9 @@ pub fn render_analytics_body(
     let sz = m.control_size;
     let metric = app.explorer_metric;
 
-    let mut rows: Vec<AggregatedRow> = app
-        .state
-        .storage
-        .query_aggregate(
-            app.selected_backend_id,
-            app.explorer_dim,
-            start_ms,
-            end_ms,
-            use_summary,
-            &app.dns_filter,
-            domain_grouping,
-            buf,
-        )
-        .unwrap_or_default();
-    sort_rows_by_metric(&mut rows, metric);
+    let rows = app.overview_analytics_cache.rows.clone();
+    let effective_sel = app.overview_analytics_cache.effective_sel.clone();
+    let substats = app.overview_analytics_cache.substats.clone();
 
     let total_sum: i64 = rows
         .iter()
@@ -122,43 +99,9 @@ pub fn render_analytics_body(
         .sum::<i64>()
         .max(1);
 
-    // On desktop, auto-select the #1 top item when nothing (or a stale item) is selected so the
-    // right inspector is always live and informative instead of an empty placeholder.
-    let explicit_sel = app
-        .explorer_selected_label
-        .as_deref()
-        .filter(|lbl| rows.iter().any(|r| r.label == *lbl))
-        .map(str::to_string);
-    let effective_sel: Option<String> = if is_compact {
-        explicit_sel
-    } else {
-        explicit_sel.or_else(|| rows.first().map(|r| r.label.clone()))
-    };
-
     let selected_row_summary: Option<AggregatedRow> = effective_sel
         .as_deref()
         .and_then(|lbl| rows.iter().find(|r| r.label == lbl).cloned());
-
-    let mut substats: Vec<AggregatedRow> = effective_sel
-        .as_deref()
-        .map(|lbl| {
-            app.state
-                .storage
-                .query_substats(
-                    app.selected_backend_id,
-                    app.explorer_dim,
-                    lbl,
-                    start_ms,
-                    end_ms,
-                    use_summary,
-                    &app.dns_filter,
-                    domain_grouping,
-                    buf,
-                )
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    sort_rows_by_metric(&mut substats, metric);
 
     let dims = [
         (Dimension::Process, IconName::Layers, s.dim_process),
@@ -192,6 +135,7 @@ pub fn render_analytics_body(
             };
             this.explorer_dim = next_dim;
             this.explorer_selected_label = None;
+            this.request_overview_refresh(true, this.last_is_compact, cx);
             cx.notify();
         }));
 
@@ -215,6 +159,7 @@ pub fn render_analytics_body(
             option_button(("exp-metric-btn", idx), lbl, metric == tm, sz, ic).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.explorer_metric = tm;
+                    this.request_overview_refresh(true, this.last_is_compact, cx);
                     cx.notify();
                 },
             ))
@@ -235,11 +180,40 @@ pub fn render_analytics_body(
             option_button(("exp-dns-btn", idx), lbl, active, sz, None).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.dns_filter = code.to_string();
+                    this.request_overview_refresh(true, this.last_is_compact, cx);
                     cx.notify();
                 },
             ))
         }),
     );
+
+    let hide_direct_btn = option_button(
+        "exp-hide-direct-btn",
+        s.filter_hide_direct,
+        hide_direct,
+        sz,
+        Some(if hide_direct {
+            IconName::EyeOff
+        } else {
+            IconName::Funnel
+        }),
+    )
+    .tooltip(s.pref_filter_direct)
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.toggle_filter_direct(this.last_is_compact, cx);
+    }));
+
+    let domain_group_btn = option_button(
+        "exp-domain-group-btn",
+        s.toggle_domain_grouping_short,
+        domain_grouping,
+        sz,
+        Some(IconName::Combine),
+    )
+    .tooltip(s.pref_domain_grouping)
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.toggle_domain_grouping(this.last_is_compact, cx);
+    }));
 
     let primary_list = render_primary_list(
         effective_sel.as_deref(),
@@ -348,7 +322,17 @@ pub fn render_analytics_body(
                         .justify_between()
                         .gap_2()
                         .child(metric_group)
-                        .child(dns_group),
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1p5()
+                                .child(dns_group)
+                                .child(hide_direct_btn)
+                                .when(app.explorer_dim == Dimension::Host, |el| {
+                                    el.child(domain_group_btn)
+                                }),
+                        ),
                 ),
         )
         .child(split_body)
@@ -443,6 +427,7 @@ fn render_primary_list(
                         .hover(move |st| st.bg(if selected { list_active } else { list_hover }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.explorer_selected_label = Some(label_click.clone());
+                            this.request_overview_refresh(true, this.last_is_compact, cx);
                             cx.notify();
                         }))
                         .child(
@@ -635,6 +620,11 @@ fn render_drilldown(
                                     .label(s.back_to_list)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.explorer_selected_label = None;
+                                        this.request_overview_refresh(
+                                            true,
+                                            this.last_is_compact,
+                                            cx,
+                                        );
                                         cx.notify();
                                     })),
                             )
@@ -847,6 +837,11 @@ fn render_drilldown(
                                             this.explorer_dim = target_dim;
                                             this.explorer_selected_label =
                                                 Some(pivot_label.clone());
+                                            this.request_overview_refresh(
+                                                true,
+                                                this.last_is_compact,
+                                                cx,
+                                            );
                                             cx.notify();
                                         }))
                                 })
