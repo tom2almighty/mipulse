@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use url::Url;
 
 pub const APP_NAME: &str = "mipulse";
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const APP_VERSION: &str = env!("MIPULSE_VERSION");
 pub const LEGACY_CONFIG_FILENAME: &str = "mipulse.toml";
 pub const DB_FILENAME: &str = "mipulse.db";
 pub const LOG_FILENAME: &str = "mipulse.log";

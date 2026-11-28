@@ -1,6 +1,20 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=MIPULSE_VERSION");
+    let version = resolve_version();
+    println!("cargo:rustc-env=MIPULSE_VERSION={version}");
+
     #[cfg(windows)]
-    windows_build::embed_resources();
+    windows_build::embed_resources(&version);
+}
+
+fn resolve_version() -> String {
+    if let Ok(raw) = std::env::var("MIPULSE_VERSION") {
+        let trimmed = raw.trim().trim_start_matches('v').trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string())
 }
 
 #[cfg(windows)]
@@ -8,7 +22,25 @@ mod windows_build {
     use std::io::Cursor;
     use std::path::PathBuf;
 
-    pub fn embed_resources() {
+    fn pack_win_version(version: &str) -> u64 {
+        let core = version.split('-').next().unwrap_or("");
+        let mut parts = core.split('.');
+        let major = parts
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let minor = parts
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let patch = parts
+            .next()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        ((major as u64) << 48) | ((minor as u64) << 32) | ((patch as u64) << 16)
+    }
+
+    pub fn embed_resources(version: &str) {
         println!("cargo:rerun-if-changed=assets/logo.svg");
         println!("cargo:rerun-if-changed=assets/tray-running.svg");
 
@@ -30,8 +62,13 @@ mod windows_build {
 
         // Note: GPUI embeds the Windows DPI/Common-Controls manifest itself, so we only
         // embed the executable icon resource here to avoid CVT1100 duplicate MANIFEST errors.
+        let packed = pack_win_version(version);
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().expect("ico utf-8 path"));
+        res.set("FileVersion", version);
+        res.set("ProductVersion", version);
+        res.set_version_info(winresource::VersionInfo::FILEVERSION, packed);
+        res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed);
         if let Err(err) = res.compile() {
             println!("cargo:warning=failed to compile Windows resources: {err}");
         }
