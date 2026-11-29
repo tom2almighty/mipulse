@@ -76,7 +76,7 @@ impl TimeRange {
             TimeRange::Day7 => (
                 now_ms - 7 * DAILY_BUCKET_MS,
                 now_ms,
-                6 * 3_600_000,
+                DAILY_BUCKET_MS,
                 true,
                 true,
             ),
@@ -95,8 +95,6 @@ impl TimeRange {
                         (start_ms, end_ms, 60_000, false, false)
                     } else if span <= 2 * DAILY_BUCKET_MS {
                         (start_ms, end_ms, 3_600_000, false, false)
-                    } else if span <= 14 * DAILY_BUCKET_MS {
-                        (start_ms, end_ms, 6 * 3_600_000, true, true)
                     } else {
                         (start_ms, end_ms, DAILY_BUCKET_MS, true, true)
                     }
@@ -1630,5 +1628,26 @@ impl Render for MiPulseApp {
                     .child(content),
             )
             .child(status_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DAILY_BUCKET_MS, TimeRange};
+
+    #[test]
+    fn day7_and_custom_over_2d_use_daily_buckets_with_summary() {
+        let now_ms = 1_700_000_000_000;
+        let (s7, e7, b7, sum7, daily7) = TimeRange::Day7.query_params(now_ms, None);
+        assert_eq!(e7 - s7, 7 * DAILY_BUCKET_MS);
+        assert_eq!(b7, DAILY_BUCKET_MS);
+        assert!(sum7);
+        assert!(daily7);
+
+        let custom_7d = (now_ms - 7 * DAILY_BUCKET_MS, now_ms);
+        let (_, _, bc, sumc, dailyc) = TimeRange::Custom.query_params(now_ms, Some(custom_7d));
+        assert_eq!(bc, DAILY_BUCKET_MS);
+        assert!(sumc);
+        assert!(dailyc);
     }
 }

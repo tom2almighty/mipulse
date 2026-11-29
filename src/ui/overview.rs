@@ -1,4 +1,6 @@
-use crate::format::{format_bytes, format_percent, format_speed, format_timestamp_short};
+use crate::format::{
+    format_bytes, format_percent, format_speed, format_timestamp_short, format_timestamp_tooltip,
+};
 use crate::i18n;
 use crate::mihomo::{
     DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED, DNS_MODE_NORMAL, DNS_MODE_REDIR_HOST,
@@ -23,13 +25,51 @@ use gpui_kit::component::tag::TagVariant;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::hash::{Hash, Hasher};
+
+#[derive(Debug, Clone)]
+struct TrendBand {
+    timestamp: i64,
+    label: SharedString,
+}
+
+impl PartialEq for TrendBand {
+    fn eq(&self, other: &Self) -> bool {
+        self.timestamp == other.timestamp
+    }
+}
+
+impl Eq for TrendBand {}
+
+impl Hash for TrendBand {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.timestamp.hash(state);
+    }
+}
+
+impl From<TrendBand> for SharedString {
+    fn from(band: TrendBand) -> Self {
+        band.label
+    }
+}
 
 #[derive(Clone)]
 struct TrendDatum {
+    timestamp: i64,
     label: SharedString,
+    tooltip_label: SharedString,
     download_mb: f64,
     upload_mb: f64,
     total_mb: f64,
+}
+
+impl TrendDatum {
+    fn band(&self) -> TrendBand {
+        TrendBand {
+            timestamp: self.timestamp,
+            label: self.label.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -401,7 +441,9 @@ pub fn render_overview(
                 .map(|pt| {
                     let total = pt.download + pt.upload;
                     TrendDatum {
+                        timestamp: pt.timestamp,
                         label: format_timestamp_short(pt.timestamp, daily_fmt).into(),
+                        tooltip_label: format_timestamp_tooltip(pt.timestamp, daily_fmt).into(),
                         download_mb: (pt.download as f64) / (1024.0 * 1024.0),
                         upload_mb: (pt.upload as f64) / (1024.0 * 1024.0),
                         total_mb: (total as f64) / (1024.0 * 1024.0),
@@ -951,13 +993,14 @@ fn render_trend_card(
                 .y_axis(true)
                 .y_tick_count(y_ticks)
                 .y_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, _, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _, _| c_down)
                 .when(data_len >= 2, |c| c.x_tick_count(ticks))
                 .into_any_element(),
             TrendChartKind::Bar => BarChart::new(down_data)
                 .id("overview-trend-split-bar-down")
-                .band(|d| d.label.clone())
+                .band(TrendDatum::band)
                 .value(|d| d.download_mb)
                 .fill(move |_, _, _, _| c_down)
                 .corner_radii(bar_corners)
@@ -968,6 +1011,7 @@ fn render_trend_card(
                 .value_axis(true)
                 .value_tick_count(y_ticks)
                 .value_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _| c_down)
                 .when(data_len >= 2, |c| c.band_tick_count(ticks))
@@ -988,13 +1032,14 @@ fn render_trend_card(
                 .y_axis(true)
                 .y_tick_count(y_ticks)
                 .y_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, _, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _, _| c_up)
                 .when(data_len >= 2, |c| c.x_tick_count(ticks))
                 .into_any_element(),
             TrendChartKind::Bar => BarChart::new(up_data)
                 .id("overview-trend-split-bar-up")
-                .band(|d| d.label.clone())
+                .band(TrendDatum::band)
                 .value(|d| d.upload_mb)
                 .fill(move |_, _, _, _| c_up)
                 .corner_radii(bar_corners)
@@ -1005,6 +1050,7 @@ fn render_trend_card(
                 .value_axis(true)
                 .value_tick_count(y_ticks)
                 .value_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _| c_up)
                 .when(data_len >= 2, |c| c.band_tick_count(ticks))
@@ -1105,6 +1151,7 @@ fn render_trend_card(
                 .y_axis(true)
                 .y_tick_count(y_ticks)
                 .y_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, _, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, idx, _| if idx == 0 { c_down } else { c_up })
                 .when(data_len >= 2, |c| c.x_tick_count(ticks))
@@ -1122,6 +1169,7 @@ fn render_trend_card(
                 .y_axis(true)
                 .y_tick_count(y_ticks)
                 .y_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, _, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _, _| c_down)
                 .when(data_len >= 2, |c| c.x_tick_count(ticks))
@@ -1139,6 +1187,7 @@ fn render_trend_card(
                 .y_axis(true)
                 .y_tick_count(y_ticks)
                 .y_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, _, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _, _| c_up)
                 .when(data_len >= 2, |c| c.x_tick_count(ticks))
@@ -1149,7 +1198,7 @@ fn render_trend_card(
                 let lbl_total = s.total;
                 BarChart::new(trend_data)
                     .id("overview-trend-bar-both")
-                    .band(|d| d.label.clone())
+                    .band(TrendDatum::band)
                     .value(|d| d.total_mb)
                     // Sharp two-tone stacked split: bottom Download (chart_1), top Upload (chart_2).
                     .fill_gradient(move |d, _, _| {
@@ -1186,7 +1235,7 @@ fn render_trend_card(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.colors.popover_foreground)
-                                    .child(d.label.clone()),
+                                    .child(d.tooltip_label.clone()),
                             )
                             .child(
                                 h_flex()
@@ -1258,7 +1307,7 @@ fn render_trend_card(
             }
             (TrendChartKind::Bar, TrendMetric::Download) => BarChart::new(trend_data)
                 .id("overview-trend-bar-down")
-                .band(|d| d.label.clone())
+                .band(TrendDatum::band)
                 .value(|d| d.download_mb)
                 .fill(move |_, _, _, _| c_down)
                 .corner_radii(bar_corners)
@@ -1269,13 +1318,14 @@ fn render_trend_card(
                 .value_axis(true)
                 .value_tick_count(y_ticks)
                 .value_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _| c_down)
                 .when(data_len >= 2, |c| c.band_tick_count(ticks))
                 .into_any_element(),
             (TrendChartKind::Bar, TrendMetric::Upload) => BarChart::new(trend_data)
                 .id("overview-trend-bar-up")
-                .band(|d| d.label.clone())
+                .band(TrendDatum::band)
                 .value(|d| d.upload_mb)
                 .fill(move |_, _, _, _| c_up)
                 .corner_radii(bar_corners)
@@ -1286,6 +1336,7 @@ fn render_trend_card(
                 .value_axis(true)
                 .value_tick_count(y_ticks)
                 .value_tick_format(format_mb_tick)
+                .tooltip_title(|d| d.tooltip_label.clone())
                 .tooltip_value(|_, v| format_mb_tick(v).into())
                 .tooltip_value_color(move |_, _| c_up)
                 .when(data_len >= 2, |c| c.band_tick_count(ticks))
@@ -1739,4 +1790,41 @@ fn render_attribution_card(
     .child(Separator::horizontal())
     .child(direction_block)
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrendBand;
+    use gpui_kit::SharedString;
+    use std::collections::HashSet;
+
+    #[test]
+    fn trend_band_deduplicates_by_timestamp_not_display_label() {
+        let b1 = TrendBand {
+            timestamp: 1_700_000_000_000,
+            label: SharedString::from("11-15"),
+        };
+        let b2 = TrendBand {
+            timestamp: 1_700_021_600_000,
+            label: SharedString::from("11-15"),
+        };
+        let b1_dup = TrendBand {
+            timestamp: 1_700_000_000_000,
+            label: SharedString::from("other"),
+        };
+
+        assert_ne!(b1, b2);
+        assert_eq!(b1, b1_dup);
+
+        let mut set = HashSet::new();
+        assert!(set.insert(b1.clone()));
+        assert!(set.insert(b2.clone()));
+        assert!(!set.insert(b1_dup));
+        assert_eq!(set.len(), 2);
+
+        let s1: SharedString = b1.into();
+        let s2: SharedString = b2.into();
+        assert_eq!(s1.as_ref(), "11-15");
+        assert_eq!(s2.as_ref(), "11-15");
+    }
 }

@@ -39,3 +39,15 @@ pub fn format_timestamp_short(ts_ms: i64, daily: bool) -> String {
         local.format("%H:%M").to_string()
     }
 }
+
+pub fn format_timestamp_tooltip(ts_ms: i64, daily: bool) -> String {
+    let Some(dt) = chrono::DateTime::from_timestamp_millis(ts_ms) else {
+        return String::new();
+    };
+    let local = dt.with_timezone(&chrono::Local);
+    if daily {
+        local.format("%Y-%m-%d").to_string()
+    } else {
+        local.format("%m-%d %H:%M").to_string()
+    }
+}
