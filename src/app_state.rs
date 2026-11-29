@@ -6,6 +6,7 @@ use crate::icons::IconCache;
 use crate::mihomo::MihomoClient;
 use crate::platform;
 use crate::storage::Storage;
+use crate::updater::UpdateManager;
 use anyhow::Result;
 use parking_lot::RwLock;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub client: MihomoClient,
     pub collector: CollectorService,
     pub core: CoreManager,
+    pub updater: UpdateManager,
     pub icons: IconCache,
     pub runtime: tokio::runtime::Handle,
     pub notifications: Arc<RwLock<Vec<ToastMessage>>>,
@@ -81,6 +83,7 @@ impl AppState {
             client.clone(),
             collector.clone(),
         );
+        let updater = UpdateManager::new(paths.exe_path.clone(), core.clone());
         let icons = IconCache::new();
 
         Ok(Self {
@@ -90,6 +93,7 @@ impl AppState {
             client,
             collector,
             core,
+            updater,
             icons,
             runtime,
             notifications: Arc::new(RwLock::new(Vec::new())),

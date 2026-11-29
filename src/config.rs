@@ -220,6 +220,8 @@ pub struct UiConfig {
     pub autostart_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
 }
@@ -238,6 +240,7 @@ impl Default for UiConfig {
             font_family: String::new(),
             autostart_to_tray: true,
             close_to_tray: true,
+            auto_check_updates: true,
             sidebar_collapsed: false,
         }
     }
@@ -551,6 +554,7 @@ mod tests {
         cfg.ui.ui_density = UiDensity::Medium;
         cfg.ui.autostart_to_tray = false;
         cfg.ui.close_to_tray = false;
+        cfg.ui.auto_check_updates = false;
         cfg.monitor.retention_days = 60;
         cfg.profiles.insert(
             "work".into(),

@@ -13,6 +13,7 @@ mod storage;
 mod theme;
 mod tray;
 mod ui;
+mod updater;
 
 use app_state::AppState;
 use gpui_kit::component::TitleBar;
@@ -57,6 +58,14 @@ fn main() {
                 ticker.tick().await;
                 core.refresh_live_status().await;
             }
+        });
+    }
+
+    if app_state.config.read().ui.auto_check_updates {
+        let updater = app_state.updater.clone();
+        tokio_rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let _ = updater.check_for_updates(true).await;
         });
     }
 

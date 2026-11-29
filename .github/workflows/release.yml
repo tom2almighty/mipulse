@@ -23,8 +23,8 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: target/release/mipulse.exe
-            archive: mipulse-windows-x86_64.exe
-            pack: raw
+            archive: mipulse-windows-x86_64.zip
+            pack: zip
           - os: macos-latest
             target: aarch64-apple-darwin
             bin: target/release/mipulse
@@ -72,14 +72,15 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          if [[ "${{ matrix.pack }}" == "raw" ]]; then
-            cp "${{ matrix.bin }}" "dist/${{ matrix.archive }}"
+          STAGE="$(mktemp -d)"
+          if [[ "${{ matrix.pack }}" == "zip" ]]; then
+            cp "${{ matrix.bin }}" "${STAGE}/mipulse.exe"
+            DEST_ZIP="$(cygpath -w "${GITHUB_WORKSPACE}/dist/${{ matrix.archive }}")"
+            (cd "${STAGE}" && powershell -NoProfile -Command "Compress-Archive -Path 'mipulse.exe' -DestinationPath '${DEST_ZIP}' -Force")
           else
-            STAGE="$(mktemp -d)"
             cp "${{ matrix.bin }}" "${STAGE}/mipulse"
-            cp README.md LICENSE "${STAGE}/"
             chmod +x "${STAGE}/mipulse"
-            tar -czf "dist/${{ matrix.archive }}" -C "${STAGE}" mipulse README.md LICENSE
+            tar -czf "dist/${{ matrix.archive }}" -C "${STAGE}" mipulse
           fi
 
       - uses: actions/upload-artifact@v7

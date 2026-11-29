@@ -8,11 +8,13 @@ use crate::platform::{AutostartLevel, AutostartStatus};
 use crate::storage::{DAILY_BUCKET_MS, StorageStats};
 use crate::theme::{parse_hex_color, preset_spec};
 use crate::ui::components::{
-    UiMetrics, card_surface, icon_tab, lucide, option_button, page_title, setting_group,
-    setting_row, status_tag, subtle_surface,
+    UiMetrics, card_surface, icon_tab, lucide, option_button, page_title, progress_bar,
+    setting_group, setting_row, status_tag, subtle_surface,
 };
 use crate::ui::{MiPulseApp, SettingsTab, date_time_to_ms_range};
+use crate::updater::{GITHUB_REPO_URL, UpdatePhase};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::date_picker::DatePicker;
@@ -28,8 +30,7 @@ use gpui_kit::component::tag::TagVariant;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-
-const GITHUB_REPO_URL: &str = "https://github.com/tom2almighty/mipulse";
+use std::time::Duration;
 
 #[inline(never)]
 pub fn render_settings(
@@ -130,11 +131,7 @@ pub fn render_settings(
                 app, &theme, &m, s, db_stats, is_compact, cx,
             ))
             .into_any_element(),
-        SettingsTab::About => v_flex()
-            .w_full()
-            .gap(m.section_gap)
-            .child(render_about_tab(app, &theme, &m, s, is_compact))
-            .into_any_element(),
+        SettingsTab::About => render_about_tab(app, &theme, &m, s, is_compact, cx),
     };
 
     let mut root = v_flex().size_full().min_w_0().overflow_y_scrollbar();
@@ -1096,10 +1093,14 @@ fn render_about_tab(
     m: &UiMetrics,
     s: &'static i18n::Strings,
     is_compact: bool,
+    cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let logo = app.state.icons.logo();
     let state_for_link = app.state.clone();
     let sz = m.control_size;
+    let cfg = app.state.core.config();
+    let update_snap = app.state.updater.snapshot();
+    let is_busy = app.state.updater.is_busy();
 
     let info_list = DescriptionList::horizontal()
         .with_size(sz)
@@ -1109,7 +1110,7 @@ fn render_about_tab(
         .item(s.about_license, "AGPL-3.0-only", 1)
         .item(s.about_tech_stack, "Rust · GPUI Kit · Tokio · SQLite", 2);
 
-    card_surface(theme)
+    let about_card = card_surface(theme)
         .p(m.card_pad)
         .gap(m.section_gap)
         .child(
@@ -1178,8 +1179,244 @@ fn render_about_tab(
                 .text_color(theme.colors.foreground)
                 .child(s.about_description),
         )
-        .child(info_list)
+        .child(info_list);
+
+    let status_el: AnyElement = match &update_snap.phase {
+        UpdatePhase::Idle => div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(format!("v{APP_VERSION}"))
+            .into_any_element(),
+        UpdatePhase::Checking => div()
+            .text_xs()
+            .text_color(theme.colors.muted_foreground)
+            .child(s.update_checking)
+            .into_any_element(),
+        UpdatePhase::UpToDate => {
+            status_tag(s.update_up_to_date, TagVariant::Success).into_any_element()
+        }
+        UpdatePhase::Available => {
+            let ver = update_snap
+                .release
+                .as_ref()
+                .map(|r| r.version.as_str())
+                .unwrap_or("");
+            status_tag(
+                format!("{} · v{ver}", s.update_available_title),
+                TagVariant::Info,
+            )
+            .into_any_element()
+        }
+        UpdatePhase::Downloading { .. } => div()
+            .text_xs()
+            .text_color(theme.colors.primary)
+            .child(s.update_downloading)
+            .into_any_element(),
+        UpdatePhase::Installing => div()
+            .text_xs()
+            .text_color(theme.colors.primary)
+            .child(s.update_installing)
+            .into_any_element(),
+        UpdatePhase::Error(err) => status_tag(
+            format!("{}{}", s.update_failed_prefix, err),
+            TagVariant::Danger,
+        )
+        .into_any_element(),
+    };
+
+    let release_opt = update_snap.release.clone();
+    let can_self_update = release_opt.as_ref().is_some_and(|r| r.can_self_update);
+    let release_html_url = release_opt.as_ref().map(|r| r.html_url.clone());
+
+    let check_btn = Button::new("update-check-btn")
+        .with_size(sz)
+        .outline()
+        .icon(Icon::new(IconName::RotateCw))
+        .label(s.update_check_btn)
+        .disabled(is_busy)
+        .on_click(cx.listener(|this, _, _, cx| {
+            let state = this.state.clone();
+            let updater = state.updater.clone();
+            let locale = state.locale();
+            let handle = this.state.runtime.spawn(async move {
+                let st = i18n::strings(locale);
+                match updater.check_for_updates(false).await {
+                    Ok(snap) => {
+                        if let Some(rel) = snap.release {
+                            state.notify_ok(st.fmt_update_available(&rel.version));
+                        } else {
+                            state.notify_ok(st.fmt_update_up_to_date(APP_VERSION));
+                        }
+                    }
+                    Err(e) => {
+                        state.notify_err(format!("{}{e}", st.update_failed_prefix));
+                    }
+                }
+            });
+            cx.spawn(async move |this, cx| {
+                while !handle.is_finished() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(120))
+                        .await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+            cx.notify();
+        }));
+
+    let mut action_row = h_flex().flex_wrap().items_center().gap_2().child(check_btn);
+
+    if update_snap.phase == UpdatePhase::Available {
+        if can_self_update {
+            action_row = action_row.child(
+                Button::new("update-install-btn")
+                    .with_size(sz)
+                    .primary()
+                    .icon(Icon::new(IconName::Download))
+                    .label(s.update_install_btn)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let state = this.state.clone();
+                        let updater = state.updater.clone();
+                        let collector = state.collector.clone();
+                        let locale = state.locale();
+                        let handle = this.state.runtime.spawn(async move {
+                            if let Err(e) = updater.download_and_install(collector).await {
+                                let st = i18n::strings(locale);
+                                state.notify_err(format!("{}{e}", st.update_failed_prefix));
+                            }
+                        });
+                        cx.spawn(async move |this, cx| {
+                            while !handle.is_finished() {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(120))
+                                    .await;
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            }
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(url) = release_html_url {
+            let state_for_rel = app.state.clone();
+            action_row = action_row.child(
+                Button::new("update-open-release-btn")
+                    .with_size(sz)
+                    .outline()
+                    .icon(Icon::new(IconName::ExternalLink))
+                    .label(s.update_open_release_btn)
+                    .on_click(move |_, _, _| {
+                        if let Err(e) = open::that(&url) {
+                            state_for_rel.notify_err(e.to_string());
+                        }
+                    }),
+            );
+        }
+    }
+
+    let mut update_card = setting_group("settings-grp-update", theme, m, s.update_section_title)
+        .child(setting_row(
+            theme,
+            s.update_auto_check,
+            Some(s.update_auto_check_desc.into()),
+            Switch::new("pref-auto-check-updates")
+                .with_size(sz)
+                .checked(cfg.ui.auto_check_updates)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.ui.auto_check_updates = *checked;
+                    let _ = this.state.core.save_config(next);
+                    cx.notify();
+                })),
+        ))
+        .child(Separator::horizontal())
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(status_el)
+                .child(action_row),
+        );
+
+    if let UpdatePhase::Downloading { downloaded, total } = update_snap.phase {
+        let ratio = match total {
+            Some(t) if t > 0 => (downloaded as f32 / t as f32).clamp(0.0, 1.0),
+            _ => 0.15,
+        };
+        let progress_label = match total {
+            Some(t) if t > 0 => format!(
+                "{} / {}",
+                format_bytes(downloaded as i64),
+                format_bytes(t as i64)
+            ),
+            _ => format_bytes(downloaded as i64),
+        };
+        update_card = update_card.child(
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.muted_foreground)
+                        .child(progress_label),
+                )
+                .child(progress_bar(theme, ratio, theme.colors.primary, 6.0)),
+        );
+    }
+
+    if update_snap.phase == UpdatePhase::Available
+        && let Some(rel) = release_opt
+    {
+        if !rel.can_self_update {
+            update_card = update_card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(s.update_manual_hint),
+            );
+        }
+        let preview = truncate_release_notes(&rel.notes);
+        if !preview.is_empty() {
+            update_card = update_card.child(
+                subtle_surface(theme).p_2p5().child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.colors.foreground)
+                        .child(preview),
+                ),
+            );
+        }
+    }
+
+    v_flex()
+        .w_full()
+        .gap(m.section_gap)
+        .child(about_card)
+        .child(update_card)
         .into_any_element()
+}
+
+fn truncate_release_notes(notes: &str) -> String {
+    let lines: Vec<&str> = notes
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .take(10)
+        .collect();
+    let joined = lines.join("\n");
+    if joined.chars().count() > 600 {
+        let clipped: String = joined.chars().take(600).collect();
+        format!("{clipped}...")
+    } else {
+        joined
+    }
 }
 
 impl MiPulseApp {

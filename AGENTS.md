@@ -20,6 +20,7 @@ These instructions apply to the entire `mipulse` repository (native Rust + GPUI 
   - `icons`: Brand logo + 3-state tray icon SVG rasterizer (`resvg`) & Twemoji font/run helpers.
   - `i18n`: Bilingual `zh-CN` / `en-US` copy catalog.
   - `tray`: Cross-platform system tray (`tray-icon`) with 3-state dynamic icon and diff-gated menu updates.
+  - `updater`: GitHub Releases update checker, SHA-256 checksum verifier, and `self-replace` in-place restart updater.
   - `ui`: Responsive GPUI Kit views (desktop sidebar + mobile bottom tabs `< 820px`, Lucide icons, Overview, Explorer, Connections, Core & Profiles, Settings).
 
 ## Working Agreements

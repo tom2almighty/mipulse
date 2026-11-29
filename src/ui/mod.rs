@@ -17,6 +17,7 @@ use crate::storage::{
     SortBy, StorageStats, parse_date_range_ms,
 };
 use crate::theme::{apply_ui_theme, hsla_to_hex, parse_hex_color};
+use crate::updater::UpdatePhase;
 use components::{COMPACT_BREAKPOINT_PX, UiMetrics, icon_tab, lucide, titlebar_cluster};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
@@ -1485,6 +1486,7 @@ impl MiPulseApp {
 
         let backend_item = self.render_backend_popover(theme, backend_label, is_compact, cx);
 
+        let update_snap = self.state.updater.snapshot();
         let center_badges = h_flex()
             .items_center()
             .gap_2p5()
@@ -1507,7 +1509,38 @@ impl MiPulseApp {
                         .child(lucide(IconName::ShieldCheck, 11.0, theme.colors.success))
                         .child(s.tun_mode),
                 )
-            });
+            })
+            .when(
+                !is_compact && update_snap.phase == UpdatePhase::Available,
+                |el| {
+                    let ver_label = update_snap
+                        .release
+                        .as_ref()
+                        .map(|r| format!("{} · v{}", s.update_status_badge, r.version))
+                        .unwrap_or_else(|| s.update_status_badge.to_string());
+                    el.child(
+                        h_flex()
+                            .id("sb-update-btn")
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_color(theme.colors.primary)
+                            .hover({
+                                let hover = theme.colors.list_hover;
+                                move |st| st.bg(hover)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_tab = SettingsTab::About;
+                                this.switch_tab(NavTab::Settings, cx);
+                            }))
+                            .child(lucide(IconName::Download, 11.0, theme.colors.primary))
+                            .child(ver_label),
+                    )
+                },
+            );
 
         let right_metrics = h_flex()
             .items_center()

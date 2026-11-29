@@ -288,6 +288,24 @@ pub struct Strings {
     pub about_repository: &'static str,
     pub about_open_github: &'static str,
 
+    // Software Update
+    pub update_section_title: &'static str,
+    pub update_auto_check: &'static str,
+    pub update_auto_check_desc: &'static str,
+    pub update_check_btn: &'static str,
+    pub update_checking: &'static str,
+    pub update_up_to_date: &'static str,
+    pub update_available_title: &'static str,
+    pub update_install_btn: &'static str,
+    pub update_open_release_btn: &'static str,
+    pub update_downloading: &'static str,
+    pub update_installing: &'static str,
+    pub update_manual_hint: &'static str,
+    pub update_failed_prefix: &'static str,
+    pub update_status_badge: &'static str,
+    pub toast_update_up_to_date: &'static str,
+    pub toast_update_available: &'static str,
+
     // Tray
     pub tray_open_window: &'static str,
     pub tray_start_core: &'static str,
@@ -431,6 +449,14 @@ impl Strings {
             .replace("{start}", &start.to_string())
             .replace("{end}", &end.to_string())
             .replace("{total}", &total.to_string())
+    }
+
+    pub fn fmt_update_up_to_date(&self, version: &str) -> String {
+        self.toast_update_up_to_date.replace("{version}", version)
+    }
+
+    pub fn fmt_update_available(&self, version: &str) -> String {
+        self.toast_update_available.replace("{version}", version)
     }
 }
 
