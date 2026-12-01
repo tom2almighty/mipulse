@@ -383,7 +383,9 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
     crate::platform::sync_native_menu_theme(ui.theme);
 
     let sem = resolve_semantic_colors(ui, mode.is_dark());
-    let (base_px, lg_px) = ui.radius_preset.resolve_px(ui.custom_radius_px);
+    let (base_px, lg_px) = ui
+        .radius_preset
+        .resolve_px(ui.custom_radius_px, ui.ui_density.max_control_radius());
     let radius_base = px(base_px);
     let radius_lg = px(lg_px);
     let font_family: SharedString = if ui.font_family.trim().is_empty() {

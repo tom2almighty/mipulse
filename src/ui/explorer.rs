@@ -270,7 +270,10 @@ pub fn render_analytics_body(
         .min_w_0()
         .last_empty_space(div())
         .selected_index(dim_idx)
-        .children(dims.into_iter().map(|(_, icon, lbl)| icon_tab(icon, lbl)))
+        .children(
+            dims.into_iter()
+                .map(|(_, icon, lbl)| icon_tab(icon, lbl, m)),
+        )
         .on_click(cx.listener(|this, idx: &usize, _, cx| {
             let next_dim = match *idx {
                 0 => Dimension::Process,
@@ -328,8 +331,9 @@ pub fn render_analytics_body(
         },
         app.explorer_sqrt_scale,
         sz,
-        None,
+        Some(IconName::SlidersHorizontal),
     )
+    .tooltip(s.explorer_scale_tooltip)
     .on_click(cx.listener(|this, _, _, cx| {
         this.explorer_sqrt_scale = !this.explorer_sqrt_scale;
         cx.notify();
@@ -378,6 +382,7 @@ pub fn render_analytics_body(
         &app.explorer_scroll_handle,
         effective_sel.as_deref(),
         theme,
+        m,
         s,
         filtered_rows,
         metric,
@@ -824,6 +829,7 @@ fn render_drilldown(
                     render_compact_ranking_list(
                         "exp-sub-row",
                         theme,
+                        m,
                         substats,
                         metric,
                         sub_sum,

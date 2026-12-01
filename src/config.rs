@@ -18,20 +18,25 @@ pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;1
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum UiDensity {
-    XSmall,
+    Compact,
     #[default]
-    Small,
-    Medium,
-    Large,
+    Standard,
+    Comfortable,
 }
 
 impl UiDensity {
     pub fn to_gpui_size(self) -> gpui_kit::component::Size {
         match self {
-            UiDensity::XSmall => gpui_kit::component::Size::XSmall,
-            UiDensity::Small => gpui_kit::component::Size::Small,
-            UiDensity::Medium => gpui_kit::component::Size::Medium,
-            UiDensity::Large => gpui_kit::component::Size::Large,
+            UiDensity::Compact => gpui_kit::component::Size::Small,
+            UiDensity::Standard | UiDensity::Comfortable => gpui_kit::component::Size::Medium,
+        }
+    }
+
+    pub fn max_control_radius(self) -> f32 {
+        match self {
+            UiDensity::Compact => 8.0,
+            UiDensity::Standard => 10.0,
+            UiDensity::Comfortable => 12.0,
         }
     }
 }
@@ -81,8 +86,8 @@ impl ThemePreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum RadiusPreset {
+    None,
     Sharp,
-    Compact,
     #[default]
     Default,
     Rounded,
@@ -91,25 +96,26 @@ pub enum RadiusPreset {
 
 impl RadiusPreset {
     pub const ALL: [RadiusPreset; 5] = [
+        RadiusPreset::None,
         RadiusPreset::Sharp,
-        RadiusPreset::Compact,
         RadiusPreset::Default,
         RadiusPreset::Rounded,
         RadiusPreset::Custom,
     ];
 
-    pub fn resolve_px(self, custom_px: u8) -> (f32, f32) {
+    pub fn resolve_px(self, custom_px: u8, max_control_radius: f32) -> (f32, f32) {
         match self {
-            RadiusPreset::Sharp => (4.0, 6.0),
-            RadiusPreset::Compact => (6.0, 10.0),
-            RadiusPreset::Default => (10.0, 14.0),
-            RadiusPreset::Rounded => (14.0, 18.0),
+            RadiusPreset::None => (0.0, 0.0),
+            RadiusPreset::Sharp => (4.0_f32.min(max_control_radius), 6.0),
+            RadiusPreset::Default => (6.0_f32.min(max_control_radius), 10.0),
+            RadiusPreset::Rounded => (10.0_f32.min(max_control_radius), 14.0),
             RadiusPreset::Custom => {
-                let base = (custom_px as f32).clamp(0.0, 20.0);
-                let lg = if base == 0.0 {
+                let raw = (custom_px as f32).clamp(0.0, 14.0);
+                let base = raw.min(max_control_radius);
+                let lg = if raw == 0.0 {
                     0.0
                 } else {
-                    (base + 4.0).min(24.0)
+                    (raw + 4.0).min(18.0)
                 };
                 (base, lg)
             }
@@ -260,7 +266,7 @@ impl Default for UiConfig {
             custom_primary_hex: default_custom_primary_hex(),
             radius_preset: RadiusPreset::Default,
             custom_radius_px: default_custom_radius_px(),
-            ui_density: UiDensity::Small,
+            ui_density: UiDensity::Standard,
             shadow_enabled: true,
             font_family: String::new(),
             autostart_to_tray: true,
@@ -370,7 +376,7 @@ impl AppConfig {
             self.system_proxy.host = default_proxy_host();
         }
         self.system_proxy.bypass = self.system_proxy.bypass.trim().to_string();
-        self.ui.custom_radius_px = self.ui.custom_radius_px.min(20);
+        self.ui.custom_radius_px = self.ui.custom_radius_px.min(14);
         if self.ui.custom_primary_hex.trim().is_empty() {
             self.ui.custom_primary_hex = default_custom_primary_hex();
         }
@@ -556,7 +562,7 @@ fn default_custom_primary_hex() -> String {
 }
 
 fn default_custom_radius_px() -> u8 {
-    10
+    6
 }
 
 fn default_retention_days() -> u32 {
@@ -595,8 +601,8 @@ mod tests {
         cfg.ui.theme_preset = ThemePreset::Custom;
         cfg.ui.custom_primary_hex = "#16A34A".into();
         cfg.ui.radius_preset = RadiusPreset::Custom;
-        cfg.ui.custom_radius_px = 12;
-        cfg.ui.ui_density = UiDensity::Medium;
+        cfg.ui.custom_radius_px = 10;
+        cfg.ui.ui_density = UiDensity::Standard;
         cfg.ui.autostart_to_tray = false;
         cfg.ui.close_to_tray = false;
         cfg.ui.auto_check_updates = false;

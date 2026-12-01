@@ -2637,7 +2637,7 @@ mod tests {
 
         let mut cfg = crate::config::AppConfig::default();
         cfg.core.path = "mihomo.exe".into();
-        cfg.ui.ui_density = crate::config::UiDensity::Medium;
+        cfg.ui.ui_density = crate::config::UiDensity::Standard;
         cfg.ui.theme = crate::config::ThemeSetting::Dark;
         db.save_app_config(&cfg).expect("save app config");
 

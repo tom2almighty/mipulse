@@ -3,7 +3,7 @@ use crate::i18n;
 use crate::storage::{AggregatedRow, SortBy};
 use crate::ui::TrendMetric;
 use crate::ui::charts::format_share;
-use crate::ui::components::{card_surface, emoji_text, empty_view, lucide};
+use crate::ui::components::{UiMetrics, card_surface, emoji_text, empty_view, lucide};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
@@ -12,8 +12,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
-
-pub const RANK_ROW_HEIGHT_PX: f32 = 34.0;
 
 pub type RowClickCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SelectItemCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -45,6 +43,7 @@ pub fn render_inline_bar_row(
     sqrt_scale: bool,
     selected: bool,
     cols: RowColumns,
+    row_height_px: f32,
     theme: &Theme,
     trailing_icon: Option<IconName>,
     on_click: Option<RowClickCallback>,
@@ -226,7 +225,7 @@ pub fn render_inline_bar_row(
         .id(id)
         .relative()
         .w_full()
-        .h(px(RANK_ROW_HEIGHT_PX))
+        .h(px(row_height_px))
         .rounded(theme.radius)
         .overflow_hidden()
         .bg(if selected {
@@ -252,6 +251,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
     scroll_handle: &VirtualListScrollHandle,
     effective_selected: Option<&str>,
     theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     rows: Vec<AggregatedRow>,
     metric: TrendMetric,
@@ -371,7 +371,8 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
             .into_any_element()
     } else {
         let count = rows.len();
-        let row_h = RANK_ROW_HEIGHT_PX + 4.0;
+        let row_height_px = m.rank_row_h;
+        let row_h = row_height_px + 4.0;
         let item_sizes = Rc::new(vec![size(px(0.0), px(row_h)); count]);
         let rows_rc = Rc::new(rows);
         let sel_owned = effective_selected.map(str::to_string);
@@ -402,6 +403,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
                             sqrt_scale,
                             selected,
                             cols,
+                            row_height_px,
                             &theme,
                             Some(IconName::ChevronRight),
                             Some(click),
@@ -437,6 +439,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
 pub fn render_compact_ranking_list(
     id_prefix: &'static str,
     theme: &Theme,
+    m: &UiMetrics,
     rows: Vec<AggregatedRow>,
     metric: TrendMetric,
     sum_val: i64,
@@ -472,6 +475,7 @@ pub fn render_compact_ranking_list(
                 false,
                 false,
                 cols,
+                m.rank_row_h,
                 theme,
                 trailing_icon,
                 Some(click),

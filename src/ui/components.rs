@@ -17,65 +17,86 @@ pub const COMPACT_BREAKPOINT_PX: f32 = 760.0;
 /// All colors come directly from `cx.theme()` — zero custom color palettes.
 #[derive(Clone, Copy)]
 pub struct UiMetrics {
+    pub density: UiDensity,
     pub control_size: Size,
     pub titlebar_height: Pixels,
     pub logo_px: Pixels,
     pub page_pad: Pixels,
     pub card_pad: Pixels,
     pub section_gap: Pixels,
+    pub group_gap: Pixels,
     pub title_px: Pixels,
+    pub hero_value_px: Pixels,
+    pub hero_pad_y: Pixels,
     pub icon_md: f32,
+    pub tab_icon_px: f32,
     pub swatch_px: Pixels,
+    pub rank_row_h: f32,
+    pub conn_row_h: f32,
 }
 
 impl UiMetrics {
     pub fn from_density(density: UiDensity) -> Self {
         match density {
-            UiDensity::XSmall => Self {
-                control_size: Size::XSmall,
-                titlebar_height: px(36.0),
-                logo_px: px(16.0),
-                page_pad: px(12.0),
-                card_pad: px(10.0),
-                section_gap: px(10.0),
-                title_px: px(16.0),
-                icon_md: 14.0,
-                swatch_px: px(10.0),
-            },
-            UiDensity::Small => Self {
+            UiDensity::Compact => Self {
+                density,
                 control_size: Size::Small,
-                titlebar_height: px(42.0),
+                titlebar_height: px(40.0),
                 logo_px: px(18.0),
-                page_pad: px(16.0),
+                page_pad: px(14.0),
+                card_pad: px(12.0),
+                section_gap: px(10.0),
+                group_gap: px(8.0),
+                title_px: px(17.0),
+                hero_value_px: px(16.0),
+                hero_pad_y: px(6.0),
+                icon_md: 14.0,
+                tab_icon_px: 12.0,
+                swatch_px: px(10.0),
+                rank_row_h: 30.0,
+                conn_row_h: 42.0,
+            },
+            UiDensity::Standard => Self {
+                density,
+                control_size: Size::Medium,
+                titlebar_height: px(46.0),
+                logo_px: px(20.0),
+                page_pad: px(18.0),
                 card_pad: px(14.0),
                 section_gap: px(12.0),
-                title_px: px(18.0),
-                icon_md: 15.0,
-                swatch_px: px(11.0),
-            },
-            UiDensity::Medium => Self {
-                control_size: Size::Medium,
-                titlebar_height: px(48.0),
-                logo_px: px(20.0),
-                page_pad: px(20.0),
-                card_pad: px(16.0),
-                section_gap: px(14.0),
+                group_gap: px(10.0),
                 title_px: px(19.0),
-                icon_md: 16.0,
+                hero_value_px: px(18.0),
+                hero_pad_y: px(8.0),
+                icon_md: 15.0,
+                tab_icon_px: 13.0,
                 swatch_px: px(12.0),
+                rank_row_h: 34.0,
+                conn_row_h: 48.0,
             },
-            UiDensity::Large => Self {
-                control_size: Size::Large,
-                titlebar_height: px(54.0),
+            UiDensity::Comfortable => Self {
+                density,
+                control_size: Size::Medium,
+                titlebar_height: px(52.0),
                 logo_px: px(22.0),
                 page_pad: px(24.0),
                 card_pad: px(18.0),
                 section_gap: px(16.0),
+                group_gap: px(12.0),
                 title_px: px(21.0),
-                icon_md: 17.0,
-                swatch_px: px(14.0),
+                hero_value_px: px(20.0),
+                hero_pad_y: px(10.0),
+                icon_md: 16.0,
+                tab_icon_px: 14.0,
+                swatch_px: px(13.0),
+                rank_row_h: 38.0,
+                conn_row_h: 54.0,
             },
         }
+    }
+
+    pub fn is_compact_density(&self) -> bool {
+        self.density == UiDensity::Compact
     }
 }
 
@@ -98,14 +119,16 @@ pub fn titlebar_cluster() -> Div {
 }
 
 /// Renders a GPUI Kit `Tab` with icon + label inside the inner padded content box.
-pub fn icon_tab(icon: IconName, label: &'static str) -> Tab {
-    Tab::new().aria_label(label).child(
-        h_flex()
-            .items_center()
-            .gap_1p5()
-            .child(Icon::new(icon).size(px(13.0)))
-            .child(label),
-    )
+pub fn icon_tab(icon: IconName, label: &'static str, m: &UiMetrics) -> Tab {
+    let mut inner = h_flex()
+        .items_center()
+        .gap_1p5()
+        .child(Icon::new(icon).size(px(m.tab_icon_px)))
+        .child(label);
+    if m.is_compact_density() {
+        inner = inner.text_xs();
+    }
+    Tab::new().aria_label(label).child(inner)
 }
 
 /// Native GPUI Kit `GroupBox` surface with clean title & subtle hairline border.
@@ -123,6 +146,12 @@ pub fn setting_group(
             left: Some(px(1.0).into()),
         },
         border_color: Some(theme.colors.border),
+        corner_radii: CornersRefinement {
+            top_left: Some(theme.radius_lg.into()),
+            top_right: Some(theme.radius_lg.into()),
+            bottom_left: Some(theme.radius_lg.into()),
+            bottom_right: Some(theme.radius_lg.into()),
+        },
         padding: EdgesRefinement {
             top: Some(m.card_pad.into()),
             right: Some(m.card_pad.into()),
@@ -130,8 +159,8 @@ pub fn setting_group(
             left: Some(m.card_pad.into()),
         },
         gap: SizeRefinement {
-            width: Some(px(10.0).into()),
-            height: Some(px(10.0).into()),
+            width: Some(m.group_gap.into()),
+            height: Some(m.group_gap.into()),
         },
         ..Default::default()
     };
@@ -202,17 +231,20 @@ pub fn option_button(
     icon: Option<IconName>,
 ) -> Button {
     let mut btn = Button::new(id).with_size(sz).label(label);
+    if sz == Size::Small {
+        btn = btn.text_xs();
+    }
     if let Some(ic) = icon {
         btn = btn.icon(Icon::new(ic));
     }
     if active { btn.primary() } else { btn.outline() }
 }
 
-/// Clean card surface consuming `Theme` tokens directly (`group_box`, `border`, `radius`).
+/// Clean card surface consuming `Theme` tokens directly (`group_box`, `border`, `radius_lg`).
 pub fn card_surface(theme: &Theme) -> Div {
     v_flex()
         .min_w_0()
-        .rounded(theme.radius)
+        .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.colors.border)
         .bg(theme.colors.group_box)

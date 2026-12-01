@@ -23,8 +23,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
 
-const DESKTOP_ROW_HEIGHT_PX: f32 = 48.0;
-
 #[inline(never)]
 pub fn render_connections(
     app: &mut MiPulseApp,
@@ -244,17 +242,17 @@ pub fn render_connections(
             .child(empty_view(IconName::Network, s.no_data, Some(s.empty_hint)))
             .into_any_element()
     } else if is_compact {
-        render_compact_cards(&theme, s, page_rows, cx)
+        render_compact_cards(&theme, &m, s, page_rows, cx)
     } else {
-        render_desktop_table(app, &theme, s, page_rows, table_w, cx)
+        render_desktop_table(app, &theme, &m, s, page_rows, table_w, cx)
     };
 
     let label_text = |text: String| {
         let base = div().text_color(theme.colors.muted_foreground);
-        match sz {
-            gpui_kit::component::Size::Large => base.text_base(),
-            gpui_kit::component::Size::Medium => base.text_sm(),
-            _ => base.text_xs(),
+        if m.is_compact_density() {
+            base.text_xs()
+        } else {
+            base.text_sm()
         }
         .child(text)
     };
@@ -332,6 +330,7 @@ pub fn render_connections(
 #[inline(never)]
 fn render_compact_cards(
     theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     filtered: Vec<LiveConnection>,
     cx: &mut Context<MiPulseApp>,
@@ -348,7 +347,7 @@ fn render_compact_cards(
             let host_port = format_host_port(&c.host, &c.destination_port);
 
             card_surface(theme)
-                .p_3()
+                .p(m.card_pad)
                 .gap_2()
                 .child(
                     h_flex()
@@ -442,6 +441,7 @@ fn render_compact_cards(
 fn render_desktop_table(
     app: &MiPulseApp,
     theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     filtered: Vec<LiveConnection>,
     table_w: f32,
@@ -452,8 +452,9 @@ fn render_desktop_table(
     let proc_w = if table_w >= 1120.0 { 132.0 } else { 112.0 };
     let outbound_w = if table_w >= 1120.0 { 164.0 } else { 136.0 };
 
+    let row_h = m.conn_row_h;
     let row_count = filtered.len();
-    let item_sizes = Rc::new(vec![size(px(0.0), px(DESKTOP_ROW_HEIGHT_PX)); row_count]);
+    let item_sizes = Rc::new(vec![size(px(0.0), px(row_h)); row_count]);
     let rows_rc = Rc::new(filtered);
     let scroll_handle = app.conn_scroll_handle.clone();
 
@@ -477,7 +478,7 @@ fn render_desktop_table(
                     let host_port = format_host_port(&c.host, &c.destination_port);
 
                     let mut row = h_flex()
-                        .h(px(DESKTOP_ROW_HEIGHT_PX))
+                        .h(px(row_h))
                         .w_full()
                         .items_center()
                         .px_3p5()

@@ -77,10 +77,11 @@ pub fn render_settings(
         .child(icon_tab(
             IconName::SlidersHorizontal,
             s.settings_tab_general,
+            &m,
         ))
-        .child(icon_tab(IconName::Palette, s.settings_tab_appearance))
-        .child(icon_tab(IconName::Database, s.settings_tab_storage))
-        .child(icon_tab(IconName::Info, s.settings_tab_about))
+        .child(icon_tab(IconName::Palette, s.settings_tab_appearance, &m))
+        .child(icon_tab(IconName::Database, s.settings_tab_storage, &m))
+        .child(icon_tab(IconName::Info, s.settings_tab_about, &m))
         .on_click(cx.listener(|this, idx: &usize, _, cx| {
             this.settings_tab = match *idx {
                 0 => SettingsTab::General,
@@ -140,18 +141,14 @@ pub fn render_settings(
         SettingsTab::About => render_about_tab(app, &theme, &m, s, is_compact, cx),
     };
 
-    let mut root = v_flex().size_full().min_w_0().overflow_y_scrollbar();
-    root = if is_compact {
-        root.p_3()
-    } else {
-        root.p(m.page_pad)
-    };
+    let pad = if is_compact { px(12.0) } else { m.page_pad };
 
-    root.child(
+    v_flex().size_full().min_w_0().overflow_y_scrollbar().child(
         v_flex()
             .w_full()
             .max_w(px(840.0))
             .mx_auto()
+            .p(pad)
             .gap(m.section_gap)
             .child(header)
             .child(tab_body),
@@ -451,10 +448,9 @@ fn render_appearance_tab(
 
     let density_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
         [
-            (UiDensity::XSmall, s.density_xsmall),
-            (UiDensity::Small, s.density_compact),
-            (UiDensity::Medium, s.density_standard),
-            (UiDensity::Large, s.density_large),
+            (UiDensity::Compact, s.density_compact),
+            (UiDensity::Standard, s.density_standard),
+            (UiDensity::Comfortable, s.density_large),
         ]
         .into_iter()
         .enumerate()
@@ -474,8 +470,8 @@ fn render_appearance_tab(
 
     let radius_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
         [
+            (RadiusPreset::None, s.radius_none),
             (RadiusPreset::Sharp, s.radius_sharp),
-            (RadiusPreset::Compact, s.radius_compact),
             (RadiusPreset::Default, s.radius_default),
             (RadiusPreset::Rounded, s.radius_rounded),
             (RadiusPreset::Custom, s.radius_custom),

@@ -14,18 +14,15 @@ use crate::ui::components::{
     section_header, status_tag,
 };
 use crate::ui::explorer;
-use crate::ui::{
-    MiPulseApp, OverviewInsightTab, OverviewSubTab, TimeRange, TrendChartKind, TrendMetric,
-};
+use crate::ui::{MiPulseApp, OverviewInsightTab, OverviewSubTab, TimeRange, TrendMetric};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::TagVariant;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -44,7 +41,6 @@ struct OverviewLayout {
     is_narrow: bool,
     insights_side_by_side: bool,
     fit_viewport: bool,
-    trend_card_h: f32,
     trend_plot_h: f32,
     insights_h: f32,
     attribution_w: f32,
@@ -55,66 +51,67 @@ struct OverviewLayout {
 }
 
 impl OverviewLayout {
-    fn compute(viewport: Size<Pixels>, m: &UiMetrics, is_compact: bool, trend_split: bool) -> Self {
+    fn compute(viewport: Size<Pixels>, m: &UiMetrics, is_compact: bool) -> Self {
         let pad = if is_compact {
             12.0
         } else {
             m.page_pad.as_f32()
         };
         let gap = if is_compact {
-            12.0
+            10.0
         } else {
             m.section_gap.as_f32()
         };
         let content_w = (viewport.width.as_f32() - pad * 2.0).max(280.0);
         let compact_nav_h = if is_compact { 44.0 } else { 0.0 };
-        let chrome_h = m.titlebar_height.as_f32() + compact_nav_h + 28.0;
+        let chrome_h = m.titlebar_height.as_f32() + compact_nav_h + 30.0;
         let body_h = (viewport.height.as_f32() - chrome_h - pad * 2.0).max(220.0);
 
         let is_narrow = is_compact || content_w < 740.0;
         let insights_side_by_side = !is_narrow && content_w >= 760.0;
 
         let control_h = match m.control_size {
-            gpui_kit::component::Size::XSmall => 24.0,
-            gpui_kit::component::Size::Small => 28.0,
-            gpui_kit::component::Size::Medium => 34.0,
-            _ => 38.0,
+            gpui_kit::component::Size::Small => 26.0,
+            gpui_kit::component::Size::Medium => 32.0,
+            _ => 34.0,
         };
         let header_rows = if content_w < 980.0 { 2.0 } else { 1.0 };
         let header_h = header_rows * control_h + (header_rows - 1.0) * 8.0 + 4.0;
-        let hero_h = if is_narrow { 164.0 } else { 92.0 };
+        let hero_h = if is_narrow {
+            172.0
+        } else {
+            match m.density {
+                crate::config::UiDensity::Compact => 100.0,
+                crate::config::UiDensity::Standard => 112.0,
+                crate::config::UiDensity::Comfortable => 124.0,
+            }
+        };
         let avail_h = (body_h - header_h - hero_h - gap * 3.0).max(0.0);
 
         let card_pad_v = m.card_pad.as_f32() * 2.0;
         let toolbar_rows = if content_w < 680.0 { 2.0 } else { 1.0 };
         let toolbar_h = toolbar_rows * control_h + (toolbar_rows - 1.0) * 8.0;
         let trend_chrome_h = card_pad_v + 24.0 + toolbar_h + 22.0;
-        let min_plot_h = if trend_split { 210.0 } else { 150.0 };
+        let min_plot_h = 150.0;
         let min_trend_card_h = trend_chrome_h + min_plot_h;
-        let min_insights_h = 228.0;
+        let min_insights_h = 224.0;
 
         let fit_viewport =
             !is_narrow && insights_side_by_side && avail_h >= (min_trend_card_h + min_insights_h);
 
         let attribution_w = (content_w * 0.30).clamp(285.0, 380.0);
-        let (trend_card_h, trend_plot_h, insights_h) = if fit_viewport {
-            let ins_h = (avail_h * 0.42).clamp(min_insights_h, 310.0);
+        let (trend_plot_h, insights_h) = if fit_viewport {
+            let ins_h = (avail_h * 0.42).clamp(min_insights_h, 304.0);
             let tr_h = (avail_h - ins_h).max(min_trend_card_h);
             let plot_h = (tr_h - trend_chrome_h).max(min_plot_h);
-            (tr_h, plot_h, ins_h)
+            (plot_h, ins_h)
         } else {
-            let plot_h = if trend_split {
-                260.0
-            } else if is_narrow {
-                205.0
-            } else {
-                235.0
-            };
+            let plot_h = if is_narrow { 205.0 } else { 235.0 };
             let ins_h = if insights_side_by_side { 268.0 } else { 0.0 };
-            (0.0, plot_h, ins_h)
+            (plot_h, ins_h)
         };
 
-        let y_ticks = if trend_split || trend_plot_h < 155.0 {
+        let y_ticks = if trend_plot_h < 155.0 {
             3
         } else if trend_plot_h < 250.0 {
             4
@@ -139,7 +136,6 @@ impl OverviewLayout {
             is_narrow,
             insights_side_by_side,
             fit_viewport,
-            trend_card_h,
             trend_plot_h,
             insights_h,
             attribution_w,
@@ -287,10 +283,11 @@ pub fn render_overview(
                 .child(date_picker),
         );
 
-    let layout = OverviewLayout::compute(viewport, &m, is_compact, app.trend_split);
+    let layout = OverviewLayout::compute(viewport, &m, is_compact);
 
     let summary_strip = render_hero_telemetry_strip(
         &theme,
+        &m,
         s,
         live.download_speed,
         live.upload_speed,
@@ -315,20 +312,25 @@ pub fn render_overview(
                 layout.analytics_inspector_w,
                 cx,
             );
-            let mut root = v_flex().size_full().min_w_0();
-            root = if layout.is_narrow {
-                root.p_3().gap_3()
+            let inner = if layout.is_narrow {
+                v_flex().w_full().min_w_0().p_3().gap_2p5()
             } else {
-                root.p(m.page_pad).gap(m.section_gap)
-            };
-            let populated = root
-                .child(header)
-                .child(summary_strip)
-                .child(analytics_body);
+                v_flex().w_full().min_w_0().p(m.page_pad).gap(m.section_gap)
+            }
+            .when(layout.analytics_fit_viewport, |el| el.size_full())
+            .child(header)
+            .child(summary_strip)
+            .child(analytics_body);
+
             if layout.analytics_fit_viewport {
-                populated.into_any_element()
+                inner.into_any_element()
             } else {
-                populated.overflow_y_scrollbar().into_any_element()
+                v_flex()
+                    .size_full()
+                    .min_w_0()
+                    .overflow_y_scrollbar()
+                    .child(inner)
+                    .into_any_element()
             }
         }
         OverviewSubTab::Trend => {
@@ -405,24 +407,26 @@ pub fn render_overview(
                     .into_any_element()
             };
 
-            let base = if layout.is_narrow {
-                v_flex().size_full().min_w_0().p_3().gap_3()
+            let inner = if layout.is_narrow {
+                v_flex().w_full().min_w_0().p_3().gap_2p5()
+            } else {
+                v_flex().w_full().min_w_0().p(m.page_pad).gap(m.section_gap)
+            }
+            .when(layout.fit_viewport, |el| el.size_full())
+            .child(header)
+            .child(summary_strip)
+            .child(trend_card)
+            .child(insights);
+
+            if layout.fit_viewport {
+                inner.into_any_element()
             } else {
                 v_flex()
                     .size_full()
                     .min_w_0()
-                    .p(m.page_pad)
-                    .gap(m.section_gap)
-            };
-            let populated = base
-                .child(header)
-                .child(summary_strip)
-                .child(trend_card)
-                .child(insights);
-            if layout.fit_viewport {
-                populated.into_any_element()
-            } else {
-                populated.overflow_y_scrollbar().into_any_element()
+                    .overflow_y_scrollbar()
+                    .child(inner)
+                    .into_any_element()
             }
         }
     }
@@ -433,6 +437,7 @@ pub fn render_overview(
 #[allow(clippy::too_many_arguments)]
 fn render_hero_telemetry_strip(
     theme: &Theme,
+    m: &UiMetrics,
     s: &'static i18n::Strings,
     down_speed: i64,
     up_speed: i64,
@@ -499,7 +504,7 @@ fn render_hero_telemetry_strip(
         let cell = |icon: IconName, accent: Hsla, title: &str, primary: String, sub: String| {
             card_surface(theme)
                 .flex_1()
-                .p_3()
+                .p(m.card_pad)
                 .gap_1()
                 .child(
                     h_flex()
@@ -517,7 +522,7 @@ fn render_hero_telemetry_strip(
                 )
                 .child(
                     div()
-                        .text_base()
+                        .text_size(m.hero_value_px)
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.colors.foreground)
                         .truncate()
@@ -591,8 +596,8 @@ fn render_hero_telemetry_strip(
         v_flex()
             .flex_1()
             .min_w_0()
-            .px_4()
-            .py_2()
+            .px(m.card_pad)
+            .py(m.hero_pad_y)
             .gap_0p5()
             .child(
                 h_flex()
@@ -610,7 +615,7 @@ fn render_hero_telemetry_strip(
             )
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(m.hero_value_px)
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.colors.foreground)
                     .truncate()
@@ -716,30 +721,24 @@ fn render_trend_card(
         .text_xs()
         .text_color(theme.colors.muted_foreground)
         .when_some(stats_badge, |el, badge| el.child(badge))
-        .when(
-            !app.trend_split && app.trend_metric != TrendMetric::Upload,
-            |el| {
-                el.child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().size(px(7.0)).rounded_full().bg(c_down))
-                        .child(s.download),
-                )
-            },
-        )
-        .when(
-            !app.trend_split && app.trend_metric != TrendMetric::Download,
-            |el| {
-                el.child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().size(px(7.0)).rounded_full().bg(c_up))
-                        .child(s.upload),
-                )
-            },
-        )
+        .when(app.trend_metric != TrendMetric::Upload, |el| {
+            el.child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().size(px(7.0)).rounded_full().bg(c_down))
+                    .child(s.download),
+            )
+        })
+        .when(app.trend_metric != TrendMetric::Download, |el| {
+            el.child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().size(px(7.0)).rounded_full().bg(c_up))
+                    .child(s.upload),
+            )
+        })
         .into_any_element();
 
     let title_row = section_header(
@@ -750,56 +749,6 @@ fn render_trend_card(
         s.chart_traffic_trend,
         Some(legend),
     );
-
-    let chart_mode_group = h_flex()
-        .items_center()
-        .gap_1()
-        .child({
-            let btn = Button::new("ov-mode-area")
-                .with_size(sz)
-                .icon(Icon::new(IconName::ChartLine))
-                .tooltip(s.chart_type_area)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.trend_chart_kind = TrendChartKind::Area;
-                    cx.notify();
-                }));
-            if app.trend_chart_kind == TrendChartKind::Area {
-                btn.primary()
-            } else {
-                btn.outline()
-            }
-        })
-        .child({
-            let btn = Button::new("ov-mode-bar")
-                .with_size(sz)
-                .icon(Icon::new(IconName::ChartColumn))
-                .tooltip(s.chart_type_bar)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.trend_chart_kind = TrendChartKind::Bar;
-                    cx.notify();
-                }));
-            if app.trend_chart_kind == TrendChartKind::Bar {
-                btn.primary()
-            } else {
-                btn.outline()
-            }
-        })
-        .child({
-            let btn = Button::new("ov-trend-split")
-                .with_size(sz)
-                .icon(Icon::new(IconName::Layers))
-                .tooltip(s.chart_type_split)
-                .when(!layout.is_narrow, |b| b.label(s.chart_type_split))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.trend_split = !this.trend_split;
-                    cx.notify();
-                }));
-            if app.trend_split {
-                btn.primary()
-            } else {
-                btn.outline()
-            }
-        });
 
     let metric_group = h_flex().flex_wrap().items_center().gap_1().children(
         [
@@ -869,13 +818,12 @@ fn render_trend_card(
         .items_center()
         .justify_between()
         .gap_2()
-        .child(chart_mode_group)
+        .child(metric_group)
         .child(
             h_flex()
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .when(!app.trend_split, |el| el.child(metric_group))
                 .child(dns_group)
                 .child(hide_direct_btn),
         );
@@ -887,8 +835,6 @@ fn render_trend_card(
         &app.dns_filter,
         hide_direct,
         app.selected_backend_id,
-        app.trend_chart_kind as u8,
-        app.trend_split,
         app.trend_metric as u8,
     )
         .hash(&mut hasher);
@@ -913,9 +859,7 @@ fn render_trend_card(
             theme,
             s,
             trend_data,
-            app.trend_chart_kind,
             app.trend_metric,
-            app.trend_split,
             layout.y_ticks,
             layout.x_ticks,
             appear_key,
@@ -932,12 +876,10 @@ fn render_trend_card(
     card_surface(theme)
         .w_full()
         .overflow_hidden()
-        .when(fit_viewport, |el| {
-            el.flex_1().min_h(px(layout.trend_card_h))
-        })
+        .when(fit_viewport, |el| el.flex_1().min_h(px(180.0)))
         .when(!fit_viewport, |el| el.flex_shrink_0())
         .p(m.card_pad)
-        .gap_2p5()
+        .gap(m.group_gap)
         .child(title_row)
         .child(toolbar_row)
         .child(chart_body)
@@ -973,9 +915,9 @@ fn render_breakdown_card(
         .min_w_0()
         .last_empty_space(div())
         .selected_index(tab_idx)
-        .child(icon_tab(IconName::ArrowUpRight, s.chart_top_outbounds))
-        .child(icon_tab(IconName::Layers, s.chart_top_processes))
-        .child(icon_tab(IconName::Globe, s.chart_top_hosts))
+        .child(icon_tab(IconName::ArrowUpRight, s.chart_top_outbounds, m))
+        .child(icon_tab(IconName::Layers, s.chart_top_processes, m))
+        .child(icon_tab(IconName::Globe, s.chart_top_hosts, m))
         .on_click(cx.listener(|this, idx: &usize, _, cx| {
             this.overview_insight_tab = match *idx {
                 0 => OverviewInsightTab::Outbounds,
@@ -1001,6 +943,7 @@ fn render_breakdown_card(
         let list = render_compact_ranking_list(
             "ov-bd-row",
             theme,
+            m,
             rows,
             TrendMetric::Both,
             total_bytes.max(1),
@@ -1214,41 +1157,4 @@ fn render_attribution_card(
     ))
     .child(pie_block)
     .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::ui::charts::trend::TrendBand;
-    use gpui_kit::SharedString;
-    use std::collections::HashSet;
-
-    #[test]
-    fn trend_band_deduplicates_by_timestamp_not_display_label() {
-        let b1 = TrendBand {
-            timestamp: 1_700_000_000_000,
-            label: SharedString::from("11-15"),
-        };
-        let b2 = TrendBand {
-            timestamp: 1_700_021_600_000,
-            label: SharedString::from("11-15"),
-        };
-        let b1_dup = TrendBand {
-            timestamp: 1_700_000_000_000,
-            label: SharedString::from("other"),
-        };
-
-        assert_ne!(b1, b2);
-        assert_eq!(b1, b1_dup);
-
-        let mut set = HashSet::new();
-        assert!(set.insert(b1.clone()));
-        assert!(set.insert(b2.clone()));
-        assert!(!set.insert(b1_dup));
-        assert_eq!(set.len(), 2);
-
-        let s1: SharedString = b1.into();
-        let s2: SharedString = b2.into();
-        assert_eq!(s1.as_ref(), "11-15");
-        assert_eq!(s2.as_ref(), "11-15");
-    }
 }

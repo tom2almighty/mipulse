@@ -116,12 +116,6 @@ pub fn date_time_to_ms_range(dt: DateTime) -> Option<(i64, i64)> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrendChartKind {
-    Area,
-    Bar,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrendMetric {
     Both,
     Download,
@@ -139,12 +133,6 @@ pub enum OverviewInsightTab {
 pub enum ExplorerViewMode {
     Ranking,
     Flow,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreTab {
-    Control,
-    Backends,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,12 +168,12 @@ pub struct MiPulseApp {
     pub overview_sub_tab: OverviewSubTab,
     pub time_range: TimeRange,
     pub custom_range_ms: Option<(i64, i64)>,
-    pub trend_chart_kind: TrendChartKind,
-    pub trend_split: bool,
     pub trend_metric: TrendMetric,
     pub overview_insight_tab: OverviewInsightTab,
-    pub core_tab: CoreTab,
     pub settings_tab: SettingsTab,
+    pub sys_proxy_config_open: bool,
+    pub add_profile_open: bool,
+    pub add_backend_open: bool,
     pub selected_backend_id: Option<i64>,
     pub explorer_view_mode: ExplorerViewMode,
     pub explorer_dim: Dimension,
@@ -335,7 +323,7 @@ impl MiPulseApp {
         let custom_radius_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(20.0)
+                .max(14.0)
                 .step(1.0)
                 .default_value(cfg.ui.custom_radius_px as f32)
         });
@@ -439,7 +427,7 @@ impl MiPulseApp {
                 let raw = match ev {
                     SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
                 };
-                let radius_px = raw.round().clamp(0.0, 20.0) as u8;
+                let radius_px = raw.round().clamp(0.0, 14.0) as u8;
                 this.update_ui_theme(window, cx, |ui| {
                     ui.radius_preset = RadiusPreset::Custom;
                     ui.custom_radius_px = radius_px;
@@ -509,12 +497,12 @@ impl MiPulseApp {
             overview_sub_tab: OverviewSubTab::Trend,
             time_range: TimeRange::Hour24,
             custom_range_ms: None,
-            trend_chart_kind: TrendChartKind::Area,
-            trend_split: false,
             trend_metric: TrendMetric::Both,
             overview_insight_tab: OverviewInsightTab::Outbounds,
-            core_tab: CoreTab::Control,
             settings_tab: SettingsTab::General,
+            sys_proxy_config_open: false,
+            add_profile_open: false,
+            add_backend_open: false,
             selected_backend_id: None,
             explorer_view_mode: ExplorerViewMode::Ranking,
             explorer_dim: Dimension::Process,
@@ -1122,6 +1110,7 @@ impl MiPulseApp {
         let theme_pop = theme.clone();
         let all_backends_label = s.all_backends;
         let pop_title = s.backend_select_title;
+        let manage_label = s.manage_backends;
 
         let trigger =
             Button::new("sb-backend-trigger").xsmall().ghost().child(
@@ -1306,6 +1295,37 @@ impl MiPulseApp {
                     );
                 }
 
+                let manage_app = app_entity.clone();
+                list = list.child(Separator::horizontal()).child(
+                    h_flex()
+                        .id("pop-manage-backends")
+                        .px_2p5()
+                        .py_1p5()
+                        .gap_2()
+                        .items_center()
+                        .rounded(theme_pop.radius)
+                        .cursor_pointer()
+                        .hover(move |st| st.bg(list_hover))
+                        .on_click(cx.listener(move |pop_state, _, window, cx| {
+                            manage_app.update(cx, |app, cx| {
+                                app.switch_tab(NavTab::Core, cx);
+                            });
+                            pop_state.dismiss(window, cx);
+                        }))
+                        .child(lucide(
+                            IconName::Settings2,
+                            13.0,
+                            theme_pop.colors.muted_foreground,
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme_pop.colors.muted_foreground)
+                                .child(manage_label),
+                        ),
+                );
+
                 list
             })
             .into_any_element()
@@ -1343,10 +1363,10 @@ impl MiPulseApp {
                 };
                 this.switch_tab(next, cx);
             }))
-            .child(icon_tab(IconName::Activity, s.nav_overview))
-            .child(icon_tab(IconName::Network, s.nav_connections))
-            .child(icon_tab(IconName::Cpu, s.nav_core))
-            .child(icon_tab(IconName::Settings, s.nav_settings))
+            .child(icon_tab(IconName::Activity, s.nav_overview, m))
+            .child(icon_tab(IconName::Network, s.nav_connections, m))
+            .child(icon_tab(IconName::Cpu, s.nav_core, m))
+            .child(icon_tab(IconName::Settings, s.nav_settings, m))
     }
 
     /// Unified Command `TitleBar` — houses Brand (left), primary 4-page
@@ -1655,9 +1675,9 @@ impl Render for MiPulseApp {
         let density = self.state.core.config().ui.ui_density;
         let m = UiMetrics::from_density(density);
         let compact_bp = match density {
-            UiDensity::Large => 900.0,
-            UiDensity::Medium => 820.0,
-            _ => COMPACT_BREAKPOINT_PX,
+            UiDensity::Comfortable => 860.0,
+            UiDensity::Standard => 800.0,
+            UiDensity::Compact => COMPACT_BREAKPOINT_PX,
         };
         let is_compact = viewport.width < px(compact_bp);
         self.last_is_compact = is_compact;
