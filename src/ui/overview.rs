@@ -1,14 +1,17 @@
-use crate::format::{
-    format_bytes, format_percent, format_speed, format_timestamp_short, format_timestamp_tooltip,
-};
+use crate::format::{format_bytes, format_percent, format_speed};
 use crate::i18n;
 use crate::mihomo::{
     DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED, DNS_MODE_NORMAL, DNS_MODE_REDIR_HOST,
 };
 use crate::storage::{AggregatedRow, Dimension, OverviewStats};
+use crate::ui::charts::ranking_table::render_compact_ranking_list;
+use crate::ui::charts::trend::{
+    build_trend_data, render_sparkline, render_trend_chart, trend_peak_and_avg,
+};
+use crate::ui::charts::{categorical_palette, format_mb_tick, format_share};
 use crate::ui::components::{
-    UiMetrics, card_surface, emoji_text, empty_view, icon_tab, lucide, option_button, page_title,
-    section_header, stacked_traffic_bar, status_tag, subtle_surface,
+    UiMetrics, card_surface, empty_view, icon_tab, lucide, option_button, page_title,
+    section_header, status_tag,
 };
 use crate::ui::explorer;
 use crate::ui::{
@@ -16,7 +19,7 @@ use crate::ui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::chart::{AreaChart, BarChart, PieChart};
+use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::separator::Separator;
@@ -25,52 +28,7 @@ use gpui_kit::component::tag::TagVariant;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::hash::{Hash, Hasher};
-
-#[derive(Debug, Clone)]
-struct TrendBand {
-    timestamp: i64,
-    label: SharedString,
-}
-
-impl PartialEq for TrendBand {
-    fn eq(&self, other: &Self) -> bool {
-        self.timestamp == other.timestamp
-    }
-}
-
-impl Eq for TrendBand {}
-
-impl Hash for TrendBand {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.timestamp.hash(state);
-    }
-}
-
-impl From<TrendBand> for SharedString {
-    fn from(band: TrendBand) -> Self {
-        band.label
-    }
-}
-
-#[derive(Clone)]
-struct TrendDatum {
-    timestamp: i64,
-    label: SharedString,
-    tooltip_label: SharedString,
-    download_mb: f64,
-    upload_mb: f64,
-    total_mb: f64,
-}
-
-impl TrendDatum {
-    fn band(&self) -> TrendBand {
-        TrendBand {
-            timestamp: self.timestamp,
-            label: self.label.clone(),
-        }
-    }
-}
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Clone)]
 struct PieDatum {
@@ -84,20 +42,16 @@ struct PieDatum {
 #[derive(Clone, Copy)]
 struct OverviewLayout {
     is_narrow: bool,
-    split_side_by_side: bool,
     insights_side_by_side: bool,
     fit_viewport: bool,
     trend_card_h: f32,
     trend_plot_h: f32,
     insights_h: f32,
     attribution_w: f32,
-    dns_pie_px: f32,
     y_ticks: usize,
-    single_x_ticks: usize,
-    split_x_ticks: usize,
+    x_ticks: usize,
     analytics_fit_viewport: bool,
     analytics_inspector_w: f32,
-    analytics_pie_px: f32,
 }
 
 impl OverviewLayout {
@@ -118,7 +72,6 @@ impl OverviewLayout {
         let body_h = (viewport.height.as_f32() - chrome_h - pad * 2.0).max(220.0);
 
         let is_narrow = is_compact || content_w < 740.0;
-        let split_side_by_side = !is_narrow && content_w >= 740.0;
         let insights_side_by_side = !is_narrow && content_w >= 760.0;
 
         let control_h = match m.control_size {
@@ -129,74 +82,46 @@ impl OverviewLayout {
         };
         let header_rows = if content_w < 980.0 { 2.0 } else { 1.0 };
         let header_h = header_rows * control_h + (header_rows - 1.0) * 8.0 + 4.0;
-        let hero_h = if is_narrow { 156.0 } else { 80.0 };
+        let hero_h = if is_narrow { 164.0 } else { 92.0 };
         let avail_h = (body_h - header_h - hero_h - gap * 3.0).max(0.0);
 
         let card_pad_v = m.card_pad.as_f32() * 2.0;
         let toolbar_rows = if content_w < 680.0 { 2.0 } else { 1.0 };
         let toolbar_h = toolbar_rows * control_h + (toolbar_rows - 1.0) * 8.0;
         let trend_chrome_h = card_pad_v + 24.0 + toolbar_h + 22.0;
-        let split_pane_chrome_h = if trend_split { 46.0 } else { 0.0 };
-        let min_plot_h = if trend_split { 140.0 } else { 150.0 };
-        let min_trend_card_h = trend_chrome_h + split_pane_chrome_h + min_plot_h;
+        let min_plot_h = if trend_split { 210.0 } else { 150.0 };
+        let min_trend_card_h = trend_chrome_h + min_plot_h;
+        let min_insights_h = 228.0;
 
-        let attr_chrome_h = card_pad_v + 24.0 + 1.0 + 60.0 + 32.0;
-        let min_insights_h = (attr_chrome_h + 92.0).max(236.0);
+        let fit_viewport =
+            !is_narrow && insights_side_by_side && avail_h >= (min_trend_card_h + min_insights_h);
 
-        // Only lock to single-screen fit when BOTH the Trend card (including split panes)
-        // and the Insights row have guaranteed comfortable vertical room — zero overflow!
-        let fit_viewport = !is_narrow
-            && insights_side_by_side
-            && (!trend_split || split_side_by_side)
-            && avail_h >= (min_trend_card_h + min_insights_h);
-
-        let attribution_w = (content_w * 0.31).clamp(285.0, 390.0);
+        let attribution_w = (content_w * 0.30).clamp(285.0, 380.0);
         let (trend_card_h, trend_plot_h, insights_h) = if fit_viewport {
-            let ins_h = (avail_h * 0.44).clamp(min_insights_h, 330.0);
+            let ins_h = (avail_h * 0.42).clamp(min_insights_h, 310.0);
             let tr_h = (avail_h - ins_h).max(min_trend_card_h);
-            let plot_h = (tr_h - trend_chrome_h - split_pane_chrome_h).max(min_plot_h);
+            let plot_h = (tr_h - trend_chrome_h).max(min_plot_h);
             (tr_h, plot_h, ins_h)
         } else {
             let plot_h = if trend_split {
-                if split_side_by_side { 195.0 } else { 175.0 }
+                260.0
             } else if is_narrow {
                 205.0
             } else {
                 235.0
             };
-            let ins_h = if insights_side_by_side { 276.0 } else { 0.0 };
+            let ins_h = if insights_side_by_side { 268.0 } else { 0.0 };
             (0.0, plot_h, ins_h)
         };
 
-        // Clamp DNS PieChart diameter against BOTH available height and horizontal room
-        // beside its legend so neither the donut nor its hover lift can ever clip.
-        let pie_avail_h = if insights_h > 0.0 {
-            (insights_h - attr_chrome_h).max(76.0)
-        } else {
-            116.0
-        };
-        let attr_inner_w = (if insights_side_by_side {
-            attribution_w
-        } else {
-            content_w
-        }) - m.card_pad.as_f32() * 2.0;
-        let pie_avail_w = (attr_inner_w - 148.0).max(76.0);
-        let dns_pie_px = pie_avail_h.min(pie_avail_w).clamp(76.0, 132.0);
-
-        let y_ticks = if trend_plot_h < 155.0 {
+        let y_ticks = if trend_split || trend_plot_h < 155.0 {
             3
         } else if trend_plot_h < 250.0 {
             4
         } else {
             5
         };
-        let single_x_ticks = ((content_w / 115.0).floor() as usize).clamp(3, 9);
-        let split_pane_w = if split_side_by_side {
-            (content_w - m.card_pad.as_f32() * 2.0 - 12.0).max(200.0) * 0.5
-        } else {
-            (content_w - m.card_pad.as_f32() * 2.0).max(220.0)
-        };
-        let split_x_ticks = ((split_pane_w / 120.0).floor() as usize).clamp(2, 6);
+        let x_ticks = ((content_w / 115.0).floor() as usize).clamp(3, 9);
 
         let analytics_toolbar_h = control_h
             + 12.0
@@ -205,47 +130,25 @@ impl OverviewLayout {
             } else {
                 control_h
             }
-            + 16.0;
+            + 72.0;
         let analytics_avail_h = (avail_h - analytics_toolbar_h).max(0.0);
-        let analytics_fit_viewport = !is_narrow && analytics_avail_h >= 290.0;
-        let analytics_inspector_w = (content_w * 0.36).clamp(320.0, 450.0);
-        let analytics_pie_px = if analytics_fit_viewport {
-            ((analytics_avail_h - 200.0) * 0.52).clamp(76.0, 108.0)
-        } else {
-            92.0
-        };
+        let analytics_fit_viewport = !is_narrow && analytics_avail_h >= 270.0;
+        let analytics_inspector_w = (content_w * 0.40).clamp(350.0, 480.0);
 
         Self {
             is_narrow,
-            split_side_by_side,
             insights_side_by_side,
             fit_viewport,
             trend_card_h,
             trend_plot_h,
             insights_h,
             attribution_w,
-            dns_pie_px,
             y_ticks,
-            single_x_ticks,
-            split_x_ticks,
+            x_ticks,
             analytics_fit_viewport,
             analytics_inspector_w,
-            analytics_pie_px,
         }
     }
-}
-
-fn format_mb_tick(mb: f64) -> String {
-    let bytes = (mb.max(0.0) * 1024.0 * 1024.0).round() as i64;
-    format_bytes(bytes)
-}
-
-fn area_vertical_gradient(color: Hsla, top_alpha: f32, bottom_alpha: f32) -> Background {
-    linear_gradient(
-        180.0,
-        linear_color_stop(color.opacity(top_alpha), 0.0),
-        linear_color_stop(color.opacity(bottom_alpha), 1.0),
-    )
 }
 
 #[inline(never)]
@@ -267,8 +170,9 @@ pub fn render_overview(
         .state
         .collector
         .aggregated_status(app.selected_backend_id);
+    let speed_history = app.state.collector.speed_history(app.selected_backend_id);
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let (_, _, _, _, daily_fmt) = app.time_range.query_params(now_ms, app.custom_range_ms);
+    let (_, _, bucket_ms, _, daily_fmt) = app.time_range.query_params(now_ms, app.custom_range_ms);
     let domain_grouping = cfg.monitor.domain_grouping_enabled;
     let hide_direct = cfg.monitor.filter_direct_traffic;
 
@@ -277,7 +181,6 @@ pub fn render_overview(
         OverviewSubTab::Analytics => app.overview_analytics_cache.overview.clone(),
     };
 
-    // --- Single-Row Workspace Header: Title + Sub-View Switch + Time Range Controls ---
     let sub_switch = h_flex()
         .items_center()
         .gap_1()
@@ -391,6 +294,7 @@ pub fn render_overview(
         s,
         live.download_speed,
         live.upload_speed,
+        &speed_history,
         live.active_connections,
         &overview,
         layout.is_narrow,
@@ -405,10 +309,10 @@ pub fn render_overview(
                 s,
                 domain_grouping,
                 hide_direct,
+                daily_fmt,
                 layout.is_narrow,
                 layout.analytics_fit_viewport,
                 layout.analytics_inspector_w,
-                layout.analytics_pie_px,
                 cx,
             );
             let mut root = v_flex().size_full().min_w_0();
@@ -434,59 +338,36 @@ pub fn render_overview(
                 OverviewInsightTab::Hosts => Dimension::Host,
             };
 
-            let trend_data: Vec<TrendDatum> = app
-                .overview_trend_cache
-                .trend
-                .iter()
-                .map(|pt| {
-                    let total = pt.download + pt.upload;
-                    TrendDatum {
-                        timestamp: pt.timestamp,
-                        label: format_timestamp_short(pt.timestamp, daily_fmt).into(),
-                        tooltip_label: format_timestamp_tooltip(pt.timestamp, daily_fmt).into(),
-                        download_mb: (pt.download as f64) / (1024.0 * 1024.0),
-                        upload_mb: (pt.upload as f64) / (1024.0 * 1024.0),
-                        total_mb: (total as f64) / (1024.0 * 1024.0),
-                    }
-                })
-                .collect();
-
+            let trend_data =
+                build_trend_data(&app.overview_trend_cache.trend, bucket_ms, daily_fmt);
             let breakdown_rows = app.overview_trend_cache.breakdown_rows.clone();
             let dns_rows = &app.overview_trend_cache.dns_rows;
 
+            let palette = categorical_palette(&theme);
             let dns_total: i64 = dns_rows.iter().map(|r| r.total).sum::<i64>().max(1);
             let pie_data: Vec<PieDatum> = dns_rows
                 .iter()
                 .filter(|r| r.total > 0)
                 .map(|r| {
                     let (label, color) = match r.label.as_str() {
-                        DNS_MODE_FAKE_IP => (s.dns_fakeip, theme.colors.chart_1),
-                        DNS_MODE_FAKE_IP_UNRESOLVED => (s.dns_unresolved, theme.colors.chart_3),
-                        DNS_MODE_REDIR_HOST => ("Redir-Host", theme.colors.chart_4),
-                        _ => (s.dns_normal, theme.colors.chart_2),
+                        DNS_MODE_FAKE_IP => (s.dns_fakeip, palette[0]),
+                        DNS_MODE_FAKE_IP_UNRESOLVED => (s.dns_unresolved, palette[4]),
+                        DNS_MODE_REDIR_HOST => ("Redir-Host", palette[2]),
+                        _ => (s.dns_normal, palette[1]),
                     };
-                    let share = (r.total as f64 / dns_total as f64) * 100.0;
+                    let share = r.total as f64 / dns_total as f64;
                     PieDatum {
                         label: label.into(),
-                        value: (r.total as f64 / (1024.0 * 1024.0)).max(0.01) as f32,
+                        value: r.total as f32,
                         bytes_label: format_bytes(r.total).into(),
-                        share_label: format!("{share:.0}%").into(),
+                        share_label: format_share(share).into(),
                         color,
                     }
                 })
                 .collect();
 
-            let trend_card = render_trend_card(
-                app,
-                &theme,
-                &m,
-                s,
-                &overview,
-                trend_data,
-                hide_direct,
-                &layout,
-                cx,
-            );
+            let trend_card =
+                render_trend_card(app, &theme, &m, s, trend_data, hide_direct, &layout, cx);
             let breakdown_card = render_breakdown_card(
                 app,
                 &theme,
@@ -547,13 +428,15 @@ pub fn render_overview(
     }
 }
 
-/// Hero telemetry instrument band with embedded download/upload micro-ratio bar.
+/// Hero telemetry instrument band with 60s speed sparkline and download/upload micro-ratio bar.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn render_hero_telemetry_strip(
     theme: &Theme,
     s: &'static i18n::Strings,
     down_speed: i64,
     up_speed: i64,
+    speed_history: &[(i64, i64, i64)],
     active_conns: usize,
     overview: &OverviewStats,
     is_compact: bool,
@@ -595,6 +478,22 @@ fn render_hero_telemetry_strip(
             )
             .child(div().h_full().flex_1().bg(theme.colors.chart_2))
         });
+
+    let speed_spark = (speed_history.len() >= 2).then(|| {
+        div()
+            .w_full()
+            .h(px(20.0))
+            .mt_0p5()
+            .overflow_hidden()
+            .child(render_sparkline(
+                "hero-speed-spark",
+                theme,
+                s,
+                speed_history,
+                true,
+                false,
+            ))
+    });
 
     if is_compact {
         let cell = |icon: IconName, accent: Hsla, title: &str, primary: String, sub: String| {
@@ -641,13 +540,16 @@ fn render_hero_telemetry_strip(
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(cell(
-                        IconName::Gauge,
-                        theme.colors.chart_1,
-                        s.kpi_realtime_speed,
-                        format!("↓ {}", format_speed(down_speed)),
-                        format!("↑ {}", format_speed(up_speed)),
-                    ))
+                    .child(
+                        cell(
+                            IconName::Gauge,
+                            theme.colors.chart_1,
+                            s.kpi_realtime_speed,
+                            format!("↓ {}", format_speed(down_speed)),
+                            format!("↑ {}", format_speed(up_speed)),
+                        )
+                        .when_some(speed_spark, |el, sp| el.child(sp)),
+                    )
                     .child(
                         cell(
                             IconName::Zap,
@@ -731,13 +633,16 @@ fn render_hero_telemetry_strip(
             h_flex()
                 .w_full()
                 .items_stretch()
-                .child(segment(
-                    IconName::Gauge,
-                    theme.colors.chart_1,
-                    s.kpi_realtime_speed,
-                    format!("↓ {}", format_speed(down_speed)),
-                    format!("↑ {}", format_speed(up_speed)),
-                ))
+                .child(
+                    segment(
+                        IconName::Gauge,
+                        theme.colors.chart_1,
+                        s.kpi_realtime_speed,
+                        format!("↓ {}", format_speed(down_speed)),
+                        format!("↑ {}", format_speed(up_speed)),
+                    )
+                    .when_some(speed_spark, |el, sp| el.child(sp)),
+                )
                 .child(div().py_2().child(Separator::vertical()))
                 .child(
                     segment(
@@ -780,8 +685,7 @@ fn render_trend_card(
     theme: &Theme,
     m: &UiMetrics,
     s: &'static i18n::Strings,
-    overview: &OverviewStats,
-    trend_data: Vec<TrendDatum>,
+    trend_data: Vec<crate::ui::charts::trend::TrendDatum>,
     hide_direct: bool,
     layout: &OverviewLayout,
     cx: &mut Context<MiPulseApp>,
@@ -791,14 +695,30 @@ fn render_trend_card(
     let c_up = theme.colors.chart_2;
     let fit_viewport = layout.fit_viewport;
 
-    let legend = (!app.trend_split).then(|| {
-        h_flex()
-            .items_center()
-            .gap_3()
-            .flex_shrink_0()
+    let (peak_mb, avg_mb) = trend_peak_and_avg(&trend_data, app.trend_metric);
+    let stats_badge = (!trend_data.is_empty()).then(|| {
+        div()
             .text_xs()
             .text_color(theme.colors.muted_foreground)
-            .when(app.trend_metric != TrendMetric::Upload, |el| {
+            .child(format!(
+                "{} {} · {} {}",
+                s.chart_peak,
+                format_mb_tick(peak_mb),
+                s.chart_avg,
+                format_mb_tick(avg_mb)
+            ))
+    });
+
+    let legend = h_flex()
+        .items_center()
+        .gap_3()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(theme.colors.muted_foreground)
+        .when_some(stats_badge, |el, badge| el.child(badge))
+        .when(
+            !app.trend_split && app.trend_metric != TrendMetric::Upload,
+            |el| {
                 el.child(
                     h_flex()
                         .items_center()
@@ -806,8 +726,11 @@ fn render_trend_card(
                         .child(div().size(px(7.0)).rounded_full().bg(c_down))
                         .child(s.download),
                 )
-            })
-            .when(app.trend_metric != TrendMetric::Download, |el| {
+            },
+        )
+        .when(
+            !app.trend_split && app.trend_metric != TrendMetric::Download,
+            |el| {
                 el.child(
                     h_flex()
                         .items_center()
@@ -815,9 +738,9 @@ fn render_trend_card(
                         .child(div().size(px(7.0)).rounded_full().bg(c_up))
                         .child(s.upload),
                 )
-            })
-            .into_any_element()
-    });
+            },
+        )
+        .into_any_element();
 
     let title_row = section_header(
         theme,
@@ -825,7 +748,7 @@ fn render_trend_card(
         IconName::ChartArea,
         c_down,
         s.chart_traffic_trend,
-        legend,
+        Some(legend),
     );
 
     let chart_mode_group = h_flex()
@@ -910,10 +833,11 @@ fn render_trend_card(
         .into_iter()
         .enumerate()
         .map(|(idx, (code, lbl))| {
-            let active = app.overview_dns_filter == code;
+            let active = app.dns_filter == code;
             option_button(("ov-dns-btn", idx), lbl, active, sz, None).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    this.overview_dns_filter = code.to_string();
+                    this.dns_filter = code.to_string();
+                    this.conn_page = 1;
                     this.request_overview_refresh(true, this.last_is_compact, cx);
                     cx.notify();
                 },
@@ -956,9 +880,19 @@ fn render_trend_card(
                 .child(hide_direct_btn),
         );
 
-    let data_len = trend_data.len();
-    let y_ticks = layout.y_ticks;
-    let bar_corners = Corners::all(px(3.0));
+    let mut hasher = DefaultHasher::new();
+    (
+        app.time_range as u8,
+        app.custom_range_ms,
+        &app.dns_filter,
+        hide_direct,
+        app.selected_backend_id,
+        app.trend_chart_kind as u8,
+        app.trend_split,
+        app.trend_metric as u8,
+    )
+        .hash(&mut hasher);
+    let appear_key = hasher.finish();
 
     let chart_body: AnyElement = if trend_data.is_empty() {
         div()
@@ -974,375 +908,18 @@ fn render_trend_card(
                 Some(s.empty_hint),
             ))
             .into_any_element()
-    } else if app.trend_split {
-        let down_data = trend_data.clone();
-        let up_data = trend_data;
-        let ticks = layout.split_x_ticks.min(data_len).max(2);
-
-        let down_chart: AnyElement = match app.trend_chart_kind {
-            TrendChartKind::Area => AreaChart::new(down_data)
-                .id("overview-trend-split-area-down")
-                .x(|d| d.label.clone())
-                .y(|d| d.download_mb)
-                .stroke(c_down)
-                .fill(area_vertical_gradient(c_down, 0.34, 0.03))
-                .name(s.download)
-                .natural()
-                .grid(true)
-                .grid_dashed(true)
-                .y_axis(true)
-                .y_tick_count(y_ticks)
-                .y_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, _, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _, _| c_down)
-                .when(data_len >= 2, |c| c.x_tick_count(ticks))
-                .into_any_element(),
-            TrendChartKind::Bar => BarChart::new(down_data)
-                .id("overview-trend-split-bar-down")
-                .band(TrendDatum::band)
-                .value(|d| d.download_mb)
-                .fill(move |_, _, _, _| c_down)
-                .corner_radii(bar_corners)
-                .name(s.download)
-                .grid(true)
-                .grid_dashed(true)
-                .label_axis(true)
-                .value_axis(true)
-                .value_tick_count(y_ticks)
-                .value_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _| c_down)
-                .when(data_len >= 2, |c| c.band_tick_count(ticks))
-                .into_any_element(),
-        };
-
-        let up_chart: AnyElement = match app.trend_chart_kind {
-            TrendChartKind::Area => AreaChart::new(up_data)
-                .id("overview-trend-split-area-up")
-                .x(|d| d.label.clone())
-                .y(|d| d.upload_mb)
-                .stroke(c_up)
-                .fill(area_vertical_gradient(c_up, 0.34, 0.03))
-                .name(s.upload)
-                .natural()
-                .grid(true)
-                .grid_dashed(true)
-                .y_axis(true)
-                .y_tick_count(y_ticks)
-                .y_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, _, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _, _| c_up)
-                .when(data_len >= 2, |c| c.x_tick_count(ticks))
-                .into_any_element(),
-            TrendChartKind::Bar => BarChart::new(up_data)
-                .id("overview-trend-split-bar-up")
-                .band(TrendDatum::band)
-                .value(|d| d.upload_mb)
-                .fill(move |_, _, _, _| c_up)
-                .corner_radii(bar_corners)
-                .name(s.upload)
-                .grid(true)
-                .grid_dashed(true)
-                .label_axis(true)
-                .value_axis(true)
-                .value_tick_count(y_ticks)
-                .value_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _| c_up)
-                .when(data_len >= 2, |c| c.band_tick_count(ticks))
-                .into_any_element(),
-        };
-
-        let pane = |title: &str, total_lbl: String, col: Hsla, chart: AnyElement| {
-            subtle_surface(theme)
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .when(fit_viewport, |el| el.h_full().min_h_0())
-                .p_2p5()
-                .gap_1p5()
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .text_xs()
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.colors.foreground)
-                                .child(div().size(px(7.0)).rounded_full().bg(col))
-                                .child(title.to_string()),
-                        )
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(col)
-                                .child(total_lbl),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .overflow_hidden()
-                        .when(fit_viewport, |el| el.flex_1().min_h_0())
-                        .when(!fit_viewport, |el| el.h(px(layout.trend_plot_h)))
-                        .child(chart),
-                )
-        };
-
-        let down_pane = pane(
-            s.download,
-            format_bytes(overview.total_download),
-            c_down,
-            down_chart,
-        );
-        let up_pane = pane(
-            s.upload,
-            format_bytes(overview.total_upload),
-            c_up,
-            up_chart,
-        );
-
-        if layout.split_side_by_side {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .when(fit_viewport, |el| el.flex_1().min_h_0())
-                .gap_3()
-                .child(down_pane)
-                .child(up_pane)
-                .into_any_element()
-        } else {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_3()
-                .child(down_pane)
-                .child(up_pane)
-                .into_any_element()
-        }
     } else {
-        let ticks = layout.single_x_ticks.min(data_len).max(2);
-
-        let chart: AnyElement = match (app.trend_chart_kind, app.trend_metric) {
-            (TrendChartKind::Area, TrendMetric::Both) => AreaChart::new(trend_data)
-                .id("overview-trend-area-both")
-                .x(|d| d.label.clone())
-                .y(|d| d.download_mb)
-                .stroke(c_down)
-                .fill(area_vertical_gradient(c_down, 0.30, 0.02))
-                .name(s.download)
-                .natural()
-                .y(|d| d.upload_mb)
-                .stroke(c_up)
-                .fill(area_vertical_gradient(c_up, 0.36, 0.04))
-                .name(s.upload)
-                .natural()
-                .grid(true)
-                .grid_dashed(true)
-                .y_axis(true)
-                .y_tick_count(y_ticks)
-                .y_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, _, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, idx, _| if idx == 0 { c_down } else { c_up })
-                .when(data_len >= 2, |c| c.x_tick_count(ticks))
-                .into_any_element(),
-            (TrendChartKind::Area, TrendMetric::Download) => AreaChart::new(trend_data)
-                .id("overview-trend-area-down")
-                .x(|d| d.label.clone())
-                .y(|d| d.download_mb)
-                .stroke(c_down)
-                .fill(area_vertical_gradient(c_down, 0.32, 0.03))
-                .name(s.download)
-                .natural()
-                .grid(true)
-                .grid_dashed(true)
-                .y_axis(true)
-                .y_tick_count(y_ticks)
-                .y_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, _, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _, _| c_down)
-                .when(data_len >= 2, |c| c.x_tick_count(ticks))
-                .into_any_element(),
-            (TrendChartKind::Area, TrendMetric::Upload) => AreaChart::new(trend_data)
-                .id("overview-trend-area-up")
-                .x(|d| d.label.clone())
-                .y(|d| d.upload_mb)
-                .stroke(c_up)
-                .fill(area_vertical_gradient(c_up, 0.34, 0.03))
-                .name(s.upload)
-                .natural()
-                .grid(true)
-                .grid_dashed(true)
-                .y_axis(true)
-                .y_tick_count(y_ticks)
-                .y_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, _, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _, _| c_up)
-                .when(data_len >= 2, |c| c.x_tick_count(ticks))
-                .into_any_element(),
-            (TrendChartKind::Bar, TrendMetric::Both) => {
-                let lbl_down = s.download;
-                let lbl_up = s.upload;
-                let lbl_total = s.total;
-                BarChart::new(trend_data)
-                    .id("overview-trend-bar-both")
-                    .band(TrendDatum::band)
-                    .value(|d| d.total_mb)
-                    // Sharp two-tone stacked split: bottom Download (chart_1), top Upload (chart_2).
-                    .fill_gradient(move |d, _, _| {
-                        if d.upload_mb <= 0.0 {
-                            [
-                                linear_color_stop(c_down, 0.0),
-                                linear_color_stop(c_down, 1.0),
-                            ]
-                        } else if d.download_mb <= 0.0 {
-                            [linear_color_stop(c_up, 0.0), linear_color_stop(c_up, 1.0)]
-                        } else {
-                            let split =
-                                (d.download_mb / d.total_mb.max(1e-9)).clamp(0.05, 0.95) as f32;
-                            [
-                                linear_color_stop(c_down, split),
-                                linear_color_stop(c_up, split),
-                            ]
-                        }
-                    })
-                    .corner_radii(bar_corners)
-                    .grid(true)
-                    .grid_dashed(true)
-                    .label_axis(true)
-                    .value_axis(true)
-                    .value_tick_count(y_ticks)
-                    .value_tick_format(format_mb_tick)
-                    .tooltip_content(move |d, _, cx| {
-                        let t = cx.theme();
-                        v_flex()
-                            .gap_1()
-                            .min_w(px(140.0))
-                            .text_xs()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.popover_foreground)
-                                    .child(d.tooltip_label.clone()),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(div().size(px(6.5)).rounded_full().bg(c_down))
-                                            .child(
-                                                div()
-                                                    .text_color(t.colors.muted_foreground)
-                                                    .child(lbl_down),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c_down)
-                                            .child(format_mb_tick(d.download_mb)),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(div().size(px(6.5)).rounded_full().bg(c_up))
-                                            .child(
-                                                div()
-                                                    .text_color(t.colors.muted_foreground)
-                                                    .child(lbl_up),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c_up)
-                                            .child(format_mb_tick(d.upload_mb)),
-                                    ),
-                            )
-                            .child(Separator::horizontal())
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_color(t.colors.muted_foreground)
-                                            .child(lbl_total),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.popover_foreground)
-                                            .child(format_mb_tick(d.total_mb)),
-                                    ),
-                            )
-                    })
-                    .when(data_len >= 2, |c| c.band_tick_count(ticks))
-                    .into_any_element()
-            }
-            (TrendChartKind::Bar, TrendMetric::Download) => BarChart::new(trend_data)
-                .id("overview-trend-bar-down")
-                .band(TrendDatum::band)
-                .value(|d| d.download_mb)
-                .fill(move |_, _, _, _| c_down)
-                .corner_radii(bar_corners)
-                .name(s.download)
-                .grid(true)
-                .grid_dashed(true)
-                .label_axis(true)
-                .value_axis(true)
-                .value_tick_count(y_ticks)
-                .value_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _| c_down)
-                .when(data_len >= 2, |c| c.band_tick_count(ticks))
-                .into_any_element(),
-            (TrendChartKind::Bar, TrendMetric::Upload) => BarChart::new(trend_data)
-                .id("overview-trend-bar-up")
-                .band(TrendDatum::band)
-                .value(|d| d.upload_mb)
-                .fill(move |_, _, _, _| c_up)
-                .corner_radii(bar_corners)
-                .name(s.upload)
-                .grid(true)
-                .grid_dashed(true)
-                .label_axis(true)
-                .value_axis(true)
-                .value_tick_count(y_ticks)
-                .value_tick_format(format_mb_tick)
-                .tooltip_title(|d| d.tooltip_label.clone())
-                .tooltip_value(|_, v| format_mb_tick(v).into())
-                .tooltip_value_color(move |_, _| c_up)
-                .when(data_len >= 2, |c| c.band_tick_count(ticks))
-                .into_any_element(),
-        };
-
+        let chart = render_trend_chart(
+            theme,
+            s,
+            trend_data,
+            app.trend_chart_kind,
+            app.trend_metric,
+            app.trend_split,
+            layout.y_ticks,
+            layout.x_ticks,
+            appear_key,
+        );
         div()
             .w_full()
             .overflow_hidden()
@@ -1409,10 +986,7 @@ fn render_breakdown_card(
             cx.notify();
         }));
 
-    let max_val = rows.first().map(|r| r.total.max(1)).unwrap_or(1);
-    let denom = total_bytes.max(1);
-    let hover_bg = theme.colors.list_hover;
-
+    let app_entity = cx.entity().clone();
     let body: AnyElement = if rows.is_empty() {
         div()
             .when(bounded_height, |el| el.flex_1().min_h_0())
@@ -1424,88 +998,19 @@ fn render_breakdown_card(
             .child(empty_view(IconName::Compass, s.no_data, None))
             .into_any_element()
     } else {
-        let list = v_flex()
-            .gap_1()
-            .children(rows.into_iter().enumerate().map(|(idx, row)| {
-                let ratio = (row.total as f32) / (max_val as f32);
-                let share = (row.total as f64 / denom as f64) * 100.0;
-                let click_label = row.label.clone();
-
-                v_flex()
-                    .id(("ov-bd-row", idx))
-                    .px_2()
-                    .py_1p5()
-                    .gap_1()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inspect_in_analytics(dim, click_label.clone(), cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .text_xs()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .w(px(16.0))
-                                            .flex_shrink_0()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.colors.muted_foreground)
-                                            .child(format!("{}", idx + 1)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.colors.foreground)
-                                            .child(emoji_text(&row.label)),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.colors.foreground)
-                                            .child(format_bytes(row.total)),
-                                    )
-                                    .when(!layout.is_narrow, |el| {
-                                        el.child(
-                                            div()
-                                                .w(px(34.0))
-                                                .text_right()
-                                                .text_color(theme.colors.muted_foreground)
-                                                .child(format!("{share:.0}%")),
-                                        )
-                                    })
-                                    .child(lucide(
-                                        IconName::ChevronRight,
-                                        12.0,
-                                        theme.colors.muted_foreground,
-                                    )),
-                            ),
-                    )
-                    .child(stacked_traffic_bar(
-                        theme,
-                        ratio,
-                        row.download,
-                        row.upload,
-                        4.0,
-                    ))
-            }));
+        let list = render_compact_ranking_list(
+            "ov-bd-row",
+            theme,
+            rows,
+            TrendMetric::Both,
+            total_bytes.max(1),
+            Some(IconName::ChevronRight),
+            move |click_label, _, cx| {
+                app_entity.update(cx, |this, cx| {
+                    this.inspect_in_analytics(dim, click_label, cx);
+                });
+            },
+        );
         if bounded_height {
             list.flex_1()
                 .min_h_0()
@@ -1561,12 +1066,8 @@ fn render_attribution_card(
     layout: &OverviewLayout,
 ) -> AnyElement {
     let bounded_height = layout.insights_side_by_side;
-    let pie_px = layout.dns_pie_px;
-    let pie_outer_r = (pie_px * 0.5 - 8.0).max(24.0);
-    let total = (overview.total_download + overview.total_upload).max(1);
-    let down_ratio = (overview.total_download as f32 / total as f32).clamp(0.02, 0.98);
-    let down_pct = (overview.total_download as f64 / total as f64) * 100.0;
-    let up_pct = (overview.total_upload as f64 / total as f64) * 100.0;
+    let pie_px = if layout.is_narrow { 112.0 } else { 132.0 };
+    let pie_outer_r = pie_px * 0.5 - 8.0;
 
     let pie_block: AnyElement = if pie_data.is_empty() {
         div()
@@ -1590,41 +1091,58 @@ fn render_attribution_card(
                 )
             })
             .collect();
-        let compact_legend = pie_px < 104.0 || (legend_items.len() >= 4 && pie_px < 128.0);
+
+        let donut = div()
+            .relative()
+            .size(px(pie_px))
+            .flex_shrink_0()
+            .child(
+                PieChart::new(pie_data)
+                    .id("overview-dns-pie")
+                    .interactive(true)
+                    .value(|d| d.value)
+                    .color(|d| d.color)
+                    .tooltip_name(|d| d.label.clone())
+                    .tooltip_value(|d, _, _| {
+                        format!("{} ({})", d.bytes_label, d.share_label).into()
+                    })
+                    .outer_radius(pie_outer_r)
+                    .inner_radius_ratio(0.62)
+                    .pad_angle(0.03),
+            )
+            .child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.colors.foreground)
+                            .child(format_percent(overview.fake_ip_ratio)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.colors.muted_foreground)
+                            .child("Fake-IP"),
+                    ),
+            );
 
         h_flex()
             .w_full()
             .min_w_0()
-            .overflow_hidden()
             .when(bounded_height, |el| el.flex_1().min_h_0())
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .size(px(pie_px))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .child(
-                        PieChart::new(pie_data)
-                            .id("overview-dns-pie")
-                            .interactive(true)
-                            .value(|d| d.value)
-                            .color(|d| d.color)
-                            .tooltip_name(|d| d.label.clone())
-                            .tooltip_value(|d, _, _| {
-                                format!("{} ({})", d.bytes_label, d.share_label).into()
-                            })
-                            .outer_radius(pie_outer_r)
-                            .inner_radius_ratio(0.60)
-                            .pad_angle(0.03),
-                    ),
-            )
+            .child(donut)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .gap(px(if compact_legend { 4.0 } else { 6.0 }))
+                    .gap_2()
                     .children(legend_items.into_iter().map(|(lbl, bytes, share, col)| {
                         v_flex()
                             .gap_0p5()
@@ -1641,7 +1159,7 @@ fn render_attribution_card(
                                             .min_w_0()
                                             .child(
                                                 div()
-                                                    .size(px(7.5))
+                                                    .size(px(8.0))
                                                     .rounded_full()
                                                     .bg(col)
                                                     .flex_shrink_0(),
@@ -1655,121 +1173,29 @@ fn render_attribution_card(
                                             ),
                                     )
                                     .child(
-                                        h_flex()
+                                        div()
                                             .flex_shrink_0()
-                                            .items_center()
-                                            .gap_1()
-                                            .when(compact_legend, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_color(theme.colors.muted_foreground)
-                                                        .child(bytes.clone()),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.colors.foreground)
-                                                    .child(share),
-                                            ),
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.colors.foreground)
+                                            .child(share),
                                     ),
                             )
-                            .when(!compact_legend, |el| {
-                                el.child(
-                                    div()
-                                        .pl(px(13.5))
-                                        .text_xs()
-                                        .text_color(theme.colors.muted_foreground)
-                                        .truncate()
-                                        .child(bytes),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .pl(px(14.0))
+                                    .text_xs()
+                                    .text_color(theme.colors.muted_foreground)
+                                    .truncate()
+                                    .child(bytes),
+                            )
                     })),
             )
             .into_any_element()
     };
 
-    let direction_block = v_flex()
-        .flex_shrink_0()
-        .gap_1p5()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.colors.foreground)
-                        .child(s.traffic_direction_title),
-                )
-                .child(
-                    div()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(format_bytes(overview.total_bytes)),
-                ),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .h(px(7.0))
-                .rounded_full()
-                .bg(theme.colors.muted)
-                .overflow_hidden()
-                .gap(px(2.0))
-                .when(overview.total_bytes > 0, |el| {
-                    el.child(
-                        div()
-                            .h_full()
-                            .w(relative(down_ratio))
-                            .bg(theme.colors.chart_1),
-                    )
-                    .child(div().h_full().flex_1().bg(theme.colors.chart_2))
-                }),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().size(px(6.5)).rounded_full().bg(theme.colors.chart_1))
-                        .child(
-                            div()
-                                .text_color(theme.colors.foreground)
-                                .child(format!("↓ {}", format_bytes(overview.total_download))),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.colors.muted_foreground)
-                                .child(format!("{down_pct:.0}%")),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().size(px(6.5)).rounded_full().bg(theme.colors.chart_2))
-                        .child(
-                            div()
-                                .text_color(theme.colors.foreground)
-                                .child(format!("↑ {}", format_bytes(overview.total_upload))),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.colors.muted_foreground)
-                                .child(format!("{up_pct:.0}%")),
-                        ),
-                ),
-        );
-
     let mut card = card_surface(theme)
         .p(m.card_pad)
         .gap_2p5()
-        .justify_between()
         .overflow_hidden()
         .when(bounded_height, |el| el.h_full().min_h_0());
     card = if layout.insights_side_by_side {
@@ -1787,14 +1213,12 @@ fn render_attribution_card(
         None,
     ))
     .child(pie_block)
-    .child(Separator::horizontal())
-    .child(direction_block)
     .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::TrendBand;
+    use crate::ui::charts::trend::TrendBand;
     use gpui_kit::SharedString;
     use std::collections::HashSet;
 

@@ -1,10 +1,14 @@
 #![allow(dead_code)]
 
 use crate::collector::CollectorService;
-use crate::config::{self, AppConfig, AppPaths, ProfileConfig, ProfileKind};
+use crate::config::{
+    self, AppConfig, AppPaths, DEFAULT_PROXY_BYPASS, DEFAULT_PROXY_HOST, ProfileConfig,
+    ProfileKind, SystemProxyConfig,
+};
 use crate::mihomo::{self, MihomoClient, YamlConnection};
 use crate::platform::{
-    self, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities, SystemProxyStatus,
+    self, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities, SystemProxySpec,
+    SystemProxyStatus,
 };
 use crate::storage::Storage;
 use anyhow::{Context, Result, anyhow};
@@ -123,15 +127,31 @@ impl CoreManager {
 
     pub fn snapshot(&self) -> CoreSnapshot {
         let st = self.state.read();
-        let proxy_port = st.connection.as_ref().map(|c| c.proxy_port).unwrap_or(0);
+        let cfg = self.config.read();
+        let yaml_port = st.connection.as_ref().map(|c| c.proxy_port).unwrap_or(0);
+        let (expected_host, effective_port) = if cfg.system_proxy.use_custom {
+            let h = if cfg.system_proxy.host.trim().is_empty() {
+                DEFAULT_PROXY_HOST
+            } else {
+                cfg.system_proxy.host.trim()
+            };
+            let p = if cfg.system_proxy.port > 0 {
+                cfg.system_proxy.port
+            } else {
+                yaml_port
+            };
+            (h, p)
+        } else {
+            (DEFAULT_PROXY_HOST, yaml_port)
+        };
         let endpoint = st
             .connection
             .as_ref()
             .map(|c| c.endpoint.clone())
             .unwrap_or_default();
         let web_url = st.connection.as_ref().and_then(|c| c.web_url());
-        let proxy_targets_core =
-            st.proxy.enabled && platform::proxy_server_targets_port(&st.proxy.server, proxy_port);
+        let proxy_targets_core = st.proxy.enabled
+            && platform::proxy_server_targets(&st.proxy.server, expected_host, effective_port);
 
         CoreSnapshot {
             running: st.pid != 0,
@@ -139,7 +159,7 @@ impl CoreManager {
             tun_enabled: st.tun_enabled,
             proxy_enabled: st.proxy.enabled,
             proxy_server: st.proxy.server.clone(),
-            proxy_port,
+            proxy_port: yaml_port,
             proxy_targets_core,
             mode: st.mode.clone(),
             version: st.version.clone(),
@@ -334,7 +354,7 @@ impl CoreManager {
     pub async fn stop_core(&self, disable_proxy_if_targeted: bool) -> Result<()> {
         let snap = self.snapshot();
         if disable_proxy_if_targeted && snap.proxy_targets_core {
-            let _ = self.platform.set_system_proxy(false, 0);
+            let _ = self.platform.set_system_proxy(false, None);
         }
 
         let cfg = self.config();
@@ -379,13 +399,53 @@ impl CoreManager {
         self.start_core().await
     }
 
+    pub async fn resolve_system_proxy_spec(&self) -> Result<SystemProxySpec> {
+        let cfg = self.config();
+        let sp = &cfg.system_proxy;
+        if !sp.use_custom {
+            let port = self.resolve_proxy_port().await?;
+            return Ok(SystemProxySpec {
+                host: DEFAULT_PROXY_HOST.to_string(),
+                port,
+                bypass: platform::parse_proxy_bypass(DEFAULT_PROXY_BYPASS),
+            });
+        }
+        let host = if sp.host.trim().is_empty() {
+            DEFAULT_PROXY_HOST.to_string()
+        } else {
+            sp.host.trim().to_string()
+        };
+        let port = if sp.port > 0 {
+            sp.port
+        } else {
+            self.resolve_proxy_port().await?
+        };
+        Ok(SystemProxySpec {
+            host,
+            port,
+            bypass: platform::parse_proxy_bypass(&sp.bypass),
+        })
+    }
+
+    pub async fn apply_system_proxy_config(&self, sp: SystemProxyConfig) -> Result<()> {
+        let mut next = self.config();
+        next.system_proxy = sp;
+        self.save_config(next)?;
+        if self.platform.get_system_proxy()?.enabled {
+            let spec = self.resolve_system_proxy_spec().await?;
+            self.platform.set_system_proxy(true, Some(&spec))?;
+            self.refresh_proxy_state();
+        }
+        Ok(())
+    }
+
     pub async fn toggle_system_proxy(&self) -> Result<()> {
         let cur = self.platform.get_system_proxy()?;
         if cur.enabled {
-            self.platform.set_system_proxy(false, 0)?;
+            self.platform.set_system_proxy(false, None)?;
         } else {
-            let port = self.resolve_proxy_port().await?;
-            self.platform.set_system_proxy(true, port)?;
+            let spec = self.resolve_system_proxy_spec().await?;
+            self.platform.set_system_proxy(true, Some(&spec))?;
         }
         self.refresh_proxy_state();
         Ok(())
@@ -510,7 +570,8 @@ impl CoreManager {
     }
 
     pub fn copy_proxy_env_to_clipboard(&self, shell: &str) -> Result<String> {
-        let port = self
+        let cfg = self.config();
+        let yaml_port = self
             .state
             .read()
             .connection
@@ -518,7 +579,22 @@ impl CoreManager {
             .map(|c| c.proxy_port)
             .filter(|&p| p > 0)
             .unwrap_or(7890);
-        let snippet = platform::proxy_env_snippet(shell, port);
+        let (host, port) = if cfg.system_proxy.use_custom {
+            let h = if cfg.system_proxy.host.trim().is_empty() {
+                DEFAULT_PROXY_HOST.to_string()
+            } else {
+                cfg.system_proxy.host.trim().to_string()
+            };
+            let p = if cfg.system_proxy.port > 0 {
+                cfg.system_proxy.port
+            } else {
+                yaml_port
+            };
+            (h, p)
+        } else {
+            (DEFAULT_PROXY_HOST.to_string(), yaml_port)
+        };
+        let snippet = platform::proxy_env_snippet(shell, &host, port);
         let mut cb = arboard::Clipboard::new().context("Open system clipboard")?;
         cb.set_text(snippet.clone())
             .context("Write clipboard text")?;

@@ -7,7 +7,7 @@ use crate::mihomo::{
 use crate::storage::{BackendRecord, Storage, TrafficBucketEntry};
 use anyhow::Result;
 use parking_lot::RwLock;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -77,6 +77,8 @@ struct BucketKey {
     network: String,
 }
 
+const SPEED_HISTORY_LEN: usize = 60;
+
 struct BackendRuntime {
     backend: BackendRecord,
     status: BackendLiveStatus,
@@ -86,6 +88,7 @@ struct BackendRuntime {
     last_download_total: i64,
     last_snapshot_at: Option<Instant>,
     live_connections: Vec<LiveConnection>,
+    speed_history: VecDeque<(i64, i64, i64)>,
     stop_tx: Option<watch::Sender<bool>>,
 }
 
@@ -225,6 +228,7 @@ impl CollectorService {
                 last_download_total: 0,
                 last_snapshot_at: None,
                 live_connections: Vec::new(),
+                speed_history: VecDeque::with_capacity(SPEED_HISTORY_LEN),
                 stop_tx: if enabled { Some(stop_tx) } else { None },
             };
             guard.runtimes.insert(b.id, rt);
@@ -370,8 +374,64 @@ impl CollectorService {
         out
     }
 
+    pub fn speed_history(&self, backend_id: Option<i64>) -> Vec<(i64, i64, i64)> {
+        let guard = self.inner.read();
+        if let Some(bid) = backend_id
+            && bid > 0
+        {
+            return guard
+                .runtimes
+                .get(&bid)
+                .map(|rt| rt.speed_history.iter().copied().collect())
+                .unwrap_or_default();
+        }
+        let mut by_sec: HashMap<i64, (i64, i64)> = HashMap::new();
+        for rt in guard.runtimes.values() {
+            for &(ts_ms, down, up) in &rt.speed_history {
+                let sec = ts_ms / 1000;
+                let entry = by_sec.entry(sec).or_insert((0, 0));
+                entry.0 += down;
+                entry.1 += up;
+            }
+        }
+        let mut pts: Vec<(i64, i64, i64)> = by_sec
+            .into_iter()
+            .map(|(sec, (down, up))| (sec * 1000, down, up))
+            .collect();
+        pts.sort_by_key(|p| p.0);
+        if pts.len() > SPEED_HISTORY_LEN {
+            pts.drain(..pts.len() - SPEED_HISTORY_LEN);
+        }
+        pts
+    }
+
     pub fn snapshot_buffer(&self) -> Vec<TrafficBucketEntry> {
         self.inner.read().buffer.values().cloned().collect()
+    }
+
+    pub fn clear_buffer(&self, backend_id: Option<i64>) {
+        let mut guard = self.inner.write();
+        match backend_id {
+            Some(bid) => guard.buffer.retain(|k, _| k.backend_id != bid),
+            None => guard.buffer.clear(),
+        }
+        self.bump_data_version();
+    }
+
+    pub fn clear_buffer_range(
+        &self,
+        backend_id: Option<i64>,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+    ) {
+        let mut guard = self.inner.write();
+        guard.buffer.retain(|k, e| {
+            let backend_match = backend_id.is_none_or(|bid| k.backend_id == bid);
+            let start_match = start_ms.is_none_or(|s| e.bucket_end >= s);
+            let end_match = end_ms.is_none_or(|end| e.bucket_start <= end);
+            !(backend_match && start_match && end_match)
+        });
+        self.bump_data_version();
     }
 
     pub fn flush_completed_buckets(&self) -> Result<()> {
@@ -574,6 +634,7 @@ impl CollectorService {
     }
 
     fn set_backend_disconnected(&self, backend_id: i64, err_msg: String) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let mut guard = self.inner.write();
         if let Some(rt) = guard.runtimes.get_mut(&backend_id) {
             rt.status.connected = false;
@@ -581,6 +642,16 @@ impl CollectorService {
             rt.status.upload_speed = 0;
             rt.status.download_speed = 0;
             rt.status.last_error = err_msg;
+            if rt
+                .speed_history
+                .back()
+                .is_none_or(|&(last_ts, _, _)| now_ms - last_ts >= 800)
+            {
+                if rt.speed_history.len() >= SPEED_HISTORY_LEN {
+                    rt.speed_history.pop_front();
+                }
+                rt.speed_history.push_back((now_ms, 0, 0));
+            }
         }
     }
 
@@ -746,6 +817,17 @@ impl CollectorService {
         rt.status.active_fake_ip_connections = active_fake_ip;
         rt.status.unresolved_fake_ip_connections = unresolved_fake_ip;
         rt.status.last_updated_ms = now_ms;
+        if rt
+            .speed_history
+            .back()
+            .is_none_or(|&(last_ts, _, _)| now_ms - last_ts >= 800)
+        {
+            if rt.speed_history.len() >= SPEED_HISTORY_LEN {
+                rt.speed_history.pop_front();
+            }
+            rt.speed_history
+                .push_back((now_ms, download_speed, upload_speed));
+        }
 
         // Release borrow on rt and merge deltas into shared bucket buffer
         let has_deltas = !pending_deltas.is_empty();

@@ -249,22 +249,30 @@ pub fn render_connections(
         render_desktop_table(app, &theme, s, page_rows, table_w, cx)
     };
 
+    let label_text = |text: String| {
+        let base = div().text_color(theme.colors.muted_foreground);
+        match sz {
+            gpui_kit::component::Size::Large => base.text_base(),
+            gpui_kit::component::Size::Medium => base.text_sm(),
+            _ => base.text_xs(),
+        }
+        .child(text)
+    };
+
     let page_size_buttons = h_flex()
         .items_center()
         .gap_1()
         .when(!is_compact, |el| {
             el.child(
                 div()
-                    .text_xs()
-                    .text_color(theme.colors.muted_foreground)
                     .mr_1()
-                    .child(s.conn_page_size_label),
+                    .child(label_text(s.conn_page_size_label.to_string())),
             )
         })
         .children([20usize, 50, 100].into_iter().map(|ps| {
             let active = page_size == ps;
             let btn = Button::new(("conn-ps", ps))
-                .with_size(gpui_kit::component::Size::XSmall)
+                .with_size(sz)
                 .label(ps.to_string())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.conn_page_size = ps;
@@ -284,14 +292,14 @@ pub fn render_connections(
         .gap_2()
         .child(
             h_flex()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.colors.muted_foreground)
-                        .child(s.fmt_conn_showing_range(start_idx + 1, end_idx, total_items)),
-                )
+                .child(label_text(s.fmt_conn_showing_range(
+                    start_idx + 1,
+                    end_idx,
+                    total_items,
+                )))
                 .child(page_size_buttons),
         )
         .child(

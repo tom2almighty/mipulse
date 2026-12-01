@@ -2,7 +2,7 @@
 
 use super::{
     AUTOSTART_ARG, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities,
-    PlatformKind, SystemProxyStatus, args_contain_autostart,
+    PlatformKind, SystemProxySpec, SystemProxyStatus, args_contain_autostart,
 };
 use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
@@ -107,26 +107,47 @@ impl PlatformAdapter for LinuxPlatform {
         }
     }
 
-    fn set_system_proxy(&self, enabled: bool, port: u16) -> Result<()> {
+    fn set_system_proxy(&self, enabled: bool, spec: Option<&SystemProxySpec>) -> Result<()> {
         match detect_desktop_proxy_backend() {
             Some("gnome") => {
                 if enabled {
-                    if port == 0 {
+                    let s = spec.ok_or_else(|| anyhow!("Missing system proxy configuration"))?;
+                    if s.port == 0 {
                         return Err(anyhow!("No valid local proxy port configured"));
                     }
-                    let p = port.to_string();
+                    let host = if s.host.trim().is_empty() {
+                        "127.0.0.1"
+                    } else {
+                        s.host.trim()
+                    };
+                    let p = s.port.to_string();
                     for schema in [
                         "org.gnome.system.proxy.http",
                         "org.gnome.system.proxy.https",
                         "org.gnome.system.proxy.socks",
                     ] {
                         let _ = Command::new("gsettings")
-                            .args(["set", schema, "host", "127.0.0.1"])
+                            .args(["set", schema, "host", host])
                             .status();
                         let _ = Command::new("gsettings")
                             .args(["set", schema, "port", &p])
                             .status();
                     }
+                    let ignore_items: Vec<String> = s
+                        .bypass
+                        .iter()
+                        .filter(|d| !d.eq_ignore_ascii_case("<local>"))
+                        .map(|d| format!("'{}'", d.replace('\'', "\\'")))
+                        .collect();
+                    let ignore_list = format!("[{}]", ignore_items.join(", "));
+                    let _ = Command::new("gsettings")
+                        .args([
+                            "set",
+                            "org.gnome.system.proxy",
+                            "ignore-hosts",
+                            &ignore_list,
+                        ])
+                        .status();
                     Command::new("gsettings")
                         .args(["set", "org.gnome.system.proxy", "mode", "manual"])
                         .status()?;

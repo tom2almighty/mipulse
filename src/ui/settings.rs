@@ -2,7 +2,7 @@ use crate::config::{
     APP_VERSION, AppConfig, LanguageSetting, RadiusPreset, ThemePreset, ThemeSetting, UiDensity,
 };
 use crate::core_manager::CoreSnapshot;
-use crate::format::format_bytes;
+use crate::format::{format_bytes, format_timestamp_tooltip};
 use crate::i18n;
 use crate::platform::{AutostartLevel, AutostartStatus};
 use crate::storage::{DAILY_BUCKET_MS, StorageStats};
@@ -42,8 +42,13 @@ pub fn render_settings(
     if app.settings_tab == SettingsTab::Appearance && !app.fonts_loaded {
         app.ensure_fonts_loaded(window, cx);
     }
-    if app.settings_tab == SettingsTab::Storage && !app.storage_stats_loaded {
-        app.request_storage_stats_refresh(cx);
+    if app.settings_tab == SettingsTab::Storage {
+        if !app.storage_stats_loaded {
+            app.request_storage_stats_refresh(cx);
+        }
+        if !app.backends_loaded {
+            app.request_backends_refresh(cx);
+        }
     }
 
     let locale = app.state.locale();
@@ -85,6 +90,7 @@ pub fn render_settings(
             };
             if this.settings_tab == SettingsTab::Storage {
                 this.request_storage_stats_refresh(cx);
+                this.request_backends_refresh(cx);
             }
             cx.notify();
         }));
@@ -821,9 +827,72 @@ fn render_storage_tab(
                 }),
         );
 
+    let cfg = app.state.core.config();
+    let oldest_ts = [db_stats.oldest_detail_ts, db_stats.oldest_summary_ts]
+        .into_iter()
+        .filter(|&t| t > 0)
+        .min()
+        .unwrap_or(0);
+    let span_text = if oldest_ts > 0 && db_stats.newest_ts > 0 {
+        format!(
+            "{} → {}",
+            format_timestamp_tooltip(oldest_ts, true),
+            format_timestamp_tooltip(db_stats.newest_ts, true)
+        )
+    } else {
+        "-".to_string()
+    };
+
+    let span_row = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_xs()
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.colors.muted_foreground)
+                .child(s.storage_time_span),
+        )
+        .child(
+            div()
+                .text_color(theme.colors.foreground)
+                .truncate()
+                .child(span_text),
+        );
+
+    let retention_row = setting_row(
+        theme,
+        s.storage_retention_title,
+        None,
+        h_flex().flex_wrap().items_center().gap_1p5().children(
+            [7u32, 30, 90, 365]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, days)| {
+                    let active = cfg.monitor.retention_days == days;
+                    let btn = Button::new(("storage-retention", idx))
+                        .with_size(sz)
+                        .label(s.fmt_retention_days(days))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = this.state.core.config();
+                            next.monitor.retention_days = days;
+                            let _ = this.state.core.save_config(next);
+                            cx.notify();
+                        }));
+                    if active { btn.primary() } else { btn.outline() }
+                }),
+        ),
+    );
+
     let summary_group = setting_group("settings-grp-storage", theme, m, s.storage_title)
         .child(metrics_strip)
+        .child(span_row)
         .child(path_row)
+        .child(Separator::horizontal())
+        .child(retention_row)
         .child(Separator::horizontal())
         .child(
             h_flex()
@@ -886,81 +955,33 @@ fn render_storage_tab(
                             })
                             .detach();
                         })),
-                )
-                .child({
-                    let danger_col = theme.colors.danger;
-                    Button::new("storage-clear")
-                        .with_size(sz)
-                        .danger()
-                        .icon(Icon::new(IconName::Trash))
-                        .label(s.storage_clear_all)
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            let app_entity = cx.entity().clone();
-                            window.open_alert_dialog(cx, move |alert, _, _| {
-                                let entity_ok = app_entity.clone();
-                                alert
-                                    .confirm()
-                                    .centered()
-                                    .icon(lucide(IconName::TriangleAlert, 18.0, danger_col))
-                                    .title(s.confirm_clear_all_title)
-                                    .description(s.confirm_clear_all_desc)
-                                    .ok_text(s.storage_clear_all)
-                                    .ok_variant(ButtonVariant::Danger)
-                                    .cancel_text(s.cancel)
-                                    .on_ok(move |_, _, cx| {
-                                        entity_ok.update(cx, |this, cx| {
-                                            let state = this.state.clone();
-                                            cx.spawn(async move |this, cx| {
-                                                let res = cx
-                                                    .background_executor()
-                                                    .spawn(async move {
-                                                        state.storage.clear_traffic(None)
-                                                    })
-                                                    .await;
-                                                let _ = this.update(cx, |app, cx| {
-                                                    let s = i18n::strings(app.state.locale());
-                                                    match res {
-                                                        Ok(()) => app
-                                                            .state
-                                                            .notify_ok(s.toast_cleared_all_traffic),
-                                                        Err(e) => {
-                                                            app.state.notify_err(e.to_string())
-                                                        }
-                                                    }
-                                                    app.state.collector.bump_data_version();
-                                                    app.request_storage_stats_refresh(cx);
-                                                    app.request_overview_refresh(
-                                                        true,
-                                                        app.last_is_compact,
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .detach();
-                                        });
-                                        true
-                                    })
-                            });
-                        }))
-                }),
+                ),
         );
 
-    let range_required_msg = s.storage_range_required;
+    let scope_id = app.storage_cleanup_backend_id;
+    let scope_name = scope_id
+        .and_then(|bid| app.backends_cache.iter().find(|b| b.id == bid))
+        .map(|b| b.name.clone())
+        .unwrap_or_else(|| s.all_backends.to_string());
     let danger_col = theme.colors.danger;
+
+    let has_selected_range =
+        date_time_to_ms_range(app.storage_date_picker.read(cx).date_time()).is_some();
     let range_picker = DatePicker::new(&app.storage_date_picker)
         .with_size(sz)
         .cleanable(true)
         .placeholder(s.storage_range_placeholder);
+    let clear_range_scope = scope_name.clone();
     let clear_range_btn = Button::new("storage-clear-range")
         .with_size(sz)
         .danger()
+        .disabled(!has_selected_range)
         .icon(Icon::new(IconName::Trash))
         .label(s.storage_clear_range)
         .on_click(cx.listener(move |this, _, window, cx| {
             let dt = this.storage_date_picker.read(cx).date_time();
             let Some((s_ms, e_ms)) = date_time_to_ms_range(dt) else {
-                this.state.notify_err(range_required_msg);
+                this.state.notify_err(s.storage_range_required);
                 cx.notify();
                 return;
             };
@@ -968,52 +989,24 @@ fn render_storage_tab(
                 .format("%Y-%m-%d")
                 .map(|v| v.to_string())
                 .unwrap_or_default();
-            let desc = format!("{} {range_text}", s.confirm_clear_range_desc);
+            let desc = format!(
+                "{} {} ({})",
+                s.confirm_clear_range_desc, range_text, clear_range_scope
+            );
             let app_entity = cx.entity().clone();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let entity_ok = app_entity.clone();
-                alert
-                    .confirm()
-                    .centered()
-                    .icon(lucide(IconName::TriangleAlert, 18.0, danger_col))
-                    .title(s.confirm_clear_range_title)
-                    .description(desc.clone())
-                    .ok_text(s.storage_clear_range)
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(s.cancel)
-                    .on_ok(move |_, _, cx| {
-                        entity_ok.update(cx, |this, cx| {
-                            let state = this.state.clone();
-                            cx.spawn(async move |this, cx| {
-                                let res = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        state.storage.clear_traffic_range(
-                                            None,
-                                            Some(s_ms),
-                                            Some(e_ms),
-                                        )
-                                    })
-                                    .await;
-                                let _ = this.update(cx, |app, cx| {
-                                    let s = i18n::strings(app.state.locale());
-                                    match res {
-                                        Ok((d_det, d_sum)) => app
-                                            .state
-                                            .notify_ok(s.fmt_deleted_range_rows(d_det, d_sum)),
-                                        Err(e) => app.state.notify_err(e.to_string()),
-                                    }
-                                    app.state.collector.bump_data_version();
-                                    app.request_storage_stats_refresh(cx);
-                                    app.request_overview_refresh(true, app.last_is_compact, cx);
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        });
-                        true
-                    })
-            });
+            open_cleanup_confirm(
+                window,
+                cx,
+                app_entity,
+                danger_col,
+                s.confirm_clear_range_title,
+                desc,
+                s.storage_clear_range,
+                s.cancel,
+                Some(s_ms),
+                Some(e_ms),
+                None,
+            );
         }));
 
     let range_inputs: AnyElement = if is_compact {
@@ -1031,50 +1024,113 @@ fn render_storage_tab(
             .into_any_element()
     };
 
-    let range_group = setting_group("settings-grp-cleanup", theme, m, s.storage_range_title)
+    let clear_all_btn = {
+        let scope_label = scope_name.clone();
+        Button::new("storage-clear")
+            .with_size(sz)
+            .danger()
+            .icon(Icon::new(IconName::Trash))
+            .label(s.storage_clear_all)
+            .on_click(cx.listener(move |_, _, window, cx| {
+                let app_entity = cx.entity().clone();
+                let desc = format!("{} ({})", s.confirm_clear_all_desc, scope_label);
+                open_cleanup_confirm(
+                    window,
+                    cx,
+                    app_entity,
+                    danger_col,
+                    s.confirm_clear_all_title,
+                    desc,
+                    s.storage_clear_all,
+                    s.cancel,
+                    None,
+                    None,
+                    None,
+                );
+            }))
+    };
+
+    let scope_row = (app.backends_cache.len() > 1).then(|| {
+        let mut btns = h_flex().flex_wrap().items_center().gap_1p5().child(
+            option_button(
+                "storage-scope-all",
+                s.all_backends,
+                scope_id.is_none(),
+                sz,
+                None,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.storage_cleanup_backend_id = None;
+                cx.notify();
+            })),
+        );
+        for b in &app.backends_cache {
+            let bid = b.id;
+            let active = scope_id == Some(bid);
+            let btn = Button::new(("storage-scope-b", bid as usize))
+                .with_size(sz)
+                .label(b.name.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.storage_cleanup_backend_id = Some(bid);
+                    cx.notify();
+                }));
+            btns = btns.child(if active { btn.primary() } else { btn.outline() });
+        }
+        setting_row(theme, s.storage_cleanup_scope, None, btns)
+    });
+
+    let mut range_group = setting_group("settings-grp-cleanup", theme, m, s.storage_cleanup_title);
+    if let Some(row) = scope_row {
+        range_group = range_group.child(row).child(Separator::horizontal());
+    }
+    let range_group = range_group
         .child(
-            h_flex().flex_wrap().gap_2().children(
-                [
-                    (7i64, s.storage_older_7d),
-                    (30, s.storage_older_30d),
-                    (90, s.storage_older_90d),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (days, lbl))| {
-                    Button::new(("storage-older", idx))
-                        .with_size(sz)
-                        .outline()
-                        .label(lbl)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let cutoff =
-                                chrono::Utc::now().timestamp_millis() - days * DAILY_BUCKET_MS;
-                            let state = this.state.clone();
-                            cx.spawn(async move |this, cx| {
-                                let res = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        state.storage.clear_traffic_range(None, None, Some(cutoff))
-                                    })
-                                    .await;
-                                let _ = this.update(cx, |app, cx| {
-                                    let s = i18n::strings(app.state.locale());
-                                    match res {
-                                        Ok((d_det, d_sum)) => app.state.notify_ok(
-                                            s.fmt_deleted_older_rows(d_det, d_sum, days),
-                                        ),
-                                        Err(e) => app.state.notify_err(e.to_string()),
-                                    }
-                                    app.state.collector.bump_data_version();
-                                    app.request_storage_stats_refresh(cx);
-                                    app.request_overview_refresh(true, app.last_is_compact, cx);
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        }))
-                }),
-            ),
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex().flex_wrap().gap_2().children(
+                        [
+                            (7i64, s.storage_older_7d),
+                            (30, s.storage_older_30d),
+                            (90, s.storage_older_90d),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (days, lbl))| {
+                            let scope_label = scope_name.clone();
+                            Button::new(("storage-older", idx))
+                                .with_size(sz)
+                                .outline()
+                                .label(lbl)
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    let cutoff = chrono::Utc::now().timestamp_millis()
+                                        - days * DAILY_BUCKET_MS;
+                                    let app_entity = cx.entity().clone();
+                                    let desc = format!(
+                                        "{} {} ({})",
+                                        s.confirm_clear_range_desc, lbl, scope_label
+                                    );
+                                    open_cleanup_confirm(
+                                        window,
+                                        cx,
+                                        app_entity,
+                                        danger_col,
+                                        s.confirm_clear_range_title,
+                                        desc,
+                                        lbl,
+                                        s.cancel,
+                                        None,
+                                        Some(cutoff),
+                                        Some(days),
+                                    );
+                                }))
+                        }),
+                    ),
+                )
+                .child(clear_all_btn),
         )
         .child(Separator::horizontal())
         .child(range_inputs);
@@ -1084,6 +1140,80 @@ fn render_storage_tab(
         .child(summary_group)
         .child(range_group)
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_cleanup_confirm(
+    window: &mut Window,
+    cx: &mut App,
+    app_entity: Entity<MiPulseApp>,
+    danger_col: Hsla,
+    title: &'static str,
+    desc: String,
+    ok_label: &'static str,
+    cancel_label: &'static str,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    days_toast: Option<i64>,
+) {
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let entity_ok = app_entity.clone();
+        alert
+            .confirm()
+            .centered()
+            .icon(lucide(IconName::TriangleAlert, 18.0, danger_col))
+            .title(title)
+            .description(desc.clone())
+            .ok_text(ok_label)
+            .ok_variant(ButtonVariant::Danger)
+            .cancel_text(cancel_label)
+            .on_ok(move |_, _, cx| {
+                entity_ok.update(cx, |this, cx| {
+                    let state = this.state.clone();
+                    let target_bid = this.storage_cleanup_backend_id;
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                if start_ms.is_none() && end_ms.is_none() {
+                                    state.collector.clear_buffer(target_bid);
+                                    state.storage.clear_traffic(target_bid).map(|()| None)
+                                } else {
+                                    state
+                                        .collector
+                                        .clear_buffer_range(target_bid, start_ms, end_ms);
+                                    state
+                                        .storage
+                                        .clear_traffic_range(target_bid, start_ms, end_ms)
+                                        .map(Some)
+                                }
+                            })
+                            .await;
+                        let _ = this.update(cx, |app, cx| {
+                            let s = i18n::strings(app.state.locale());
+                            match res {
+                                Ok(None) => app.state.notify_ok(s.toast_cleared_all_traffic),
+                                Ok(Some((d_det, d_sum))) => {
+                                    let msg = if let Some(d) = days_toast {
+                                        s.fmt_deleted_older_rows(d_det, d_sum, d)
+                                    } else {
+                                        s.fmt_deleted_range_rows(d_det, d_sum)
+                                    };
+                                    app.state.notify_ok(msg);
+                                }
+                                Err(e) => app.state.notify_err(e.to_string()),
+                            }
+                            app.state.collector.bump_data_version();
+                            app.request_storage_stats_refresh(cx);
+                            app.request_overview_refresh(true, app.last_is_compact, cx);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+                true
+            })
+    });
 }
 
 #[inline(never)]

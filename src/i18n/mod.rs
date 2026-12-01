@@ -364,6 +364,49 @@ pub struct Strings {
     pub explorer_items_suffix: &'static str,
     pub storage_db_path: &'static str,
     pub other_items: &'static str,
+
+    // System proxy customization
+    pub sys_proxy_config_title: &'static str,
+    pub sys_proxy_mode_default: &'static str,
+    pub sys_proxy_mode_custom: &'static str,
+    pub sys_proxy_host: &'static str,
+    pub sys_proxy_port: &'static str,
+    pub sys_proxy_bypass: &'static str,
+    pub sys_proxy_reset_default: &'static str,
+    pub sys_proxy_default_desc: &'static str,
+    pub toast_saved_sys_proxy: &'static str,
+    pub err_invalid_proxy_port: &'static str,
+
+    // Core backends tab
+    pub core_backend_switch_view: &'static str,
+    pub core_backend_active_view: &'static str,
+
+    // Storage enhancements
+    pub storage_time_span: &'static str,
+    pub storage_retention_title: &'static str,
+    pub storage_retention_days: &'static str,
+    pub storage_cleanup_title: &'static str,
+    pub storage_cleanup_scope: &'static str,
+
+    // Charts & Explorer enhancements
+    pub explorer_view_ranking: &'static str,
+    pub explorer_view_flow: &'static str,
+    pub explorer_search_placeholder: &'static str,
+    pub explorer_scale_linear: &'static str,
+    pub explorer_scale_sqrt: &'static str,
+    pub explorer_top3_concentration: &'static str,
+    pub explorer_active_items: &'static str,
+    pub explorer_entity_trend: &'static str,
+    pub explorer_col_name: &'static str,
+    pub explorer_col_hits: &'static str,
+    pub explorer_col_share: &'static str,
+    pub flow_proc_outbound: &'static str,
+    pub flow_rule_outbound: &'static str,
+    pub flow_proc_host: &'static str,
+    pub flow_outbound_host: &'static str,
+    pub chart_peak: &'static str,
+    pub chart_avg: &'static str,
+    pub chart_bucket_rate: &'static str,
 }
 
 impl Strings {
@@ -457,6 +500,11 @@ impl Strings {
 
     pub fn fmt_update_available(&self, version: &str) -> String {
         self.toast_update_available.replace("{version}", version)
+    }
+
+    pub fn fmt_retention_days(&self, days: u32) -> String {
+        self.storage_retention_days
+            .replace("{days}", &days.to_string())
     }
 }
 

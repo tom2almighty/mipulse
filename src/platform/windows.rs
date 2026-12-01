@@ -2,7 +2,7 @@
 
 use super::{
     AUTOSTART_ARG, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities,
-    PlatformKind, SystemProxyStatus, args_contain_autostart,
+    PlatformKind, SystemProxySpec, SystemProxyStatus, args_contain_autostart,
 };
 use crate::config::ThemeSetting;
 use anyhow::{Context, Result, anyhow};
@@ -42,7 +42,6 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SW_
 use windows::core::{PCSTR, PCWSTR, PWSTR};
 
 const INTERNET_SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-const PROXY_BYPASS_LIST: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 
 /// Enables dark-mode & Win11 themed rendering for Win32 HMENU context menus (used by `tray-icon`/`muda`)
 /// by invoking `uxtheme.dll`'s `SetPreferredAppMode` (ordinal 135) and `FlushMenuThemes` (ordinal 136).
@@ -247,10 +246,16 @@ impl PlatformAdapter for WindowsPlatform {
         }
     }
 
-    fn set_system_proxy(&self, enabled: bool, port: u16) -> Result<()> {
-        if enabled && port == 0 {
-            return Err(anyhow!("No valid local proxy port configured in YAML"));
-        }
+    fn set_system_proxy(&self, enabled: bool, spec: Option<&SystemProxySpec>) -> Result<()> {
+        let spec = if enabled {
+            let s = spec.ok_or_else(|| anyhow!("Missing system proxy configuration"))?;
+            if s.port == 0 {
+                return Err(anyhow!("No valid local proxy port configured in YAML"));
+            }
+            Some(s)
+        } else {
+            None
+        };
         unsafe {
             let key_w = to_wide(INTERNET_SETTINGS_KEY);
             let mut hkey = HKEY::default();
@@ -265,9 +270,15 @@ impl PlatformAdapter for WindowsPlatform {
             .context("Open Internet Settings for writing")?;
             let _kg = RegKeyGuard(hkey);
 
-            if enabled {
-                set_reg_string(hkey, "ProxyServer", &format!("127.0.0.1:{port}"))?;
-                set_reg_string(hkey, "ProxyOverride", PROXY_BYPASS_LIST)?;
+            if let Some(s) = spec {
+                let host = if s.host.trim().is_empty() {
+                    "127.0.0.1"
+                } else {
+                    s.host.trim()
+                };
+                set_reg_string(hkey, "ProxyServer", &format!("{host}:{}", s.port))?;
+                let bypass = s.bypass.join(";");
+                set_reg_string(hkey, "ProxyOverride", &bypass)?;
             }
             set_reg_dword(hkey, "ProxyEnable", if enabled { 1 } else { 0 })?;
 

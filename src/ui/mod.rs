@@ -1,3 +1,4 @@
+pub mod charts;
 pub mod components;
 mod connections;
 mod core;
@@ -13,8 +14,8 @@ use crate::config::{
 use crate::format::format_speed;
 use crate::i18n;
 use crate::storage::{
-    BackendRecord, DAILY_BUCKET_MS, Dimension, OverviewAnalyticsSnapshot, OverviewTrendSnapshot,
-    SortBy, StorageStats, parse_date_range_ms,
+    BackendRecord, DAILY_BUCKET_MS, Dimension, FlowKind, OverviewAnalyticsSnapshot,
+    OverviewTrendSnapshot, SortBy, StorageStats, parse_date_range_ms,
 };
 use crate::theme::{apply_ui_theme, hsla_to_hex, parse_hex_color};
 use crate::updater::UpdatePhase;
@@ -135,9 +136,15 @@ pub enum OverviewInsightTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplorerViewMode {
+    Ranking,
+    Flow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreTab {
     Control,
-    Engine,
+    Backends,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,9 +163,12 @@ struct OverviewQueryKey {
     custom_range_ms: Option<(i64, i64)>,
     dns_filter: String,
     insight_tab: OverviewInsightTab,
+    explorer_view_mode: ExplorerViewMode,
     explorer_dim: Dimension,
-    explorer_metric: TrendMetric,
+    explorer_drill_dim: Option<Dimension>,
+    explorer_sort: SortBy,
     explorer_selected_label: Option<String>,
+    explorer_flow_kind: FlowKind,
     domain_grouping: bool,
     exclude_direct: bool,
     is_compact: bool,
@@ -173,14 +183,18 @@ pub struct MiPulseApp {
     pub trend_chart_kind: TrendChartKind,
     pub trend_split: bool,
     pub trend_metric: TrendMetric,
-    pub overview_dns_filter: String,
     pub overview_insight_tab: OverviewInsightTab,
     pub core_tab: CoreTab,
     pub settings_tab: SettingsTab,
     pub selected_backend_id: Option<i64>,
+    pub explorer_view_mode: ExplorerViewMode,
     pub explorer_dim: Dimension,
+    pub explorer_drill_dim: Option<Dimension>,
     pub explorer_metric: TrendMetric,
+    pub explorer_sort: SortBy,
+    pub explorer_sqrt_scale: bool,
     pub explorer_selected_label: Option<String>,
+    pub explorer_flow_kind: FlowKind,
     pub dns_filter: String,
     pub new_profile_kind: ProfileKind,
     pub font_default_sentinel: String,
@@ -207,6 +221,7 @@ pub struct MiPulseApp {
     pub storage_stats_cache: StorageStats,
     pub storage_stats_loaded: bool,
     storage_stats_in_flight: bool,
+    pub storage_cleanup_backend_id: Option<i64>,
 
     pub backends_cache: Vec<BackendRecord>,
     pub backends_loaded: bool,
@@ -214,7 +229,11 @@ pub struct MiPulseApp {
 
     // Stateful GPUI Kit components
     pub conn_search_input: Entity<InputState>,
+    pub explorer_search_input: Entity<InputState>,
     pub core_path_input: Entity<InputState>,
+    pub sys_proxy_host_input: Entity<InputState>,
+    pub sys_proxy_port_input: Entity<InputState>,
+    pub sys_proxy_bypass_input: Entity<InputState>,
     pub profile_name_input: Entity<InputState>,
     pub profile_source_input: Entity<InputState>,
     pub backend_name_input: Entity<InputState>,
@@ -227,6 +246,7 @@ pub struct MiPulseApp {
     pub custom_radius_slider: Entity<SliderState>,
     pub autostart_delay_input: Entity<InputState>,
     pub conn_scroll_handle: VirtualListScrollHandle,
+    pub explorer_scroll_handle: VirtualListScrollHandle,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -241,10 +261,27 @@ impl MiPulseApp {
 
         let conn_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.search_placeholder));
+        let explorer_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.explorer_search_placeholder));
         let core_path_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("C:\\Tools\\mihomo\\mihomo.exe")
                 .default_value(core_path)
+        });
+        let sys_proxy_host_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::config::DEFAULT_PROXY_HOST)
+                .default_value(cfg.system_proxy.host.clone())
+        });
+        let sys_proxy_port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value(cfg.system_proxy.port.to_string())
+        });
+        let sys_proxy_bypass_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::config::DEFAULT_PROXY_BYPASS)
+                .default_value(cfg.system_proxy.bypass.clone())
         });
         let profile_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.profile_name));
@@ -331,6 +368,17 @@ impl MiPulseApp {
                 if matches!(ev, InputEvent::Change) {
                     this.conn_page = 1;
                     this.conn_scroll_handle = VirtualListScrollHandle::new();
+                    cx.notify();
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
+            &explorer_search_input,
+            window,
+            |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.explorer_scroll_handle = VirtualListScrollHandle::new();
                     cx.notify();
                 }
             },
@@ -464,14 +512,18 @@ impl MiPulseApp {
             trend_chart_kind: TrendChartKind::Area,
             trend_split: false,
             trend_metric: TrendMetric::Both,
-            overview_dns_filter: String::new(),
             overview_insight_tab: OverviewInsightTab::Outbounds,
             core_tab: CoreTab::Control,
             settings_tab: SettingsTab::General,
             selected_backend_id: None,
+            explorer_view_mode: ExplorerViewMode::Ranking,
             explorer_dim: Dimension::Process,
+            explorer_drill_dim: None,
             explorer_metric: TrendMetric::Both,
+            explorer_sort: SortBy::Total,
+            explorer_sqrt_scale: false,
             explorer_selected_label: None,
+            explorer_flow_kind: FlowKind::ProcessToOutbound,
             dns_filter: String::new(),
             new_profile_kind: ProfileKind::Local,
             font_default_sentinel,
@@ -493,11 +545,16 @@ impl MiPulseApp {
             storage_stats_cache: StorageStats::default(),
             storage_stats_loaded: false,
             storage_stats_in_flight: false,
+            storage_cleanup_backend_id: None,
             backends_cache: Vec::new(),
             backends_loaded: false,
             backends_in_flight: false,
             conn_search_input,
+            explorer_search_input,
             core_path_input,
+            sys_proxy_host_input,
+            sys_proxy_port_input,
+            sys_proxy_bypass_input,
             profile_name_input,
             profile_source_input,
             backend_name_input,
@@ -510,6 +567,7 @@ impl MiPulseApp {
             custom_radius_slider,
             autostart_delay_input,
             conn_scroll_handle: VirtualListScrollHandle::new(),
+            explorer_scroll_handle: VirtualListScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -551,15 +609,14 @@ impl MiPulseApp {
             backend_id: self.selected_backend_id,
             time_range: self.time_range,
             custom_range_ms: self.custom_range_ms,
-            dns_filter: if self.overview_sub_tab == OverviewSubTab::Trend {
-                self.overview_dns_filter.clone()
-            } else {
-                self.dns_filter.clone()
-            },
+            dns_filter: self.dns_filter.clone(),
             insight_tab: self.overview_insight_tab,
+            explorer_view_mode: self.explorer_view_mode,
             explorer_dim: self.explorer_dim,
-            explorer_metric: self.explorer_metric,
+            explorer_drill_dim: self.explorer_drill_dim,
+            explorer_sort: self.explorer_sort,
             explorer_selected_label: self.explorer_selected_label.clone(),
+            explorer_flow_kind: self.explorer_flow_kind,
             domain_grouping: mon.domain_grouping_enabled,
             exclude_direct: mon.filter_direct_traffic,
             is_compact,
@@ -610,11 +667,9 @@ impl MiPulseApp {
             OverviewInsightTab::Processes => Dimension::Process,
             OverviewInsightTab::Hosts => Dimension::Host,
         };
-        let sort_by = match key.explorer_metric {
-            TrendMetric::Both => SortBy::Total,
-            TrendMetric::Download => SortBy::Download,
-            TrendMetric::Upload => SortBy::Upload,
-        };
+        let sort_by = key.explorer_sort;
+        let flow_kind =
+            (key.explorer_view_mode == ExplorerViewMode::Flow).then_some(key.explorer_flow_kind);
 
         cx.spawn(async move |this, cx| {
             let key_bg = key.clone();
@@ -644,14 +699,17 @@ impl MiPulseApp {
                                 key_bg.backend_id,
                                 start_ms,
                                 end_ms,
+                                bucket_ms,
                                 use_summary,
                                 key_bg.explorer_dim,
+                                key_bg.explorer_drill_dim,
                                 &key_bg.dns_filter,
                                 key_bg.domain_grouping,
                                 key_bg.exclude_direct,
                                 key_bg.explorer_selected_label.as_deref(),
                                 key_bg.is_compact,
                                 sort_by,
+                                flow_kind,
                                 &buf,
                             )
                             .map(Err),
@@ -764,6 +822,7 @@ impl MiPulseApp {
             }
             NavTab::Settings if self.settings_tab == SettingsTab::Storage => {
                 self.request_storage_stats_refresh(cx);
+                self.request_backends_refresh(cx);
             }
             _ => {}
         }
@@ -771,8 +830,11 @@ impl MiPulseApp {
     }
 
     pub fn inspect_in_analytics(&mut self, dim: Dimension, label: String, cx: &mut Context<Self>) {
+        self.explorer_view_mode = ExplorerViewMode::Ranking;
         self.explorer_dim = dim;
+        self.explorer_drill_dim = None;
         self.explorer_selected_label = Some(label);
+        self.explorer_scroll_handle = VirtualListScrollHandle::new();
         self.active_tab = NavTab::Overview;
         self.overview_sub_tab = OverviewSubTab::Analytics;
         self.request_overview_refresh(true, self.last_is_compact, cx);

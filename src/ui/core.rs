@@ -1,5 +1,9 @@
-use crate::config::{AppConfig, ProfileConfig, ProfileKind};
+use crate::config::{
+    AppConfig, DEFAULT_PROXY_BYPASS, DEFAULT_PROXY_HOST, ProfileConfig, ProfileKind,
+    SystemProxyConfig,
+};
 use crate::core_manager::CoreSnapshot;
+use crate::format::format_speed;
 use crate::i18n;
 use crate::storage::BackendRecord;
 use crate::ui::components::{
@@ -40,7 +44,7 @@ pub fn render_core(
 
     let tab_idx = match app.core_tab {
         CoreTab::Control => 0,
-        CoreTab::Engine => 1,
+        CoreTab::Backends => 1,
     };
     let sz = m.control_size;
     let tab_bar = TabBar::new("core-inner-tabs")
@@ -51,12 +55,12 @@ pub fn render_core(
         .last_empty_space(div())
         .selected_index(tab_idx)
         .child(icon_tab(IconName::Cpu, s.core_tab_runtime))
-        .child(icon_tab(IconName::Server, s.core_tab_engine))
+        .child(icon_tab(IconName::Server, s.core_tab_backends))
         .on_click(cx.listener(|this, idx: &usize, _, cx| {
             this.core_tab = if *idx == 0 {
                 CoreTab::Control
             } else {
-                CoreTab::Engine
+                CoreTab::Backends
             };
             cx.notify();
         }));
@@ -90,17 +94,22 @@ pub fn render_core(
             .child(render_core_hero_card(
                 &theme, &m, s, &snap, has_webui, is_compact, cx,
             ))
+            .when(snap.capabilities.supports_system_proxy, |el| {
+                el.child(render_system_proxy_config_group(
+                    app, &theme, &m, s, &cfg, &snap, is_compact, cx,
+                ))
+            })
+            .child(render_core_binary_group(
+                app, &theme, &m, s, &cfg, is_compact, cx,
+            ))
             .child(render_core_profiles_group(
                 app, &theme, &m, s, &cfg, is_compact, cx,
             ))
             .into_any_element(),
-        CoreTab::Engine => v_flex()
+        CoreTab::Backends => v_flex()
             .w_full()
             .max_w(px(920.0))
             .gap(m.section_gap)
-            .child(render_core_binary_group(
-                app, &theme, &m, s, &cfg, is_compact, cx,
-            ))
             .child(render_core_backends_group(
                 app, &theme, &m, s, backends, is_compact, cx,
             ))
@@ -479,6 +488,264 @@ fn render_core_hero_card(
                     .child(note),
             )
         })
+        .into_any_element()
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn render_system_proxy_config_group(
+    app: &MiPulseApp,
+    theme: &Theme,
+    m: &UiMetrics,
+    s: &'static i18n::Strings,
+    cfg: &AppConfig,
+    snap: &CoreSnapshot,
+    is_compact: bool,
+    cx: &mut Context<MiPulseApp>,
+) -> AnyElement {
+    let sz = m.control_size;
+    let sp = &cfg.system_proxy;
+    let use_custom = sp.use_custom;
+
+    let mode_toggle = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(
+            option_button(
+                "sys-proxy-mode-default",
+                s.sys_proxy_mode_default,
+                !use_custom,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let mut next_sp = this.state.core.config().system_proxy;
+                if !next_sp.use_custom {
+                    return;
+                }
+                next_sp.use_custom = false;
+                let core = this.state.core.clone();
+                let state = this.state.clone();
+                this.state.runtime.spawn(async move {
+                    let st = i18n::strings(state.locale());
+                    match core.apply_system_proxy_config(next_sp).await {
+                        Ok(()) => state.notify_ok(st.toast_saved_sys_proxy),
+                        Err(e) => state.notify_err(e.to_string()),
+                    }
+                });
+                cx.notify();
+            })),
+        )
+        .child(
+            option_button(
+                "sys-proxy-mode-custom",
+                s.sys_proxy_mode_custom,
+                use_custom,
+                sz,
+                None,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                let mut next_sp = this.state.core.config().system_proxy;
+                if next_sp.use_custom {
+                    return;
+                }
+                next_sp.use_custom = true;
+                this.sys_proxy_host_input
+                    .update(cx, |st, cx| st.set_value(next_sp.host.clone(), window, cx));
+                this.sys_proxy_port_input.update(cx, |st, cx| {
+                    st.set_value(next_sp.port.to_string(), window, cx)
+                });
+                this.sys_proxy_bypass_input.update(cx, |st, cx| {
+                    st.set_value(next_sp.bypass.clone(), window, cx)
+                });
+                let _ = this.state.core.save_config({
+                    let mut c = this.state.core.config();
+                    c.system_proxy = next_sp;
+                    c
+                });
+                cx.notify();
+            })),
+        );
+
+    let effective_port = if snap.proxy_port > 0 {
+        snap.proxy_port.to_string()
+    } else {
+        "-".to_string()
+    };
+
+    let detail_el: AnyElement = if !use_custom {
+        subtle_surface(theme)
+            .p_2p5()
+            .gap_1()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.colors.muted_foreground)
+                            .child(s.sys_proxy_default_desc),
+                    )
+                    .child(status_tag(
+                        format!("{DEFAULT_PROXY_HOST}:{effective_port}"),
+                        TagVariant::Info,
+                    )),
+            )
+            .into_any_element()
+    } else {
+        let host_field = v_flex()
+            .flex_1()
+            .min_w(px(140.0))
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(s.sys_proxy_host),
+            )
+            .child(Input::new(&app.sys_proxy_host_input).with_size(sz));
+        let port_field = v_flex()
+            .w(px(if is_compact { 140.0 } else { 180.0 }))
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(s.sys_proxy_port),
+            )
+            .child(Input::new(&app.sys_proxy_port_input).with_size(sz));
+        let host_port_row: AnyElement = if is_compact {
+            v_flex()
+                .gap_2()
+                .child(host_field)
+                .child(port_field)
+                .into_any_element()
+        } else {
+            h_flex()
+                .gap_2()
+                .items_end()
+                .child(host_field)
+                .child(port_field)
+                .into_any_element()
+        };
+
+        let bypass_field = v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.colors.muted_foreground)
+                    .child(s.sys_proxy_bypass),
+            )
+            .child(Input::new(&app.sys_proxy_bypass_input).with_size(sz));
+
+        let actions = h_flex()
+            .justify_end()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("sys-proxy-reset-btn")
+                    .with_size(sz)
+                    .outline()
+                    .icon(Icon::new(IconName::RotateCw))
+                    .label(s.sys_proxy_reset_default)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let def = SystemProxyConfig {
+                            use_custom: true,
+                            ..SystemProxyConfig::default()
+                        };
+                        this.sys_proxy_host_input.update(cx, |st, cx| {
+                            st.set_value(DEFAULT_PROXY_HOST.to_string(), window, cx);
+                        });
+                        this.sys_proxy_port_input
+                            .update(cx, |st, cx| st.set_value("0".to_string(), window, cx));
+                        this.sys_proxy_bypass_input.update(cx, |st, cx| {
+                            st.set_value(DEFAULT_PROXY_BYPASS.to_string(), window, cx);
+                        });
+                        let core = this.state.core.clone();
+                        let state = this.state.clone();
+                        this.state.runtime.spawn(async move {
+                            let st = i18n::strings(state.locale());
+                            match core.apply_system_proxy_config(def).await {
+                                Ok(()) => state.notify_ok(st.toast_saved_sys_proxy),
+                                Err(e) => state.notify_err(e.to_string()),
+                            }
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("sys-proxy-save-btn")
+                    .with_size(sz)
+                    .primary()
+                    .icon(Icon::new(IconName::Check))
+                    .label(s.apply)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let st = i18n::strings(this.state.locale());
+                        let host_raw = this
+                            .sys_proxy_host_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_string();
+                        let port_raw = this
+                            .sys_proxy_port_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_string();
+                        let port = if port_raw.is_empty() {
+                            0
+                        } else if let Ok(p) = port_raw.parse::<u16>() {
+                            p
+                        } else {
+                            this.state.notify_err(st.err_invalid_proxy_port);
+                            return;
+                        };
+                        let bypass_raw = this
+                            .sys_proxy_bypass_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_string();
+                        let next_sp = SystemProxyConfig {
+                            use_custom: true,
+                            host: if host_raw.is_empty() {
+                                DEFAULT_PROXY_HOST.to_string()
+                            } else {
+                                host_raw
+                            },
+                            port,
+                            bypass: bypass_raw,
+                        };
+                        let core = this.state.core.clone();
+                        let state = this.state.clone();
+                        this.state.runtime.spawn(async move {
+                            let st = i18n::strings(state.locale());
+                            match core.apply_system_proxy_config(next_sp).await {
+                                Ok(()) => state.notify_ok(st.toast_saved_sys_proxy),
+                                Err(e) => state.notify_err(e.to_string()),
+                            }
+                        });
+                        cx.notify();
+                    })),
+            );
+
+        v_flex()
+            .gap_2p5()
+            .child(host_port_row)
+            .child(bypass_field)
+            .child(actions)
+            .into_any_element()
+    };
+
+    setting_group("core-grp-sys-proxy", theme, m, s.sys_proxy_config_title)
+        .child(setting_row(theme, s.system_proxy, None, mode_toggle))
+        .child(detail_el)
         .into_any_element()
 }
 
@@ -874,6 +1141,7 @@ fn render_core_backends_group(
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let sz = m.control_size;
+    let live_statuses = app.state.collector.all_statuses();
     let name_in = Input::new(&app.backend_name_input).with_size(sz);
     let url_in = Input::new(&app.backend_url_input).with_size(sz);
     let secret_in = Input::new(&app.backend_secret_input).with_size(sz);
@@ -935,6 +1203,29 @@ fn render_core_backends_group(
             .gap_2()
             .children(backends.into_iter().map(|b| {
                 let bid = b.id;
+                let live = live_statuses.iter().find(|st| st.backend_id == bid);
+                let connected = live.is_some_and(|st| st.connected);
+                let is_selected = app.selected_backend_id == Some(bid);
+                let status_line = match live {
+                    Some(st) if st.connected => {
+                        let ver = if st.mihomo_version.is_empty() {
+                            "Mihomo".to_string()
+                        } else {
+                            st.mihomo_version.clone()
+                        };
+                        format!(
+                            "{} · {} · {} {} · ↓ {} ↑ {}",
+                            b.url,
+                            ver,
+                            st.active_connections,
+                            s.kpi_active_connections,
+                            format_speed(st.download_speed),
+                            format_speed(st.upload_speed),
+                        )
+                    }
+                    _ => b.url.clone(),
+                };
+
                 h_flex()
                     .items_center()
                     .justify_between()
@@ -942,11 +1233,22 @@ fn render_core_backends_group(
                     .p_3()
                     .rounded(theme.radius)
                     .border_1()
-                    .border_color(theme.colors.border.opacity(0.75))
-                    .bg(theme
-                        .colors
-                        .muted
-                        .opacity(if theme.is_dark() { 0.58 } else { 0.48 }))
+                    .border_color(if is_selected {
+                        theme.colors.primary.opacity(0.6)
+                    } else {
+                        theme.colors.border.opacity(0.75)
+                    })
+                    .bg(if is_selected {
+                        theme
+                            .colors
+                            .primary
+                            .opacity(if theme.is_dark() { 0.14 } else { 0.08 })
+                    } else {
+                        theme
+                            .colors
+                            .muted
+                            .opacity(if theme.is_dark() { 0.58 } else { 0.48 })
+                    })
                     .child(
                         v_flex()
                             .flex_1()
@@ -956,6 +1258,13 @@ fn render_core_backends_group(
                                 h_flex()
                                     .items_center()
                                     .gap_2()
+                                    .child(div().size(px(7.0)).flex_shrink_0().rounded_full().bg(
+                                        if connected {
+                                            theme.colors.success
+                                        } else {
+                                            theme.colors.muted_foreground
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .text_sm()
@@ -969,35 +1278,78 @@ fn render_core_backends_group(
                                             s.managed_core_badge,
                                             TagVariant::Success,
                                         ))
-                                    }),
+                                    })
+                                    .when_some(
+                                        live.filter(|st| st.connected && !st.transport.is_empty()),
+                                        |el, st| {
+                                            el.child(status_tag(
+                                                st.transport.to_ascii_uppercase(),
+                                                TagVariant::Info,
+                                            ))
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.colors.muted_foreground)
                                     .truncate()
-                                    .child(b.url),
+                                    .child(status_line),
                             ),
                     )
-                    .when(!b.is_managed, |el| {
-                        el.child(
-                            Button::new(("del-backend", bid as usize))
-                                .with_size(sz)
-                                .ghost()
-                                .icon(Icon::new(IconName::Trash))
-                                .tooltip(s.delete)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let _ = this.state.storage.delete_backend(bid);
-                                    let _ = this.state.collector.reload_backends();
-                                    if this.selected_backend_id == Some(bid) {
-                                        this.selected_backend_id = None;
-                                    }
-                                    this.request_backends_refresh(cx);
-                                    this.request_overview_refresh(true, this.last_is_compact, cx);
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .flex_shrink_0()
+                            .child({
+                                let btn = Button::new(("inspect-backend", bid as usize))
+                                    .with_size(sz)
+                                    .label(if is_selected {
+                                        s.core_backend_active_view
+                                    } else {
+                                        s.core_backend_switch_view
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.selected_backend_id =
+                                            if is_selected { None } else { Some(bid) };
+                                        this.request_overview_refresh(
+                                            true,
+                                            this.last_is_compact,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }));
+                                if is_selected {
+                                    btn.primary()
+                                } else {
+                                    btn.outline()
+                                }
+                            })
+                            .when(!b.is_managed, |el| {
+                                el.child(
+                                    Button::new(("del-backend", bid as usize))
+                                        .with_size(sz)
+                                        .ghost()
+                                        .icon(Icon::new(IconName::Trash))
+                                        .tooltip(s.delete)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let _ = this.state.storage.delete_backend(bid);
+                                            let _ = this.state.collector.reload_backends();
+                                            if this.selected_backend_id == Some(bid) {
+                                                this.selected_backend_id = None;
+                                            }
+                                            this.request_backends_refresh(cx);
+                                            this.request_overview_refresh(
+                                                true,
+                                                this.last_is_compact,
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
             }))
             .into_any_element()
     };

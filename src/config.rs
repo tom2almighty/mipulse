@@ -12,6 +12,8 @@ pub const APP_VERSION: &str = env!("MIPULSE_VERSION");
 pub const LEGACY_CONFIG_FILENAME: &str = "mipulse.toml";
 pub const DB_FILENAME: &str = "mipulse.db";
 pub const LOG_FILENAME: &str = "mipulse.log";
+pub const DEFAULT_PROXY_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PROXY_BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -177,6 +179,29 @@ impl ProfileConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemProxyConfig {
+    #[serde(default)]
+    pub use_custom: bool,
+    #[serde(default = "default_proxy_host")]
+    pub host: String,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default = "default_proxy_bypass")]
+    pub bypass: String,
+}
+
+impl Default for SystemProxyConfig {
+    fn default() -> Self {
+        Self {
+            use_custom: false,
+            host: default_proxy_host(),
+            port: 0,
+            bypass: default_proxy_bypass(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreConfig {
     #[serde(default)]
     pub path: String,
@@ -277,6 +302,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub core: CoreConfig,
     #[serde(default)]
+    pub system_proxy: SystemProxyConfig,
+    #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
     pub monitor: MonitorConfig,
@@ -288,6 +315,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             core: CoreConfig::default(),
+            system_proxy: SystemProxyConfig::default(),
             ui: UiConfig::default(),
             monitor: MonitorConfig::default(),
             profiles: default_profiles(),
@@ -337,6 +365,11 @@ impl AppConfig {
     }
 
     pub fn normalize(&mut self) {
+        self.system_proxy.host = self.system_proxy.host.trim().to_string();
+        if self.system_proxy.host.is_empty() {
+            self.system_proxy.host = default_proxy_host();
+        }
+        self.system_proxy.bypass = self.system_proxy.bypass.trim().to_string();
         self.ui.custom_radius_px = self.ui.custom_radius_px.min(20);
         if self.ui.custom_primary_hex.trim().is_empty() {
             self.ui.custom_primary_hex = default_custom_primary_hex();
@@ -506,6 +539,14 @@ fn default_active_profile() -> String {
     "default".to_string()
 }
 
+fn default_proxy_host() -> String {
+    DEFAULT_PROXY_HOST.to_string()
+}
+
+fn default_proxy_bypass() -> String {
+    DEFAULT_PROXY_BYPASS.to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -545,6 +586,10 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.core.path = "mihomo.exe".into();
         cfg.core.active_profile = "work".into();
+        cfg.system_proxy.use_custom = true;
+        cfg.system_proxy.host = "127.0.0.1".into();
+        cfg.system_proxy.port = 7897;
+        cfg.system_proxy.bypass = "localhost;127.*".into();
         cfg.ui.language = LanguageSetting::ZhCn;
         cfg.ui.theme = ThemeSetting::Dark;
         cfg.ui.theme_preset = ThemePreset::Custom;

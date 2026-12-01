@@ -53,6 +53,21 @@ pub struct SystemProxyStatus {
     pub server: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemProxySpec {
+    pub host: String,
+    pub port: u16,
+    pub bypass: Vec<String>,
+}
+
+pub fn parse_proxy_bypass(raw: &str) -> Vec<String> {
+    raw.split([';', ',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformKind {
     Windows,
@@ -110,7 +125,7 @@ pub trait PlatformAdapter: Send + Sync {
 
     // --- System proxy ---
     fn get_system_proxy(&self) -> Result<SystemProxyStatus>;
-    fn set_system_proxy(&self, enabled: bool, port: u16) -> Result<()>;
+    fn set_system_proxy(&self, enabled: bool, spec: Option<&SystemProxySpec>) -> Result<()>;
 
     // --- Launch at login ---
     fn get_autostart(&self, exe: &Path) -> Result<AutostartStatus>;
@@ -140,25 +155,32 @@ pub fn current_platform() -> Box<dyn PlatformAdapter> {
     }
 }
 
-pub fn proxy_env_snippet(shell: &str, port: u16) -> String {
-    let addr = format!("http://127.0.0.1:{port}");
+pub fn proxy_env_snippet(shell: &str, host: &str, port: u16) -> String {
+    let h = if host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        host.trim()
+    };
+    let addr = format!("http://{h}:{port}");
     match shell {
         "powershell" => format!(
-            "$env:HTTP_PROXY=\"{addr}\"; $env:HTTPS_PROXY=\"{addr}\"; $env:ALL_PROXY=\"socks5://127.0.0.1:{port}\""
+            "$env:HTTP_PROXY=\"{addr}\"; $env:HTTPS_PROXY=\"{addr}\"; $env:ALL_PROXY=\"socks5://{h}:{port}\""
         ),
         "cmd" => format!(
-            "set HTTP_PROXY={addr} && set HTTPS_PROXY={addr} && set ALL_PROXY=socks5://127.0.0.1:{port}"
+            "set HTTP_PROXY={addr} && set HTTPS_PROXY={addr} && set ALL_PROXY=socks5://{h}:{port}"
         ),
-        _ => format!(
-            "export http_proxy={addr} https_proxy={addr} all_proxy=socks5://127.0.0.1:{port}"
-        ),
+        _ => format!("export http_proxy={addr} https_proxy={addr} all_proxy=socks5://{h}:{port}"),
     }
 }
 
-pub fn proxy_server_targets_port(server: &str, port: u16) -> bool {
+pub fn proxy_server_targets(server: &str, expected_host: &str, port: u16) -> bool {
     if port == 0 {
         return false;
     }
+    let norm_expected = expected_host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
     for part in server.split(';') {
         let mut entry = part.trim();
         if let Some((_, rhs)) = entry.split_once('=') {
@@ -170,7 +192,9 @@ pub fn proxy_server_targets_port(server: &str, port: u16) -> bool {
             let h = host
                 .trim_matches(|c| c == '[' || c == ']')
                 .to_ascii_lowercase();
-            if matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1") {
+            if matches!(h.as_str(), "127.0.0.1" | "localhost" | "::1")
+                || (!norm_expected.is_empty() && h == norm_expected)
+            {
                 return true;
             }
         }
@@ -189,5 +213,21 @@ mod tests {
         assert!(!args_contain_autostart(""));
         assert!(!args_contain_autostart("--autostart-foo"));
         assert!(!args_contain_autostart("--tray"));
+    }
+
+    #[test]
+    fn parses_bypass_and_matches_proxy_server() {
+        assert_eq!(
+            parse_proxy_bypass("localhost; 127.*, 10.*\n<local>;"),
+            vec!["localhost", "127.*", "10.*", "<local>"]
+        );
+        assert!(proxy_server_targets("127.0.0.1:7890", "127.0.0.1", 7890));
+        assert!(proxy_server_targets(
+            "http=192.168.1.10:7897",
+            "192.168.1.10",
+            7897
+        ));
+        assert!(!proxy_server_targets("127.0.0.1:7890", "127.0.0.1", 7897));
+        assert!(proxy_env_snippet("powershell", "192.168.1.5", 7897).contains("192.168.1.5:7897"));
     }
 }

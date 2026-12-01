@@ -9,7 +9,6 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{Icon, Sizable, Size, Theme, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 pub const COMPACT_BREAKPOINT_PX: f32 = 760.0;
@@ -316,45 +315,6 @@ pub fn progress_bar(theme: &Theme, ratio: f32, fill: Hsla, height_px: f32) -> Di
                 .w(relative(ratio.clamp(0.015, 1.0)))
                 .rounded_full()
                 .bg(fill),
-        )
-}
-
-/// Dual-color stacked bar illustrating total relative magnitude plus download (`chart_1`) vs
-/// upload (`chart_2`) split in a single clean track.
-pub fn stacked_traffic_bar(
-    theme: &Theme,
-    total_ratio: f32,
-    download_bytes: i64,
-    upload_bytes: i64,
-    height_px: f32,
-) -> Div {
-    let total = (download_bytes + upload_bytes).max(1);
-    let down_share = (download_bytes as f32 / total as f32).clamp(0.0, 1.0);
-    let clamped_total = total_ratio.clamp(0.015, 1.0);
-
-    div()
-        .h(px(height_px))
-        .w_full()
-        .rounded_full()
-        .bg(theme.colors.muted)
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .h_full()
-                .w(relative(clamped_total))
-                .rounded_full()
-                .overflow_hidden()
-                .when(download_bytes > 0, |el| {
-                    el.child(
-                        div()
-                            .h_full()
-                            .w(relative(down_share))
-                            .bg(theme.colors.chart_1),
-                    )
-                })
-                .when(upload_bytes > 0, |el| {
-                    el.child(div().h_full().flex_1().bg(theme.colors.chart_2))
-                }),
         )
 }
 

@@ -2,7 +2,7 @@
 
 use super::{
     AUTOSTART_ARG, AutostartLevel, AutostartStatus, PlatformAdapter, PlatformCapabilities,
-    PlatformKind, SystemProxyStatus,
+    PlatformKind, SystemProxySpec, SystemProxyStatus,
 };
 use anyhow::{Context, Result, anyhow};
 use std::path::Path;
@@ -98,23 +98,44 @@ impl PlatformAdapter for MacOsPlatform {
         Ok(SystemProxyStatus { enabled, server })
     }
 
-    fn set_system_proxy(&self, enabled: bool, port: u16) -> Result<()> {
+    fn set_system_proxy(&self, enabled: bool, spec: Option<&SystemProxySpec>) -> Result<()> {
         let service = active_network_service().unwrap_or_else(|| "Wi-Fi".into());
         let state = if enabled { "on" } else { "off" };
         if enabled {
-            if port == 0 {
+            let s = spec.ok_or_else(|| anyhow!("Missing system proxy configuration"))?;
+            if s.port == 0 {
                 return Err(anyhow!("No valid local proxy port configured"));
             }
-            let p = port.to_string();
+            let host = if s.host.trim().is_empty() {
+                "127.0.0.1"
+            } else {
+                s.host.trim()
+            };
+            let p = s.port.to_string();
             Command::new("networksetup")
-                .args(["-setwebproxy", &service, "127.0.0.1", &p])
+                .args(["-setwebproxy", &service, host, &p])
                 .status()?;
             Command::new("networksetup")
-                .args(["-setsecurewebproxy", &service, "127.0.0.1", &p])
+                .args(["-setsecurewebproxy", &service, host, &p])
                 .status()?;
             Command::new("networksetup")
-                .args(["-setsocksfirewallproxy", &service, "127.0.0.1", &p])
+                .args(["-setsocksfirewallproxy", &service, host, &p])
                 .status()?;
+
+            let domains: Vec<String> = s
+                .bypass
+                .iter()
+                .filter(|d| !d.eq_ignore_ascii_case("<local>"))
+                .cloned()
+                .collect();
+            let mut bypass_cmd = Command::new("networksetup");
+            bypass_cmd.args(["-setproxybypassdomains", &service]);
+            if domains.is_empty() {
+                bypass_cmd.arg("Empty");
+            } else {
+                bypass_cmd.args(&domains);
+            }
+            let _ = bypass_cmd.status();
         }
         Command::new("networksetup")
             .args(["-setwebproxystate", &service, state])
