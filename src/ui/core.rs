@@ -1036,7 +1036,9 @@ fn render_core_profiles_group(
                     };
                     let mut next = this.state.core.config();
                     next.profiles.insert(name.clone(), prof);
-                    if next.profiles.len() == 1 {
+                    if next.core.active_profile.is_empty()
+                        || !next.profiles.contains_key(&next.core.active_profile)
+                    {
                         next.core.active_profile = name.clone();
                     }
                     match this.state.core.save_config(next) {
@@ -1084,7 +1086,6 @@ fn render_core_profiles_group(
                 let is_active = name == &cfg.core.active_profile;
                 let name_for_activate = name.clone();
                 let name_for_del = name.clone();
-                let can_delete = cfg.profiles.len() > 1 && !is_active;
                 let (kind_icon, src_display) = match prof.kind {
                     ProfileKind::Local => (
                         IconName::FileCode,
@@ -1180,21 +1181,27 @@ fn render_core_profiles_group(
                                         })),
                                 )
                             })
-                            .when(can_delete, |el| {
-                                el.child(
-                                    Button::new(("prof-del", idx))
-                                        .with_size(sz)
-                                        .ghost()
-                                        .icon(Icon::new(IconName::Trash))
-                                        .tooltip(s.delete)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let mut next = this.state.core.config();
-                                            next.profiles.remove(&name_for_del);
-                                            let _ = this.state.core.save_config(next);
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
+                            .child(
+                                Button::new(("prof-del", idx))
+                                    .with_size(sz)
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Trash))
+                                    .tooltip(s.delete)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut next = this.state.core.config();
+                                        next.profiles.remove(&name_for_del);
+                                        if next.core.active_profile == name_for_del {
+                                            next.core.active_profile = next
+                                                .profiles
+                                                .keys()
+                                                .next()
+                                                .cloned()
+                                                .unwrap_or_default();
+                                        }
+                                        let _ = this.state.core.save_config(next);
+                                        cx.notify();
+                                    })),
+                            ),
                     )
             }))
             .into_any_element()

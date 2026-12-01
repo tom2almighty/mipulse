@@ -17,7 +17,7 @@ use crate::storage::{
     BackendRecord, DAILY_BUCKET_MS, Dimension, FlowKind, OverviewAnalyticsSnapshot,
     OverviewTrendSnapshot, SortBy, StorageStats, parse_date_range_ms,
 };
-use crate::theme::{apply_ui_theme, hsla_to_hex, parse_hex_color};
+use crate::theme::{apply_ui_theme, hsla_to_hex, parse_hex_color, preset_spec};
 use crate::updater::UpdatePhase;
 use components::{COMPACT_BREAKPOINT_PX, UiMetrics, icon_tab, lucide, titlebar_cluster};
 use gpui_kit::assets::IconName;
@@ -28,7 +28,7 @@ use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState, DateTim
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
+use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::status_bar::StatusBar;
@@ -39,6 +39,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +117,12 @@ pub fn date_time_to_ms_range(dt: DateTime) -> Option<(i64, i64)> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrendChartKind {
+    Area,
+    Bar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrendMetric {
     Both,
     Download,
@@ -143,6 +150,102 @@ pub enum SettingsTab {
     About,
 }
 
+#[derive(Clone)]
+pub struct ThemePresetOption {
+    pub preset: ThemePreset,
+    pub label: SharedString,
+    pub swatch: Hsla,
+}
+
+impl SelectItem for ThemePresetOption {
+    type Value = ThemePreset;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .size(px(10.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(self.swatch),
+                )
+                .child(div().truncate().child(self.label.clone()))
+                .into_any_element(),
+        )
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .size(px(10.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(self.swatch),
+            )
+            .child(div().truncate().child(self.label.clone()))
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.preset
+    }
+}
+
+fn build_theme_preset_options(
+    locale: i18n::Locale,
+    custom_hex: &str,
+    active_preset: ThemePreset,
+) -> (Vec<ThemePresetOption>, usize) {
+    let is_zh = locale.is_zh();
+    let s = i18n::strings(locale);
+    let custom_swatch =
+        parse_hex_color(custom_hex).unwrap_or_else(|| hsla(214.0 / 360.0, 0.50, 0.41, 1.0));
+
+    let mut options: Vec<ThemePresetOption> = ThemePreset::BUILTIN
+        .into_iter()
+        .map(|preset| {
+            let spec = preset_spec(preset);
+            ThemePresetOption {
+                preset,
+                label: if is_zh { spec.label_zh } else { spec.label_en }.into(),
+                swatch: spec.swatch,
+            }
+        })
+        .collect();
+    options.push(ThemePresetOption {
+        preset: ThemePreset::Custom,
+        label: s.theme_custom.into(),
+        swatch: custom_swatch,
+    });
+
+    let selected_row = options
+        .iter()
+        .position(|opt| opt.preset == active_preset)
+        .unwrap_or(0);
+    (options, selected_row)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnFilterCacheKey {
+    pub live_version: u64,
+    pub paused: bool,
+    pub paused_rev: u64,
+    pub backend_id: Option<i64>,
+    pub dns_filter: String,
+    pub query: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OverviewQueryKey {
     sub_tab: OverviewSubTab,
@@ -168,6 +271,7 @@ pub struct MiPulseApp {
     pub overview_sub_tab: OverviewSubTab,
     pub time_range: TimeRange,
     pub custom_range_ms: Option<(i64, i64)>,
+    pub trend_chart_kind: TrendChartKind,
     pub trend_metric: TrendMetric,
     pub overview_insight_tab: OverviewInsightTab,
     pub settings_tab: SettingsTab,
@@ -190,11 +294,16 @@ pub struct MiPulseApp {
     pub autostart_delay_seconds: u32,
     pub last_is_compact: bool,
 
-    // Connections pagination & pause state
+    // Connections pagination, pause & filter cache state
     pub conn_page: usize,
     pub conn_page_size: usize,
     pub conn_paused: bool,
+    pub conn_paused_rev: u64,
     pub conn_paused_snapshot: Vec<LiveConnection>,
+    pub conn_cache_key: Option<ConnFilterCacheKey>,
+    pub conn_filtered_cache: Rc<Vec<LiveConnection>>,
+    pub conn_total_down_speed: i64,
+    pub conn_total_up_speed: i64,
 
     // Async view-model caches (keep render() free of synchronous SQLite I/O)
     pub overview_trend_cache: OverviewTrendSnapshot,
@@ -230,6 +339,7 @@ pub struct MiPulseApp {
     pub data_date_picker: Entity<DatePickerState>,
     pub storage_date_picker: Entity<DatePickerState>,
     pub font_select: Entity<SelectState<SearchableVec<String>>>,
+    pub theme_preset_select: Entity<SelectState<SearchableVec<ThemePresetOption>>>,
     pub custom_color_picker: Entity<ColorPickerState>,
     pub custom_radius_slider: Entity<SliderState>,
     pub autostart_delay_input: Entity<InputState>,
@@ -313,6 +423,20 @@ impl MiPulseApp {
                 cx,
             )
             .searchable(true)
+        });
+
+        let (preset_options, selected_preset_row) = build_theme_preset_options(
+            state.locale(),
+            &cfg.ui.custom_primary_hex,
+            cfg.ui.theme_preset,
+        );
+        let theme_preset_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(preset_options),
+                Some(IndexPath::default().row(selected_preset_row)),
+                window,
+                cx,
+            )
         });
 
         let initial_custom_color = parse_hex_color(&cfg.ui.custom_primary_hex)
@@ -402,6 +526,16 @@ impl MiPulseApp {
                         this.apply_font_family(String::new(), window, cx)
                     }
                     Some(name) => this.apply_font_family(name.clone(), window, cx),
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
+            &theme_preset_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<ThemePresetOption>>, window, cx| {
+                if let SelectEvent::Confirm(Some(preset)) = ev {
+                    this.apply_theme_preset(*preset, window, cx);
                 }
             },
         ));
@@ -497,6 +631,7 @@ impl MiPulseApp {
             overview_sub_tab: OverviewSubTab::Trend,
             time_range: TimeRange::Hour24,
             custom_range_ms: None,
+            trend_chart_kind: TrendChartKind::Area,
             trend_metric: TrendMetric::Both,
             overview_insight_tab: OverviewInsightTab::Outbounds,
             settings_tab: SettingsTab::General,
@@ -521,7 +656,12 @@ impl MiPulseApp {
             conn_page: 1,
             conn_page_size: 50,
             conn_paused: false,
+            conn_paused_rev: 0,
             conn_paused_snapshot: Vec::new(),
+            conn_cache_key: None,
+            conn_filtered_cache: Rc::new(Vec::new()),
+            conn_total_down_speed: 0,
+            conn_total_up_speed: 0,
             overview_trend_cache: OverviewTrendSnapshot::default(),
             overview_analytics_cache: OverviewAnalyticsSnapshot::default(),
             overview_loaded_key: None,
@@ -551,6 +691,7 @@ impl MiPulseApp {
             data_date_picker,
             storage_date_picker,
             font_select,
+            theme_preset_select,
             custom_color_picker,
             custom_radius_slider,
             autostart_delay_input,
@@ -794,6 +935,7 @@ impl MiPulseApp {
                 .live_connections(self.selected_backend_id);
             self.conn_paused = true;
         }
+        self.conn_paused_rev = self.conn_paused_rev.wrapping_add(1);
         cx.notify();
     }
 
@@ -829,6 +971,19 @@ impl MiPulseApp {
         cx.notify();
     }
 
+    pub fn sync_theme_preset_select(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = self.state.core.config();
+        let (options, selected_row) = build_theme_preset_options(
+            self.state.locale(),
+            &cfg.ui.custom_primary_hex,
+            cfg.ui.theme_preset,
+        );
+        self.theme_preset_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(options), window, cx);
+            sel.set_selected_index(Some(IndexPath::default().row(selected_row)), window, cx);
+        });
+    }
+
     pub fn update_ui_theme(
         &mut self,
         window: &mut Window,
@@ -840,6 +995,7 @@ impl MiPulseApp {
         let ui_copy = next.ui.clone();
         let _ = self.state.core.save_config(next);
         apply_ui_theme(&ui_copy, window, cx);
+        self.sync_theme_preset_select(window, cx);
         cx.notify();
     }
 
@@ -900,7 +1056,7 @@ impl MiPulseApp {
     }
 
     /// Quick-toggles UI language between Chinese and English, syncing GPUI Kit's locale live.
-    pub fn toggle_language_quick(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_language_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next_lang = if self.state.locale().is_zh() {
             LanguageSetting::EnUs
         } else {
@@ -910,6 +1066,7 @@ impl MiPulseApp {
         next.ui.language = next_lang;
         let _ = self.state.core.save_config(next);
         i18n::sync_gpui_locale(i18n::Locale::resolve(next_lang));
+        self.sync_theme_preset_select(window, cx);
         cx.notify();
     }
 
@@ -924,6 +1081,7 @@ impl MiPulseApp {
         if self.conn_paused {
             self.conn_paused_snapshot
                 .retain(|c| !(c.backend_id == backend_id && c.id == conn_id));
+            self.conn_paused_rev = self.conn_paused_rev.wrapping_add(1);
             cx.notify();
         }
         let Some((_, settings)) = self.state.collector.preferred_controller(Some(backend_id))
@@ -944,6 +1102,7 @@ impl MiPulseApp {
                 Some(bid) if bid > 0 => self.conn_paused_snapshot.retain(|c| c.backend_id != bid),
                 _ => self.conn_paused_snapshot.clear(),
             }
+            self.conn_paused_rev = self.conn_paused_rev.wrapping_add(1);
             self.conn_page = 1;
             cx.notify();
         }
@@ -1182,6 +1341,7 @@ impl MiPulseApp {
                                 if app.conn_paused {
                                     app.conn_paused_snapshot =
                                         app.state.collector.live_connections(None);
+                                    app.conn_paused_rev = app.conn_paused_rev.wrapping_add(1);
                                 }
                                 app.request_overview_refresh(true, app.last_is_compact, cx);
                                 cx.notify();
@@ -1254,6 +1414,7 @@ impl MiPulseApp {
                                     if app.conn_paused {
                                         app.conn_paused_snapshot =
                                             app.state.collector.live_connections(Some(bid));
+                                        app.conn_paused_rev = app.conn_paused_rev.wrapping_add(1);
                                     }
                                     app.request_overview_refresh(true, app.last_is_compact, cx);
                                     cx.notify();
@@ -1475,8 +1636,8 @@ impl MiPulseApp {
                     .ghost()
                     .icon(Icon::new(IconName::Languages))
                     .tooltip(lang_tooltip)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_language_quick(cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_language_quick(window, cx);
                     })),
             );
 

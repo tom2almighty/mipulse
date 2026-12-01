@@ -14,15 +14,18 @@ use crate::ui::components::{
     section_header, status_tag,
 };
 use crate::ui::explorer;
-use crate::ui::{MiPulseApp, OverviewInsightTab, OverviewSubTab, TimeRange, TrendMetric};
+use crate::ui::{
+    MiPulseApp, OverviewInsightTab, OverviewSubTab, TimeRange, TrendChartKind, TrendMetric,
+};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::TagVariant;
-use gpui_kit::component::{ActiveTheme, Sizable, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -750,6 +753,40 @@ fn render_trend_card(
         Some(legend),
     );
 
+    let chart_kind_group = h_flex()
+        .items_center()
+        .gap_1()
+        .child({
+            let btn = Button::new("ov-mode-area")
+                .with_size(sz)
+                .icon(Icon::new(IconName::ChartLine))
+                .tooltip(s.chart_type_area)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.trend_chart_kind = TrendChartKind::Area;
+                    cx.notify();
+                }));
+            if app.trend_chart_kind == TrendChartKind::Area {
+                btn.primary()
+            } else {
+                btn.outline()
+            }
+        })
+        .child({
+            let btn = Button::new("ov-mode-bar")
+                .with_size(sz)
+                .icon(Icon::new(IconName::ChartColumn))
+                .tooltip(s.chart_type_bar)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.trend_chart_kind = TrendChartKind::Bar;
+                    cx.notify();
+                }));
+            if app.trend_chart_kind == TrendChartKind::Bar {
+                btn.primary()
+            } else {
+                btn.outline()
+            }
+        });
+
     let metric_group = h_flex().flex_wrap().items_center().gap_1().children(
         [
             (TrendMetric::Both, s.metric_both),
@@ -818,7 +855,14 @@ fn render_trend_card(
         .items_center()
         .justify_between()
         .gap_2()
-        .child(metric_group)
+        .child(
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(chart_kind_group)
+                .child(metric_group),
+        )
         .child(
             h_flex()
                 .flex_wrap()
@@ -835,6 +879,7 @@ fn render_trend_card(
         &app.dns_filter,
         hide_direct,
         app.selected_backend_id,
+        app.trend_chart_kind as u8,
         app.trend_metric as u8,
     )
         .hash(&mut hasher);
@@ -859,6 +904,7 @@ fn render_trend_card(
             theme,
             s,
             trend_data,
+            app.trend_chart_kind,
             app.trend_metric,
             layout.y_ticks,
             layout.x_ticks,

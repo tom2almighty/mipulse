@@ -115,6 +115,8 @@ pub struct Strings {
     pub kpi_fakeip_ratio: &'static str,
     pub kpi_active_connections: &'static str,
     pub chart_traffic_trend: &'static str,
+    pub chart_type_area: &'static str,
+    pub chart_type_bar: &'static str,
     pub metric_both: &'static str,
     pub metric_download: &'static str,
     pub metric_upload: &'static str,

@@ -1,15 +1,43 @@
 use crate::format::{format_bytes, format_speed, format_timestamp_short, format_timestamp_tooltip};
 use crate::i18n;
 use crate::storage::TrendPoint;
-use crate::ui::TrendMetric;
 use crate::ui::charts::{area_vertical_gradient, format_mb_tick, tooltip_card, tooltip_row};
-use gpui_kit::component::chart::AreaChart;
+use crate::ui::{TrendChartKind, TrendMetric};
+use gpui_kit::component::chart::{AreaChart, BarChart};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::hash::{Hash, Hasher};
+
+#[derive(Debug, Clone)]
+pub struct TrendBand {
+    pub timestamp: i64,
+    pub label: SharedString,
+}
+
+impl PartialEq for TrendBand {
+    fn eq(&self, other: &Self) -> bool {
+        self.timestamp == other.timestamp
+    }
+}
+
+impl Eq for TrendBand {}
+
+impl Hash for TrendBand {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.timestamp.hash(state);
+    }
+}
+
+impl From<TrendBand> for SharedString {
+    fn from(band: TrendBand) -> Self {
+        band.label
+    }
+}
 
 #[derive(Clone)]
 pub struct TrendDatum {
+    pub timestamp: i64,
     pub label: SharedString,
     pub tooltip_label: SharedString,
     pub download_mb: f64,
@@ -18,18 +46,30 @@ pub struct TrendDatum {
     pub bucket_secs: f64,
 }
 
+impl TrendDatum {
+    pub fn band(&self) -> TrendBand {
+        TrendBand {
+            timestamp: self.timestamp,
+            label: self.label.clone(),
+        }
+    }
+}
+
 pub fn build_trend_data(points: &[TrendPoint], bucket_ms: i64, daily_fmt: bool) -> Vec<TrendDatum> {
     let bucket_secs = ((bucket_ms.max(1000)) as f64) / 1000.0;
     points
         .iter()
         .map(|pt| {
-            let total = pt.download + pt.upload;
+            let down = pt.download.max(0);
+            let up = pt.upload.max(0);
+            let total = down + up;
             TrendDatum {
+                timestamp: pt.timestamp,
                 label: format_timestamp_short(pt.timestamp, daily_fmt).into(),
                 tooltip_label: format_timestamp_tooltip(pt.timestamp, daily_fmt).into(),
-                download_mb: (pt.download as f64) / (1024.0 * 1024.0),
-                upload_mb: (pt.upload as f64) / (1024.0 * 1024.0),
-                total_mb: (total as f64) / (1024.0 * 1024.0),
+                download_mb: ((down as f64) / (1024.0 * 1024.0)).max(0.0),
+                upload_mb: ((up as f64) / (1024.0 * 1024.0)).max(0.0),
+                total_mb: ((total as f64) / (1024.0 * 1024.0)).max(0.0),
                 bucket_secs,
             }
         })
@@ -88,7 +128,7 @@ fn build_single_series_area(
         .stroke(color)
         .fill(area_vertical_gradient(color, 0.34, 0.03))
         .name(name)
-        .natural()
+        .linear()
         .x_axis(true)
         .grid(true)
         .grid_dashed(true)
@@ -103,10 +143,51 @@ fn build_single_series_area(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_single_series_bar(
+    id: &'static str,
+    data: Vec<TrendDatum>,
+    is_upload: bool,
+    name: &'static str,
+    color: Hsla,
+    y_ticks: usize,
+    x_ticks: usize,
+    appear_key: u64,
+) -> AnyElement {
+    let len = data.len();
+    BarChart::new(data)
+        .id(id)
+        .appear_key(appear_key)
+        .band(TrendDatum::band)
+        .value(move |d| {
+            if is_upload {
+                d.upload_mb
+            } else {
+                d.download_mb
+            }
+        })
+        .fill(move |_, _, _, _| color)
+        .corner_radii(Corners::all(px(3.0)))
+        .name(name)
+        .label_axis(true)
+        .grid(true)
+        .grid_dashed(true)
+        .value_axis(true)
+        .value_tick_count(y_ticks)
+        .value_tick_format(format_mb_tick)
+        .tooltip_title(|d| d.tooltip_label.clone())
+        .tooltip_value(|_, v| format_mb_tick(v).into())
+        .tooltip_value_color(move |_, _| color)
+        .when(len >= 2, |c| c.band_tick_count(x_ticks))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_trend_chart(
     theme: &Theme,
     s: &'static i18n::Strings,
     trend_data: Vec<TrendDatum>,
+    kind: TrendChartKind,
     metric: TrendMetric,
     y_ticks: usize,
     x_ticks: usize,
@@ -123,8 +204,8 @@ pub fn render_trend_chart(
     let lbl_total = s.total;
     let lbl_rate = s.chart_bucket_rate;
 
-    match metric {
-        TrendMetric::Both => AreaChart::new(trend_data)
+    match (kind, metric) {
+        (TrendChartKind::Area, TrendMetric::Both) => AreaChart::new(trend_data)
             .id("ov-area-both")
             .appear_key(appear_key)
             .x(|d| d.label.clone())
@@ -132,12 +213,12 @@ pub fn render_trend_chart(
             .stroke(c_down)
             .fill(area_vertical_gradient(c_down, 0.30, 0.02))
             .name(s.download)
-            .natural()
+            .linear()
             .y(|d| d.upload_mb)
             .stroke(c_up)
             .fill(area_vertical_gradient(c_up, 0.36, 0.04))
             .name(s.upload)
-            .natural()
+            .linear()
             .grid(true)
             .grid_dashed(true)
             .y_axis(true)
@@ -177,7 +258,7 @@ pub fn render_trend_chart(
             })
             .when(data_len >= 2, |c| c.x_tick_count(ticks))
             .into_any_element(),
-        TrendMetric::Download => build_single_series_area(
+        (TrendChartKind::Area, TrendMetric::Download) => build_single_series_area(
             "ov-area-down",
             trend_data,
             false,
@@ -188,7 +269,7 @@ pub fn render_trend_chart(
             avg_val,
             appear_key,
         ),
-        TrendMetric::Upload => build_single_series_area(
+        (TrendChartKind::Area, TrendMetric::Upload) => build_single_series_area(
             "ov-area-up",
             trend_data,
             true,
@@ -197,6 +278,75 @@ pub fn render_trend_chart(
             y_ticks,
             ticks,
             avg_val,
+            appear_key,
+        ),
+        (TrendChartKind::Bar, TrendMetric::Both) => {
+            let primary_col = theme.colors.chart_1;
+            BarChart::new(trend_data)
+                .id("ov-bar-both")
+                .appear_key(appear_key)
+                .band(TrendDatum::band)
+                .value(|d| d.total_mb)
+                .fill(move |_, _, _, _| primary_col)
+                .corner_radii(Corners::all(px(3.0)))
+                .grid(true)
+                .grid_dashed(true)
+                .label_axis(true)
+                .value_axis(true)
+                .value_tick_count(y_ticks)
+                .value_tick_format(format_mb_tick)
+                .tooltip_content(move |d, _, cx| {
+                    let t = cx.theme();
+                    tooltip_card(
+                        d.tooltip_label.clone(),
+                        vec![
+                            tooltip_row(
+                                t,
+                                Some(c_down),
+                                lbl_down,
+                                format_mb_tick(d.download_mb),
+                                c_down,
+                            ),
+                            tooltip_row(t, Some(c_up), lbl_up, format_mb_tick(d.upload_mb), c_up),
+                            tooltip_row(
+                                t,
+                                None,
+                                lbl_rate,
+                                mb_to_rate_str(d.total_mb, d.bucket_secs),
+                                t.colors.muted_foreground,
+                            ),
+                        ],
+                        Some(tooltip_row(
+                            t,
+                            None,
+                            lbl_total,
+                            format_mb_tick(d.total_mb),
+                            t.colors.popover_foreground,
+                        )),
+                        cx,
+                    )
+                })
+                .when(data_len >= 2, |c| c.band_tick_count(ticks))
+                .into_any_element()
+        }
+        (TrendChartKind::Bar, TrendMetric::Download) => build_single_series_bar(
+            "ov-bar-down",
+            trend_data,
+            false,
+            s.download,
+            c_down,
+            y_ticks,
+            ticks,
+            appear_key,
+        ),
+        (TrendChartKind::Bar, TrendMetric::Upload) => build_single_series_bar(
+            "ov-bar-up",
+            trend_data,
+            true,
+            s.upload,
+            c_up,
+            y_ticks,
+            ticks,
             appear_key,
         ),
     }
@@ -254,12 +404,12 @@ pub fn render_sparkline(
         .stroke(c_down)
         .fill(area_vertical_gradient(c_down, 0.30, 0.02))
         .name(lbl_down)
-        .natural()
+        .linear()
         .y(|d| d.secondary)
         .stroke(c_up)
         .fill(area_vertical_gradient(c_up, 0.28, 0.02))
         .name(lbl_up)
-        .natural()
+        .linear()
         .x_axis(false)
         .y_axis(false)
         .grid(false)
@@ -289,5 +439,42 @@ pub fn render_sparkline(
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrendBand;
+    use gpui_kit::SharedString;
+    use std::collections::HashSet;
+
+    #[test]
+    fn trend_band_deduplicates_by_timestamp_not_display_label() {
+        let b1 = TrendBand {
+            timestamp: 1_700_000_000_000,
+            label: SharedString::from("11-15"),
+        };
+        let b2 = TrendBand {
+            timestamp: 1_700_021_600_000,
+            label: SharedString::from("11-15"),
+        };
+        let b1_dup = TrendBand {
+            timestamp: 1_700_000_000_000,
+            label: SharedString::from("other"),
+        };
+
+        assert_ne!(b1, b2);
+        assert_eq!(b1, b1_dup);
+
+        let mut set = HashSet::new();
+        assert!(set.insert(b1.clone()));
+        assert!(set.insert(b2.clone()));
+        assert!(!set.insert(b1_dup));
+        assert_eq!(set.len(), 2);
+
+        let s1: SharedString = b1.into();
+        let s2: SharedString = b2.into();
+        assert_eq!(s1.as_ref(), "11-15");
+        assert_eq!(s2.as_ref(), "11-15");
     }
 }

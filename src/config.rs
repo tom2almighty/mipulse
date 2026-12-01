@@ -211,7 +211,7 @@ impl Default for SystemProxyConfig {
 pub struct CoreConfig {
     #[serde(default)]
     pub path: String,
-    #[serde(default = "default_active_profile")]
+    #[serde(default)]
     pub active_profile: String,
     #[serde(default = "default_true")]
     pub auto_start_core: bool,
@@ -221,7 +221,7 @@ impl Default for CoreConfig {
     fn default() -> Self {
         Self {
             path: String::new(),
-            active_profile: default_active_profile(),
+            active_profile: String::new(),
             auto_start_core: true,
         }
     }
@@ -303,7 +303,7 @@ impl Default for MonitorConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     #[serde(default)]
     pub core: CoreConfig,
@@ -313,20 +313,8 @@ pub struct AppConfig {
     pub ui: UiConfig,
     #[serde(default)]
     pub monitor: MonitorConfig,
-    #[serde(default = "default_profiles")]
+    #[serde(default)]
     pub profiles: BTreeMap<String, ProfileConfig>,
-}
-
-impl Default for AppConfig {
-    fn default() -> Self {
-        Self {
-            core: CoreConfig::default(),
-            system_proxy: SystemProxyConfig::default(),
-            ui: UiConfig::default(),
-            monitor: MonitorConfig::default(),
-            profiles: default_profiles(),
-        }
-    }
 }
 
 impl AppConfig {
@@ -387,9 +375,18 @@ impl AppConfig {
         if self.monitor.flush_interval_ms < 10_000 {
             self.monitor.flush_interval_ms = 10_000;
         }
+        if self.profiles.len() == 1
+            && self
+                .profiles
+                .get("default")
+                .is_some_and(|p| p.path.trim().is_empty() && p.url.trim().is_empty())
+        {
+            self.profiles.clear();
+        }
         if self.profiles.is_empty() {
-            self.profiles = default_profiles();
-            self.core.active_profile = default_active_profile();
+            self.core.active_profile.clear();
+        } else if !self.profiles.contains_key(&self.core.active_profile) {
+            self.core.active_profile = self.profiles.keys().next().cloned().unwrap_or_default();
         }
     }
 
@@ -541,10 +538,6 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn default_active_profile() -> String {
-    "default".to_string()
-}
-
 fn default_proxy_host() -> String {
     DEFAULT_PROXY_HOST.to_string()
 }
@@ -575,12 +568,6 @@ fn default_poll_interval_ms() -> u64 {
 
 fn default_flush_interval_ms() -> u64 {
     600_000
-}
-
-fn default_profiles() -> BTreeMap<String, ProfileConfig> {
-    let mut map = BTreeMap::new();
-    map.insert("default".to_string(), ProfileConfig::default());
-    map
 }
 
 #[cfg(test)]

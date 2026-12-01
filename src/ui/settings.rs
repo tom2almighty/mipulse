@@ -6,7 +6,6 @@ use crate::format::{format_bytes, format_timestamp_tooltip};
 use crate::i18n;
 use crate::platform::{AutostartLevel, AutostartStatus};
 use crate::storage::{DAILY_BUCKET_MS, StorageStats};
-use crate::theme::{parse_hex_color, preset_spec};
 use crate::ui::components::{
     UiMetrics, card_surface, icon_tab, lucide, option_button, page_title, progress_bar,
     setting_group, setting_row, status_tag, subtle_surface,
@@ -121,15 +120,7 @@ pub fn render_settings(
         SettingsTab::Appearance => v_flex()
             .w_full()
             .gap(m.section_gap)
-            .child(render_appearance_tab(
-                app,
-                &theme,
-                &m,
-                s,
-                locale.is_zh(),
-                &cfg,
-                cx,
-            ))
+            .child(render_appearance_tab(app, &theme, &m, s, &cfg, cx))
             .into_any_element(),
         SettingsTab::Storage => v_flex()
             .w_full()
@@ -346,16 +337,12 @@ fn render_appearance_tab(
     theme: &Theme,
     m: &UiMetrics,
     s: &'static i18n::Strings,
-    is_zh: bool,
     cfg: &AppConfig,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     let sz = m.control_size;
     let primary = theme.colors.primary;
-    let primary_soft = primary.opacity(if theme.is_dark() { 0.16 } else { 0.10 });
-    let custom_swatch = parse_hex_color(&cfg.ui.custom_primary_hex).unwrap_or(primary);
     let custom_theme_active = cfg.ui.theme_preset == ThemePreset::Custom;
-    let swatch_px = m.swatch_px;
 
     let mode_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
         [
@@ -379,72 +366,14 @@ fn render_appearance_tab(
         }),
     );
 
-    let preset_cards = h_flex()
-        .flex_wrap()
-        .gap_2()
-        .children(ThemePreset::BUILTIN.into_iter().map(|preset| {
-            let spec = preset_spec(preset);
-            let active = cfg.ui.theme_preset == preset;
-            let label = if is_zh { spec.label_zh } else { spec.label_en };
-            Button::new(("theme-preset", preset as usize))
-                .with_size(sz)
-                .outline()
-                .when(active, |btn| btn.border_color(primary).bg(primary_soft))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.apply_theme_preset(preset, window, cx);
-                }))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().size(swatch_px).rounded_full().bg(spec.swatch))
-                        .child(
-                            div()
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if active {
-                                    primary
-                                } else {
-                                    theme.colors.foreground
-                                })
-                                .child(label),
-                        ),
-                )
-        }))
-        .child(
-            Button::new("theme-preset-custom")
-                .with_size(sz)
-                .outline()
-                .when(custom_theme_active, |btn| {
-                    btn.border_color(primary).bg(primary_soft)
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.apply_theme_preset(ThemePreset::Custom, window, cx);
-                }))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(div().size(swatch_px).rounded_full().bg(custom_swatch))
-                        .child(
-                            div()
-                                .font_weight(if custom_theme_active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if custom_theme_active {
-                                    primary
-                                } else {
-                                    theme.colors.foreground
-                                })
-                                .child(s.theme_custom),
-                        ),
-                ),
-        );
+    let preset_select_row = setting_row(
+        theme,
+        s.pref_theme_preset,
+        None,
+        div()
+            .w(px(210.0))
+            .child(Select::new(&app.theme_preset_select).with_size(sz)),
+    );
 
     let density_buttons = h_flex().flex_wrap().items_center().gap_1p5().children(
         [
@@ -495,7 +424,7 @@ fn render_appearance_tab(
     let theme_group = setting_group("settings-grp-theme", theme, m, s.pref_theme_preset)
         .child(setting_row(theme, s.pref_theme, None, mode_buttons))
         .child(Separator::horizontal())
-        .child(preset_cards)
+        .child(preset_select_row)
         .when(custom_theme_active, |el| {
             el.child(
                 subtle_surface(theme).px_3().py_2().child(
@@ -546,11 +475,12 @@ fn render_appearance_tab(
                 sz,
                 None,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 let mut next = this.state.core.config();
                 next.ui.language = lang;
                 let _ = this.state.core.save_config(next);
                 i18n::sync_gpui_locale(i18n::Locale::resolve(lang));
+                this.sync_theme_preset_select(window, cx);
                 cx.notify();
             }))
         }),

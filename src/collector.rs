@@ -109,6 +109,7 @@ pub struct CollectorService {
     inner: Arc<RwLock<CollectorInner>>,
     ui_active: Arc<AtomicBool>,
     data_version: Arc<AtomicU64>,
+    live_version: Arc<AtomicU64>,
 }
 
 impl CollectorService {
@@ -134,6 +135,7 @@ impl CollectorService {
             inner: Arc::new(RwLock::new(inner)),
             ui_active: Arc::new(AtomicBool::new(false)),
             data_version: Arc::new(AtomicU64::new(1)),
+            live_version: Arc::new(AtomicU64::new(1)),
         };
         svc.reload_backends()?;
         svc.start_maintenance_loop();
@@ -146,6 +148,14 @@ impl CollectorService {
 
     pub fn bump_data_version(&self) {
         self.data_version.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn live_version(&self) -> u64 {
+        self.live_version.load(Ordering::Relaxed)
+    }
+
+    pub fn bump_live_version(&self) {
+        self.live_version.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Toggles whether the UI window is open. When headless in tray, skips building
@@ -164,6 +174,7 @@ impl CollectorService {
             rt.live_connections.clear();
             rt.live_connections.shrink_to_fit();
         }
+        self.bump_live_version();
     }
 
     pub fn storage(&self) -> &Storage {
@@ -241,6 +252,7 @@ impl CollectorService {
             }
         }
         self.bump_data_version();
+        self.bump_live_version();
         Ok(())
     }
 
@@ -808,6 +820,7 @@ impl CollectorService {
         } else {
             rt.live_connections.clear();
         }
+        self.bump_live_version();
         rt.status.upload_speed = upload_speed;
         rt.status.download_speed = download_speed;
         rt.status.upload_total = payload.upload_total;

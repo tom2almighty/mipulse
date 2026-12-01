@@ -4,10 +4,10 @@ use crate::i18n;
 use crate::mihomo::{
     DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED, DNS_MODE_NORMAL, DNS_MODE_REDIR_HOST,
 };
-use crate::ui::MiPulseApp;
 use crate::ui::components::{
     UiMetrics, card_surface, emoji_text, empty_view, lucide, option_button, page_title, status_tag,
 };
+use crate::ui::{ConnFilterCacheKey, MiPulseApp};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -42,49 +42,67 @@ pub fn render_connections(
         .trim()
         .to_ascii_lowercase();
 
-    let all_conns = if app.conn_paused {
-        app.conn_paused_snapshot.clone()
-    } else {
-        app.state
-            .collector
-            .live_connections(app.selected_backend_id)
+    let cache_key = ConnFilterCacheKey {
+        live_version: if app.conn_paused {
+            0
+        } else {
+            app.state.collector.live_version()
+        },
+        paused: app.conn_paused,
+        paused_rev: app.conn_paused_rev,
+        backend_id: app.selected_backend_id,
+        dns_filter: app.dns_filter.clone(),
+        query: query.clone(),
     };
-    let filtered: Vec<_> = all_conns
-        .into_iter()
-        .filter(|c| {
-            let dns_ok = match app.dns_filter.as_str() {
-                "" | "all" => true,
-                DNS_MODE_FAKE_IP => crate::mihomo::is_fake_ip_mode(&c.dns_mode),
-                other => c.dns_mode == other,
-            };
-            if !dns_ok {
-                return false;
-            }
-            if query.is_empty() {
-                return true;
-            }
-            c.host.to_ascii_lowercase().contains(&query)
-                || c.process.to_ascii_lowercase().contains(&query)
-                || c.outbound.to_ascii_lowercase().contains(&query)
-                || c.rule_group.to_ascii_lowercase().contains(&query)
-                || c.destination_ip.to_ascii_lowercase().contains(&query)
-        })
-        .collect();
 
-    let total_down_speed: i64 = filtered.iter().map(|c| c.download_speed).sum();
-    let total_up_speed: i64 = filtered.iter().map(|c| c.upload_speed).sum();
+    if app.conn_cache_key.as_ref() != Some(&cache_key) {
+        let source = if app.conn_paused {
+            app.conn_paused_snapshot.clone()
+        } else {
+            app.state
+                .collector
+                .live_connections(app.selected_backend_id)
+        };
+        let filtered: Vec<LiveConnection> = source
+            .into_iter()
+            .filter(|c| {
+                let dns_ok = match cache_key.dns_filter.as_str() {
+                    "" | "all" => true,
+                    DNS_MODE_FAKE_IP => crate::mihomo::is_fake_ip_mode(&c.dns_mode),
+                    other => c.dns_mode == other,
+                };
+                if !dns_ok {
+                    return false;
+                }
+                if cache_key.query.is_empty() {
+                    return true;
+                }
+                c.host.to_ascii_lowercase().contains(&cache_key.query)
+                    || c.process.to_ascii_lowercase().contains(&cache_key.query)
+                    || c.outbound.to_ascii_lowercase().contains(&cache_key.query)
+                    || c.rule_group.to_ascii_lowercase().contains(&cache_key.query)
+                    || c.destination_ip
+                        .to_ascii_lowercase()
+                        .contains(&cache_key.query)
+            })
+            .collect();
+        app.conn_total_down_speed = filtered.iter().map(|c| c.download_speed).sum();
+        app.conn_total_up_speed = filtered.iter().map(|c| c.upload_speed).sum();
+        app.conn_filtered_cache = Rc::new(filtered);
+        app.conn_cache_key = Some(cache_key);
+    }
 
-    let total_items = filtered.len();
+    let filtered_rc = app.conn_filtered_cache.clone();
+    let total_down_speed = app.conn_total_down_speed;
+    let total_up_speed = app.conn_total_up_speed;
+
+    let total_items = filtered_rc.len();
     let page_size = app.conn_page_size.max(1);
     let total_pages = total_items.div_ceil(page_size).max(1);
     let current_page = app.conn_page.clamp(1, total_pages);
     let start_idx = (current_page - 1) * page_size;
     let end_idx = (start_idx + page_size).min(total_items);
-    let page_rows = if total_items == 0 {
-        Vec::new()
-    } else {
-        filtered[start_idx..end_idx].to_vec()
-    };
+    let page_len = end_idx.saturating_sub(start_idx);
 
     let sz = m.control_size;
     let title_row = h_flex()
@@ -234,7 +252,7 @@ pub fn render_connections(
         );
 
     let table_w = (viewport.width.as_f32() - m.page_pad.as_f32() * 2.0).max(320.0);
-    let list_body = if page_rows.is_empty() {
+    let list_body = if page_len == 0 {
         card_surface(&theme)
             .flex_1()
             .items_center()
@@ -242,9 +260,19 @@ pub fn render_connections(
             .child(empty_view(IconName::Network, s.no_data, Some(s.empty_hint)))
             .into_any_element()
     } else if is_compact {
-        render_compact_cards(&theme, &m, s, page_rows, cx)
+        render_compact_cards(&theme, &m, s, &filtered_rc[start_idx..end_idx], cx)
     } else {
-        render_desktop_table(app, &theme, &m, s, page_rows, table_w, cx)
+        render_desktop_table(
+            app,
+            &theme,
+            &m,
+            s,
+            filtered_rc,
+            start_idx,
+            page_len,
+            table_w,
+            cx,
+        )
     };
 
     let label_text = |text: String| {
@@ -332,7 +360,7 @@ fn render_compact_cards(
     theme: &Theme,
     m: &UiMetrics,
     s: &'static i18n::Strings,
-    filtered: Vec<LiveConnection>,
+    filtered: &[LiveConnection],
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
     v_flex()
@@ -341,7 +369,7 @@ fn render_compact_cards(
         .min_w_0()
         .overflow_y_scrollbar()
         .gap_2()
-        .children(filtered.into_iter().enumerate().map(|(idx, c)| {
+        .children(filtered.iter().enumerate().map(|(idx, c)| {
             let bid = c.backend_id;
             let cid = c.id.clone();
             let host_port = format_host_port(&c.host, &c.destination_port);
@@ -438,12 +466,15 @@ fn render_compact_cards(
 /// keeping rendering cost O(visible_rows) even with thousands of concurrent connections.
 /// Progressively hides secondary columns on narrower desktop widths so metrics & actions never clip.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn render_desktop_table(
     app: &MiPulseApp,
     theme: &Theme,
     m: &UiMetrics,
     s: &'static i18n::Strings,
-    filtered: Vec<LiveConnection>,
+    rows_rc: Rc<Vec<LiveConnection>>,
+    start_idx: usize,
+    row_count: usize,
     table_w: f32,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
@@ -453,13 +484,13 @@ fn render_desktop_table(
     let outbound_w = if table_w >= 1120.0 { 164.0 } else { 136.0 };
 
     let row_h = m.conn_row_h;
-    let row_count = filtered.len();
     let item_sizes = Rc::new(vec![size(px(0.0), px(row_h)); row_count]);
-    let rows_rc = Rc::new(filtered);
     let scroll_handle = app.conn_scroll_handle.clone();
 
     let border_col = theme.colors.border.opacity(0.6);
     let hover_col = theme.colors.list_hover;
+    let close_hover_col = theme.colors.muted;
+    let close_radius = theme.radius;
     let fg_col = theme.colors.foreground;
     let muted_col = theme.colors.muted_foreground;
     let down_col = theme.colors.chart_1;
@@ -471,13 +502,14 @@ fn render_desktop_table(
         item_sizes,
         move |_, range, _, cx| {
             range
-                .filter_map(|idx| rows_rc.get(idx).map(|c| (idx, c)))
+                .filter_map(|idx| rows_rc.get(start_idx + idx).map(|c| (idx, c)))
                 .map(|(idx, c)| {
                     let bid = c.backend_id;
                     let cid = c.id.clone();
                     let host_port = format_host_port(&c.host, &c.destination_port);
 
                     let mut row = h_flex()
+                        .id(("conn-row", idx))
                         .h(px(row_h))
                         .w_full()
                         .items_center()
@@ -564,14 +596,18 @@ fn render_desktop_table(
                     )
                     .child(
                         div().w(px(40.0)).flex().justify_end().child(
-                            Button::new(("close-conn", idx))
-                                .xsmall()
-                                .ghost()
-                                .icon(Icon::new(IconName::X))
-                                .tooltip(s.close_connection)
+                            h_flex()
+                                .id(("close-conn", idx))
+                                .size(px(24.0))
+                                .items_center()
+                                .justify_center()
+                                .rounded(close_radius)
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(close_hover_col))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.close_live_connection(bid, cid.clone(), cx);
-                                })),
+                                }))
+                                .child(lucide(IconName::X, 13.0, muted_col)),
                         ),
                     )
                 })
