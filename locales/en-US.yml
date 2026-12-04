@@ -111,6 +111,9 @@ dns:
 
 core:
   title: "Core"
+  tab_local: "Local Core"
+  tab_backends: "Backends"
+  settings_toggle: "Core Settings"
   status: "Mihomo Core"
   start: "Start Core"
   restart: "Restart"
@@ -184,9 +187,6 @@ settings:
   theme_preset: "Theme Palette"
   theme_custom: "Custom"
   theme_custom_color: "Primary Color"
-  theme_preview_label: "Live Preview"
-  theme_preview_primary: "Primary"
-  theme_preview_chip: "Filter Chip"
   radius: "Global Corner Radius"
   radius_none: "Square 0px"
   radius_sharp: "Sharp 4px"

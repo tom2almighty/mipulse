@@ -8,8 +8,8 @@ use crate::ui::charts::trend::{
 };
 use crate::ui::charts::{categorical_palette, format_mb_tick, format_share};
 use crate::ui::components::{
-    UiMetrics, card_surface, empty_view, filter_chip, icon_only_tab, icon_tab, section_header,
-    segmented_tabs, text_tab,
+    UiMetrics, card_surface, empty_view, icon_only_tab, icon_tab, section_header, segmented_tabs,
+    text_tab,
 };
 use crate::ui::state::{
     MiPulseApp, OverviewInsightTab, OverviewSubTab, TrendChartKind, TrendMetric,
@@ -18,6 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{Icon, Sizable, Theme, VirtualListScrollHandle, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -425,25 +426,19 @@ fn render_breakdown_card(
 
     let header_trailing = h_flex()
         .items_center()
-        .gap_1()
+        .gap_2()
         .when(
             app.overview_insight_tab == OverviewInsightTab::Hosts,
             |el| {
                 el.child(
-                    filter_chip(
-                        "ov-bd-domain-group",
-                        theme,
-                        cx,
-                        t!("overview.toggle_domain_grouping_short").to_string(),
-                        domain_grouping,
-                        None,
-                        gpui_kit::component::Size::XSmall,
-                        Some(IconName::Combine),
-                    )
-                    .tooltip(t!("settings.domain_grouping").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_domain_grouping(this.last_is_compact, cx);
-                    })),
+                    Switch::new("ov-bd-domain-group")
+                        .small()
+                        .checked(domain_grouping)
+                        .label(t!("overview.toggle_domain_grouping_short").to_string())
+                        .tooltip(t!("settings.domain_grouping").to_string())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_domain_grouping(this.last_is_compact, cx);
+                        })),
                 )
             },
         )

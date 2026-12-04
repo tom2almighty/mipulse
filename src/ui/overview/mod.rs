@@ -6,8 +6,8 @@ use crate::format::{format_bytes, format_percent, format_speed};
 use crate::storage::OverviewStats;
 use crate::ui::charts::trend::render_sparkline;
 use crate::ui::components::{
-    UiMetrics, card_surface, filter_chip, icon_tab, lucide, page_title, segmented_tabs,
-    segmented_tabs_opt, status_tag, text_tab,
+    UiMetrics, card_surface, icon_tab, lucide, page_title, segmented_tabs, segmented_tabs_opt,
+    status_tag, text_tab,
 };
 use crate::ui::state::{MiPulseApp, OverviewSubTab, TimeRange};
 use gpui_kit::assets::IconName;
@@ -15,6 +15,7 @@ use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::separator::Separator;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::TagVariant;
 use gpui_kit::component::{ActiveTheme, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -269,24 +270,14 @@ pub fn render_overview(
         .w(px(if is_compact { 112.0 } else { 126.0 }))
         .child(Select::new(&app.dns_filter_select).with_size(sz));
 
-    let hide_direct_btn = filter_chip(
-        "ov-hide-direct",
-        &theme,
-        cx,
-        t!("overview.filter_hide_direct").to_string(),
-        hide_direct,
-        None,
-        sz,
-        Some(if hide_direct {
-            IconName::EyeOff
-        } else {
-            IconName::Funnel
-        }),
-    )
-    .tooltip(t!("settings.filter_direct").to_string())
-    .on_click(cx.listener(|this, _, _, cx| {
-        this.toggle_filter_direct(this.last_is_compact, cx);
-    }));
+    let hide_direct_btn = Switch::new("ov-hide-direct")
+        .small()
+        .checked(hide_direct)
+        .label(t!("overview.filter_hide_direct").to_string())
+        .tooltip(t!("settings.filter_direct").to_string())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_filter_direct(this.last_is_compact, cx);
+        }));
 
     let filter_bar = h_flex()
         .flex_shrink_0()

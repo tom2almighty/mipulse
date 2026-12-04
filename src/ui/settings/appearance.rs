@@ -2,19 +2,17 @@ use crate::config::{
     AppConfig, LanguageSetting, RadiusPreset, ThemePreset, ThemeSetting, UiDensity,
 };
 use crate::ui::components::{
-    UiMetrics, filter_chip, icon_tab, segmented_tabs, setting_group, setting_row, status_tag,
-    subtle_surface, text_tab,
+    UiMetrics, icon_tab, segmented_tabs, setting_group, setting_row, status_tag, subtle_surface,
+    text_tab,
 };
 use crate::ui::state::MiPulseApp;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::slider::Slider;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::TagVariant;
-use gpui_kit::component::{IndexPath, Sizable, Size, Theme, h_flex, v_flex};
+use gpui_kit::component::{Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -69,49 +67,6 @@ pub(super) fn render_appearance_tab(
             .child(Select::new(&app.theme_preset_select).with_size(sz)),
     );
 
-    let preview_row = subtle_surface(theme).px_3().py_2().child(
-        h_flex()
-            .w_full()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.colors.muted_foreground)
-                    .child(t!("settings.theme_preview_label").to_string()),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("pref-theme-preview-primary")
-                            .with_size(Size::Small)
-                            .primary()
-                            .label(t!("settings.theme_preview_primary").to_string()),
-                    )
-                    .child(
-                        Switch::new("pref-theme-preview-switch")
-                            .with_size(Size::Small)
-                            .checked(true),
-                    )
-                    .child(filter_chip(
-                        "pref-theme-preview-chip",
-                        theme,
-                        cx,
-                        t!("settings.theme_preview_chip").to_string(),
-                        true,
-                        None,
-                        Size::Small,
-                        Some(IconName::Check),
-                    )),
-            ),
-    );
-
     let theme_group = setting_group(
         "settings-grp-theme",
         theme,
@@ -152,8 +107,7 @@ pub(super) fn render_appearance_tab(
                     .child(ColorPicker::new(&app.custom_color_picker).with_size(sz)),
             ),
         )
-    })
-    .child(preview_row);
+    });
 
     let view_lang = cx.entity().clone();
     let lang_idx = match cfg.ui.language {
@@ -236,11 +190,18 @@ pub(super) fn render_appearance_tab(
         },
     );
 
-    let active_font_label = if cfg.ui.font_family.trim().is_empty() {
-        t!("settings.font_system_default").to_string()
-    } else {
-        cfg.ui.font_family.clone()
-    };
+    let font_select_row = setting_row(
+        theme,
+        t!("settings.font").to_string(),
+        None,
+        div().w(px(210.0)).child(
+            Select::new(&app.font_select)
+                .with_size(sz)
+                .cleanable(true)
+                .placeholder(t!("settings.font_select_placeholder").to_string())
+                .search_placeholder(t!("settings.font_search_placeholder").to_string()),
+        ),
+    );
 
     let layout_group = setting_group(
         "settings-grp-layout",
@@ -301,56 +262,7 @@ pub(super) fn render_appearance_tab(
         )
     })
     .child(Separator::horizontal())
-    .child(
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.colors.foreground)
-                            .child(t!("settings.font").to_string()),
-                    )
-                    .child(status_tag(active_font_label, TagVariant::Info)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Select::new(&app.font_select)
-                                .with_size(sz)
-                                .cleanable(true)
-                                .placeholder(t!("settings.font_select_placeholder").to_string())
-                                .search_placeholder(
-                                    t!("settings.font_search_placeholder").to_string(),
-                                ),
-                        ),
-                    )
-                    .child(
-                        Button::new("font-reset-default")
-                            .with_size(sz)
-                            .outline()
-                            .label(t!("settings.font_system_default").to_string())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.font_select.update(cx, |sel, cx| {
-                                    sel.set_selected_index(
-                                        Some(IndexPath::default().row(0)),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                                this.apply_font_family(String::new(), window, cx);
-                            })),
-                    ),
-            ),
-    );
+    .child(font_select_row);
 
     v_flex()
         .gap(m.section_gap)

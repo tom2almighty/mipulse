@@ -28,9 +28,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_i18n::t;
 use state::{
-    DnsFilterOption, ExplorerViewMode, NavTab, OverviewInsightTab, OverviewSubTab, SettingsTab,
-    ThemePresetOption, TimeRange, TrendChartKind, TrendMetric, build_dns_filter_options,
-    build_theme_preset_options, date_time_to_ms_range,
+    CoreTab, DnsFilterOption, ExplorerViewMode, NavTab, OverviewInsightTab, OverviewSubTab,
+    SettingsTab, ThemePresetOption, TimeRange, TrendChartKind, TrendMetric,
+    build_dns_filter_options, build_theme_preset_options, date_time_to_ms_range,
 };
 use std::time::Duration;
 
@@ -40,6 +40,7 @@ impl MiPulseApp {
         i18n::sync_locale(state.locale());
         let cfg = state.core.config();
         let core_path = cfg.core.path.clone();
+        let core_settings_open = core_path.trim().is_empty();
 
         let explorer_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("explorer.search_placeholder").to_string())
@@ -328,7 +329,9 @@ impl MiPulseApp {
             trend_chart_kind: TrendChartKind::Bar,
             trend_metric: TrendMetric::Both,
             overview_insight_tab: OverviewInsightTab::Outbounds,
+            core_tab: CoreTab::Local,
             settings_tab: SettingsTab::General,
+            core_settings_open,
             sys_proxy_config_open: false,
             add_profile_open: false,
             add_backend_open: false,

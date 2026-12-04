@@ -19,6 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::separator::Separator;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::TagVariant;
 use gpui_kit::component::{Icon, Sizable, Theme, VirtualListScrollHandle, h_flex, v_flex};
@@ -215,41 +216,31 @@ pub(super) fn render_analytics_body(
         },
     );
 
-    let scale_toggle = filter_chip(
-        "exp-scale-toggle",
-        theme,
-        cx,
-        if app.explorer_sqrt_scale {
-            t!("explorer.scale_sqrt")
-        } else {
-            t!("explorer.scale_linear")
-        }
-        .to_string(),
-        app.explorer_sqrt_scale,
-        None,
-        sz,
-        Some(IconName::SlidersHorizontal),
-    )
-    .tooltip(t!("explorer.scale_tooltip").to_string())
-    .on_click(cx.listener(|this, _, _, cx| {
-        this.explorer_sqrt_scale = !this.explorer_sqrt_scale;
-        cx.notify();
-    }));
+    let view_scale = cx.entity().clone();
+    let scale_tabs = segmented_tabs(
+        "exp-scale-tabs",
+        m,
+        if app.explorer_sqrt_scale { 1 } else { 0 },
+        [
+            text_tab(t!("explorer.scale_linear").to_string(), m),
+            text_tab(t!("explorer.scale_sqrt").to_string(), m),
+        ],
+        move |idx, _, cx| {
+            view_scale.update(cx, |this, cx| {
+                this.explorer_sqrt_scale = idx == 1;
+                cx.notify();
+            });
+        },
+    );
 
-    let domain_group_btn = filter_chip(
-        "exp-domain-group-btn",
-        theme,
-        cx,
-        t!("overview.toggle_domain_grouping_short").to_string(),
-        domain_grouping,
-        None,
-        sz,
-        Some(IconName::Combine),
-    )
-    .tooltip(t!("settings.domain_grouping").to_string())
-    .on_click(cx.listener(|this, _, _, cx| {
-        this.toggle_domain_grouping(this.last_is_compact, cx);
-    }));
+    let domain_group_btn = Switch::new("exp-domain-group-switch")
+        .small()
+        .checked(domain_grouping)
+        .label(t!("overview.toggle_domain_grouping_short").to_string())
+        .tooltip(t!("settings.domain_grouping").to_string())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_domain_grouping(this.last_is_compact, cx);
+        }));
 
     let search_box = div().w(px(if is_compact { 145.0 } else { 200.0 })).child(
         Input::new(&app.explorer_search_input)
@@ -258,31 +249,15 @@ pub(super) fn render_analytics_body(
             .with_size(sz),
     );
 
-    let (comp_items, top3_ratio) = build_top_composition(
-        &rows,
-        metric,
-        total_sum,
-        &palette,
-        others_col,
-        &t!("common.others"),
-        5,
-    );
+    let (comp_items, top3_ratio) =
+        build_top_composition(&rows, metric, total_sum, &palette, others_col, 5);
     let top_strip = (!rows.is_empty()).then(|| {
-        let app_entity = cx.entity().clone();
         render_embedded_composition_bar(
             theme,
             comp_items,
             top3_ratio,
             rows.len(),
             effective_sel.as_deref(),
-            is_compact,
-            move |lbl, _, cx| {
-                app_entity.update(cx, |this, cx| {
-                    this.explorer_selected_label = Some(lbl);
-                    this.request_overview_refresh(true, this.last_is_compact, cx);
-                    cx.notify();
-                });
-            },
         )
     });
 
@@ -438,8 +413,8 @@ pub(super) fn render_analytics_body(
                     h_flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_1p5()
-                        .child(scale_toggle)
+                        .gap_2()
+                        .child(scale_tabs)
                         .when(app.explorer_dim == Dimension::Host, |el| {
                             el.child(domain_group_btn)
                         }),
@@ -484,15 +459,8 @@ fn render_drilldown(
 
     let palette = categorical_palette(theme);
     let others_col = others_color(theme);
-    let (mini_items, _) = build_top_composition(
-        &substats,
-        metric,
-        sub_sum,
-        &palette,
-        others_col,
-        &t!("common.others"),
-        5,
-    );
+    let (mini_items, _) =
+        build_top_composition(&substats, metric, sub_sum, &palette, others_col, 5);
 
     let trend_samples: Vec<(i64, i64, i64)> = entity_trend
         .iter()

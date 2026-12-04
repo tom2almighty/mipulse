@@ -2,11 +2,11 @@ use super::ranking::render_view_mode_tabs;
 use crate::storage::FlowKind;
 use crate::ui::charts::sankey::render_flow_sankey;
 use crate::ui::charts::{categorical_palette, others_color};
-use crate::ui::components::{UiMetrics, card_surface, filter_chip, segmented_tabs, text_tab};
+use crate::ui::components::{UiMetrics, card_surface, segmented_tabs, text_tab};
 use crate::ui::state::MiPulseApp;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::Theme;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -20,7 +20,6 @@ pub(super) fn render_flow_view(
     fit_viewport: bool,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
-    let sz = m.control_size;
     let palette = categorical_palette(theme);
     let others_col = others_color(theme);
 
@@ -61,20 +60,14 @@ pub(super) fn render_flow_view(
         FlowKind::ProcessToHost | FlowKind::OutboundToHost
     );
 
-    let domain_group_btn = filter_chip(
-        "exp-flow-domain-group",
-        theme,
-        cx,
-        t!("overview.toggle_domain_grouping_short").to_string(),
-        domain_grouping,
-        None,
-        sz,
-        Some(IconName::Combine),
-    )
-    .tooltip(t!("settings.domain_grouping").to_string())
-    .on_click(cx.listener(|this, _, _, cx| {
-        this.toggle_domain_grouping(this.last_is_compact, cx);
-    }));
+    let domain_group_btn = Switch::new("exp-flow-domain-group")
+        .small()
+        .checked(domain_grouping)
+        .label(t!("overview.toggle_domain_grouping_short").to_string())
+        .tooltip(t!("settings.domain_grouping").to_string())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_domain_grouping(this.last_is_compact, cx);
+        }));
 
     let flow_canvas = card_surface(theme)
         .w_full()

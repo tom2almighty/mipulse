@@ -119,6 +119,12 @@ pub enum ExplorerViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreTab {
+    Local,
+    Backends,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
     Appearance,
@@ -282,7 +288,9 @@ pub struct MiPulseApp {
     pub trend_chart_kind: TrendChartKind,
     pub trend_metric: TrendMetric,
     pub overview_insight_tab: OverviewInsightTab,
+    pub core_tab: CoreTab,
     pub settings_tab: SettingsTab,
+    pub core_settings_open: bool,
     pub sys_proxy_config_open: bool,
     pub add_profile_open: bool,
     pub add_backend_open: bool,

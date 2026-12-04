@@ -15,7 +15,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::components::{UiMetrics, icon_tab, lucide, segmented_tabs, titlebar_cluster};
-use super::state::{MiPulseApp, NavTab, SettingsTab};
+use super::state::{CoreTab, MiPulseApp, NavTab, SettingsTab};
 
 fn titlebar_toggle_button(
     id: &'static str,
@@ -33,12 +33,14 @@ fn titlebar_toggle_button(
     if let Some(accent) = active_accent {
         let dark = theme.is_dark();
         let variant = ButtonCustomVariant::new(cx)
-            .color(accent.opacity(if dark { 0.22 } else { 0.14 }))
+            .color(accent.opacity(if dark { 0.24 } else { 0.16 }))
             .foreground(accent)
             .hover_foreground(accent)
-            .hover(accent.opacity(if dark { 0.30 } else { 0.22 }))
-            .active(accent.opacity(if dark { 0.38 } else { 0.28 }));
+            .hover(accent.opacity(if dark { 0.32 } else { 0.24 }))
+            .active(accent.opacity(if dark { 0.40 } else { 0.30 }));
         btn.custom(variant)
+            .border_1()
+            .border_color(accent.opacity(if dark { 0.42 } else { 0.30 }))
     } else {
         btn.ghost()
     }
@@ -246,6 +248,7 @@ impl MiPulseApp {
                         .hover(move |st| st.bg(list_hover))
                         .on_click(cx.listener(move |pop_state, _, window, cx| {
                             manage_app.update(cx, |app, cx| {
+                                app.core_tab = CoreTab::Backends;
                                 app.switch_tab(NavTab::Core, cx);
                             });
                             pop_state.dismiss(window, cx);
@@ -369,7 +372,7 @@ impl MiPulseApp {
                         cx,
                         m,
                         IconName::Globe,
-                        core_snap.proxy_enabled.then_some(theme.colors.primary),
+                        core_snap.proxy_enabled.then_some(theme.colors.success),
                         proxy_tip,
                     )
                     .on_click(cx.listener(|this, _, _, _| {
@@ -513,8 +516,8 @@ impl MiPulseApp {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .text_color(theme.colors.primary)
-                        .child(lucide(IconName::Globe, 11.0, theme.colors.primary))
+                        .text_color(theme.colors.success)
+                        .child(lucide(IconName::Globe, 11.0, theme.colors.success))
                         .child(t!("core.system_proxy").to_string()),
                 )
             })

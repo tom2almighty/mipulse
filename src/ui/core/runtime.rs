@@ -7,6 +7,7 @@ use crate::ui::components::{
 };
 use crate::ui::state::MiPulseApp;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -135,7 +136,7 @@ pub(super) fn render_runtime_card(
                         IconName::Globe,
                         16.0,
                         if snap.proxy_enabled {
-                            theme.colors.primary
+                            theme.colors.success
                         } else {
                             theme.colors.muted_foreground
                         },
@@ -186,6 +187,7 @@ pub(super) fn render_runtime_card(
                     .child(
                         Switch::new("core-sys-proxy")
                             .with_size(sz)
+                            .color(theme.colors.success)
                             .checked(snap.proxy_enabled)
                             .on_click(cx.listener(|this, _, _, _| {
                                 this.toggle_system_proxy();
@@ -265,6 +267,7 @@ pub(super) fn render_runtime_card(
                     .child(
                         Switch::new("core-tun")
                             .with_size(sz)
+                            .color(theme.colors.success)
                             .checked(tun_on)
                             .on_click(cx.listener(|this, _, _, _| {
                                 this.toggle_tun();
@@ -345,6 +348,22 @@ pub(super) fn render_runtime_card(
                 .child(item("copy-env-bash", lbl_bash.clone(), "bash"))
         });
 
+    let core_settings_btn = {
+        let btn = Button::new("core-settings-toggle")
+            .with_size(sz)
+            .icon(Icon::new(IconName::FolderCog))
+            .label(t!("core.settings_toggle").to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.core_settings_open = !this.core_settings_open;
+                cx.notify();
+            }));
+        if app.core_settings_open {
+            btn.outline()
+        } else {
+            btn.ghost()
+        }
+    };
+
     card_surface(theme)
         .w_full()
         .p(m.card_pad)
@@ -401,8 +420,14 @@ pub(super) fn render_runtime_card(
                             this.open_active_yaml();
                         })),
                 )
-                .child(copy_env_popover),
+                .child(copy_env_popover)
+                .child(core_settings_btn),
         )
+        .when(app.core_settings_open, |el| {
+            el.child(render_core_settings_drawer(
+                app, theme, m, cfg, is_compact, cx,
+            ))
+        })
         .child(
             h_flex()
                 .items_center()
@@ -661,5 +686,119 @@ fn render_system_proxy_drawer(
         ))
         .child(Separator::horizontal())
         .child(detail_el)
+        .into_any_element()
+}
+
+#[inline(never)]
+fn render_core_settings_drawer(
+    app: &MiPulseApp,
+    theme: &Theme,
+    m: &UiMetrics,
+    cfg: &AppConfig,
+    is_compact: bool,
+    cx: &mut Context<MiPulseApp>,
+) -> AnyElement {
+    let sz = m.control_size;
+    let current_input = app.core_path_input.read(cx).value();
+    let is_dirty = current_input.trim() != cfg.core.path.trim();
+
+    let input_el = div()
+        .flex_1()
+        .min_w_0()
+        .child(Input::new(&app.core_path_input).with_size(sz));
+
+    let save_btn = {
+        let btn = Button::new("save-core-bin")
+            .with_size(sz)
+            .icon(Icon::new(IconName::Check))
+            .label(t!("common.apply").to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                let val = this.core_path_input.read(cx).value().to_string();
+                let mut next = this.state.core.config();
+                next.core.path = val.trim().to_string();
+                match this.state.core.save_config(next) {
+                    Ok(()) => this.state.notify_ok(t!("toast.saved_core_path")),
+                    Err(e) => this.state.notify_err(e.to_string()),
+                }
+                cx.notify();
+            }));
+        if is_dirty {
+            btn.primary()
+        } else {
+            btn.outline().disabled(true)
+        }
+    };
+
+    let buttons = h_flex()
+        .gap_2()
+        .child(
+            Button::new("browse-core-bin")
+                .with_size(sz)
+                .outline()
+                .icon(Icon::new(IconName::FolderOpen))
+                .label(t!("core.browse").to_string())
+                .on_click(cx.listener(|_, _, window, cx| {
+                    let prompt_title = t!("pick.core_binary_prompt").to_string();
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some(prompt_title.into()),
+                    });
+                    cx.spawn_in(window, async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await
+                            && let Some(path) = paths.into_iter().next()
+                        {
+                            let p_str = path.display().to_string();
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.core_path_input.update(cx, |st, cx| {
+                                    st.set_value(p_str, window, cx);
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+                })),
+        )
+        .child(save_btn);
+
+    let binary_form: AnyElement = if is_compact {
+        v_flex()
+            .gap_2()
+            .child(input_el)
+            .child(h_flex().justify_end().child(buttons))
+            .into_any_element()
+    } else {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(input_el)
+            .child(buttons)
+            .into_any_element()
+    };
+
+    subtle_surface(theme)
+        .p(m.card_pad)
+        .gap(m.group_gap)
+        .child(form_field(
+            theme,
+            t!("core.binary_path").to_string(),
+            binary_form,
+        ))
+        .child(Separator::horizontal())
+        .child(setting_row(
+            theme,
+            t!("core.auto_start").to_string(),
+            None,
+            Switch::new("core-auto-start-switch")
+                .with_size(sz)
+                .checked(cfg.core.auto_start_core)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    let mut next = this.state.core.config();
+                    next.core.auto_start_core = *checked;
+                    let _ = this.state.core.save_config(next);
+                    cx.notify();
+                })),
+        ))
         .into_any_element()
 }
