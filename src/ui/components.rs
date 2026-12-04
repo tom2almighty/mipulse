@@ -1,12 +1,12 @@
 use crate::config::UiDensity;
 use crate::icons::{self, TWEMOJI_FONT_FAMILY};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
 };
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
-use gpui_kit::component::tab::Tab;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{Icon, Sizable, Size, Theme, h_flex, v_flex};
 use gpui_kit::*;
@@ -31,7 +31,6 @@ pub struct UiMetrics {
     pub icon_md: f32,
     pub tab_icon_px: f32,
     pub rank_row_h: f32,
-    pub conn_row_h: f32,
 }
 
 impl UiMetrics {
@@ -52,7 +51,6 @@ impl UiMetrics {
                 icon_md: 14.0,
                 tab_icon_px: 12.0,
                 rank_row_h: 30.0,
-                conn_row_h: 42.0,
             },
             UiDensity::Standard => Self {
                 density,
@@ -69,7 +67,6 @@ impl UiMetrics {
                 icon_md: 15.0,
                 tab_icon_px: 13.0,
                 rank_row_h: 34.0,
-                conn_row_h: 48.0,
             },
             UiDensity::Comfortable => Self {
                 density,
@@ -86,7 +83,6 @@ impl UiMetrics {
                 icon_md: 16.0,
                 tab_icon_px: 14.0,
                 rank_row_h: 38.0,
-                conn_row_h: 54.0,
             },
         }
     }
@@ -115,16 +111,70 @@ pub fn titlebar_cluster() -> Div {
 }
 
 /// Renders a GPUI Kit `Tab` with icon + label inside the inner padded content box.
-pub fn icon_tab(icon: IconName, label: &'static str, m: &UiMetrics) -> Tab {
+pub fn icon_tab(icon: IconName, label: impl Into<SharedString>, m: &UiMetrics) -> Tab {
+    let label: SharedString = label.into();
     let mut inner = h_flex()
         .items_center()
         .gap_1p5()
         .child(Icon::new(icon).size(px(m.tab_icon_px)))
-        .child(label);
+        .child(label.clone());
     if m.is_compact_density() {
         inner = inner.text_xs();
     }
     Tab::new().aria_label(label).child(inner)
+}
+
+/// Renders a concise text-only GPUI Kit `Tab`.
+pub fn text_tab(label: impl Into<SharedString>, m: &UiMetrics) -> Tab {
+    let label: SharedString = label.into();
+    let mut inner = h_flex().items_center().child(label.clone());
+    if m.is_compact_density() {
+        inner = inner.text_xs();
+    }
+    Tab::new().aria_label(label).child(inner)
+}
+
+/// Renders an icon-only GPUI Kit `Tab` for tight chart/mode toggles.
+pub fn icon_only_tab(icon: IconName, aria_label: impl Into<SharedString>, m: &UiMetrics) -> Tab {
+    let inner = h_flex()
+        .items_center()
+        .justify_center()
+        .child(Icon::new(icon).size(px(m.tab_icon_px)));
+    Tab::new().aria_label(aria_label).child(inner)
+}
+
+/// Native GPUI Kit segmented `TabBar` built directly on `.segmented()`.
+pub fn segmented_tabs(
+    id: impl Into<ElementId>,
+    m: &UiMetrics,
+    selected_idx: usize,
+    tabs: impl IntoIterator<Item = Tab>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> TabBar {
+    segmented_tabs_opt(id, m, Some(selected_idx), tabs, on_select)
+}
+
+/// Optional-selection variant of `segmented_tabs` (e.g., when a custom DatePicker overrides
+/// preset ranges and none of the preset tabs should appear selected).
+pub fn segmented_tabs_opt(
+    id: impl Into<ElementId>,
+    m: &UiMetrics,
+    selected_idx: Option<usize>,
+    tabs: impl IntoIterator<Item = Tab>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> TabBar {
+    let mut bar = TabBar::new(id)
+        .segmented()
+        .with_size(m.control_size)
+        .max_w_full()
+        .min_w_0()
+        .last_empty_space(div())
+        .on_click(move |ix: &usize, window, cx| on_select(*ix, window, cx))
+        .children(tabs);
+    if let Some(ix) = selected_idx {
+        bar = bar.selected_index(ix);
+    }
+    bar
 }
 
 /// Native GPUI Kit `GroupBox` surface with clean title & subtle hairline border.
@@ -217,12 +267,16 @@ pub fn setting_row(
         )
 }
 
-/// Tactile selectable option button that scales with `UiDensity` and wraps cleanly in
-/// `flex_wrap()` rows — eliminating horizontal overflow at any window width.
-pub fn option_button(
+/// Soft tinted toggle/filter chip using `ButtonCustomVariant` when active and `.outline()`
+/// when inactive, keeping `.primary()` reserved for page-level submit/launch CTAs.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_chip(
     id: impl Into<ElementId>,
-    label: &'static str,
+    theme: &Theme,
+    cx: &App,
+    label: impl Into<SharedString>,
     active: bool,
+    accent: Option<Hsla>,
     sz: Size,
     icon: Option<IconName>,
 ) -> Button {
@@ -233,7 +287,34 @@ pub fn option_button(
     if let Some(ic) = icon {
         btn = btn.icon(Icon::new(ic));
     }
-    if active { btn.primary() } else { btn.outline() }
+    if active {
+        let base = accent.unwrap_or(theme.colors.primary);
+        let dark = theme.is_dark();
+        let variant = ButtonCustomVariant::new(cx)
+            .color(base.opacity(if dark { 0.22 } else { 0.14 }))
+            .foreground(base)
+            .hover_foreground(base)
+            .hover(base.opacity(if dark { 0.30 } else { 0.22 }))
+            .active(base.opacity(if dark { 0.38 } else { 0.28 }));
+        btn.custom(variant)
+    } else {
+        btn.outline()
+    }
+}
+
+/// Vertical form field wrapper (muted uppercase/small label + input/select control).
+pub fn form_field(theme: &Theme, label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+    v_flex()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.colors.muted_foreground)
+                .child(label.into()),
+        )
+        .child(control)
 }
 
 /// Clean card surface consuming `Theme` tokens directly (`group_box`, `border`, `radius_lg`).

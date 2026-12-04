@@ -1,5 +1,4 @@
 use crate::format::format_bytes;
-use crate::i18n;
 use crate::storage::FlowEdge;
 use crate::ui::components::{emoji_text, empty_view};
 use gpui_kit::assets::IconName;
@@ -12,6 +11,7 @@ use gpui_kit::component::plot::{
 };
 use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::*;
+use rust_i18n::t;
 use std::collections::{BTreeMap, HashMap};
 
 const NODE_WIDTH: f32 = 12.0;
@@ -422,18 +422,20 @@ impl Plot for FlowSankeyPlot {
 
 pub fn render_flow_sankey(
     theme: &Theme,
-    s: &'static i18n::Strings,
     edges: &[FlowEdge],
     palette: &[Hsla; 7],
     others_col: Hsla,
 ) -> AnyElement {
+    let no_data = t!("common.no_data").into_owned();
+    let empty_hint = t!("common.empty_hint").into_owned();
+    let others_lbl: SharedString = t!("common.others").into_owned().into();
     if edges.is_empty() {
         return div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .child(empty_view(IconName::GitFork, s.no_data, Some(s.empty_hint)))
+            .child(empty_view(IconName::GitFork, no_data, Some(&empty_hint)))
             .into_any_element();
     }
 
@@ -494,7 +496,7 @@ pub fn render_flow_sankey(
             None => *src_other_idx.get_or_insert_with(|| {
                 let id = nodes.len();
                 nodes.push(FlowNode {
-                    label: s.other_items.into(),
+                    label: others_lbl.clone(),
                     color: others_col,
                 });
                 id
@@ -505,7 +507,7 @@ pub fn render_flow_sankey(
             None => *dst_other_rel.get_or_insert_with(|| {
                 let id = dst_nodes.len();
                 dst_nodes.push(FlowNode {
-                    label: s.other_items.into(),
+                    label: others_lbl.clone(),
                     color: others_col,
                 });
                 id
@@ -529,7 +531,7 @@ pub fn render_flow_sankey(
             .flex()
             .items_center()
             .justify_center()
-            .child(empty_view(IconName::GitFork, s.no_data, Some(s.empty_hint)))
+            .child(empty_view(IconName::GitFork, no_data, Some(&empty_hint)))
             .into_any_element();
     }
 

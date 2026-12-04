@@ -15,6 +15,8 @@ mod tray;
 mod ui;
 mod updater;
 
+rust_i18n::i18n!("locales", fallback = "en-US");
+
 use app_state::AppState;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -77,7 +79,7 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
-        i18n::sync_gpui_locale(app_state.locale());
+        i18n::sync_locale(app_state.locale());
 
         let twemoji_loaded = Rc::new(Cell::new(false));
         let main_window: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
@@ -93,8 +95,6 @@ fn main() {
                     && state_on_close.is_tray_available()
                 {
                     enter_tray_idle(&state_on_close, cx);
-                } else {
-                    state_on_close.collector.set_ui_active(false);
                 }
             }
         })
@@ -256,8 +256,6 @@ fn open_or_focus_window(
         twemoji_loaded.set(true);
     }
 
-    state.collector.set_ui_active(true);
-
     let mut titlebar = TitleBar::title_bar_options();
     titlebar.title = Some(config::APP_NAME.into());
 
@@ -281,7 +279,6 @@ fn open_or_focus_window(
             cx.activate(true);
         }
         Err(err) => {
-            state.collector.set_ui_active(false);
             tracing::error!("Failed to open main window: {err:#}");
         }
     }
@@ -289,13 +286,18 @@ fn open_or_focus_window(
 
 fn build_tray_state(state: &AppState) -> TrayRenderState {
     let locale = state.locale();
-    let s = i18n::strings(locale);
+    let loc = locale.code();
     let snap = state.core.snapshot();
     let cfg = state.core.config();
     let live = state.collector.aggregated_status(None);
+    let status_lbl = if snap.running {
+        rust_i18n::t!("common.running", locale = loc)
+    } else {
+        rust_i18n::t!("common.stopped", locale = loc)
+    };
     let tooltip = format!(
         "mipulse · {} · ↓ {} ↑ {}",
-        if snap.running { s.running } else { s.stopped },
+        status_lbl,
         format::format_speed(live.download_speed),
         format::format_speed(live.upload_speed),
     );
@@ -353,7 +355,6 @@ fn effective_quit_mode(close_to_tray: bool, tray_available: bool) -> QuitMode {
 }
 
 fn enter_tray_idle(state: &AppState, cx: &mut App) {
-    state.collector.set_ui_active(false);
     state.storage.shrink_memory();
     // Allow GPUI to finish tearing down window surfaces, then trim OS working set.
     cx.spawn(async move |cx| {

@@ -606,32 +606,6 @@ impl MihomoClient {
         Ok(resp.json().await?)
     }
 
-    pub async fn close_connection(&self, settings: &ControllerSettings, id: &str) -> Result<()> {
-        let s = settings.normalized();
-        let mut url = Url::parse(&s.url)?;
-        url.path_segments_mut()
-            .map_err(|_| anyhow!("invalid controller url"))?
-            .extend(["connections", id]);
-        self.http
-            .delete(url)
-            .headers(Self::auth_headers(&s.secret))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
-    }
-
-    pub async fn close_all_connections(&self, settings: &ControllerSettings) -> Result<()> {
-        let s = settings.normalized();
-        self.http
-            .delete(format!("{}/connections", s.url))
-            .headers(Self::auth_headers(&s.secret))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
-    }
-
     pub async fn stream_connections<F>(
         &self,
         settings: &ControllerSettings,

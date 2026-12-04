@@ -1,9 +1,8 @@
 use crate::format::format_bytes;
-use crate::i18n;
 use crate::storage::{AggregatedRow, SortBy};
-use crate::ui::TrendMetric;
 use crate::ui::charts::format_share;
 use crate::ui::components::{UiMetrics, card_surface, emoji_text, empty_view, lucide};
+use crate::ui::state::TrendMetric;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
@@ -11,6 +10,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::rc::Rc;
 
 pub type RowClickCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -64,11 +64,6 @@ pub fn render_inline_bar_row(
         1.0
     };
 
-    let accent_col = match metric {
-        TrendMetric::Upload => theme.colors.chart_2,
-        _ => theme.colors.chart_1,
-    };
-
     let fill_alpha = if selected { 0.22 } else { 0.13 };
     let bar_layer = h_flex()
         .absolute()
@@ -78,7 +73,6 @@ pub fn render_inline_bar_row(
         .w(relative(scaled_ratio))
         .rounded(theme.radius)
         .overflow_hidden()
-        .child(div().w(px(2.5)).h_full().flex_shrink_0().bg(accent_col))
         .map(|el| match metric {
             TrendMetric::Both => el
                 .when(row.download > 0, |b| {
@@ -252,7 +246,6 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
     effective_selected: Option<&str>,
     theme: &Theme,
     m: &UiMetrics,
-    s: &'static i18n::Strings,
     rows: Vec<AggregatedRow>,
     metric: TrendMetric,
     sort_by: SortBy,
@@ -260,6 +253,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
     sqrt_scale: bool,
     is_compact: bool,
     fit_viewport: bool,
+    top_strip: Option<AnyElement>,
     on_sort: impl Fn(SortBy, &mut Window, &mut App) + Clone + 'static,
     on_select: impl Fn(String, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
@@ -270,7 +264,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
         show_chevron: true,
     };
 
-    let sort_header = |id: &'static str, label: &'static str, target: SortBy, width_px: f32| {
+    let sort_header = |id: &'static str, label: SharedString, target: SortBy, width_px: f32| {
         let active = sort_by == target;
         let cb = on_sort.clone();
         h_flex()
@@ -302,17 +296,27 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
         head_right = head_right
             .child(sort_header(
                 "exp-hd-down",
-                s.download,
+                t!("common.download").into_owned().into(),
                 SortBy::Download,
                 68.0,
             ))
-            .child(sort_header("exp-hd-up", s.upload, SortBy::Upload, 68.0));
+            .child(sort_header(
+                "exp-hd-up",
+                t!("common.upload").into_owned().into(),
+                SortBy::Upload,
+                68.0,
+            ));
     }
-    head_right = head_right.child(sort_header("exp-hd-total", s.total, SortBy::Total, 72.0));
+    head_right = head_right.child(sort_header(
+        "exp-hd-total",
+        t!("common.total").into_owned().into(),
+        SortBy::Total,
+        72.0,
+    ));
     if cols.show_hits {
         head_right = head_right.child(sort_header(
             "exp-hd-hits",
-            s.explorer_col_hits,
+            t!("explorer.col_hits").into_owned().into(),
             SortBy::Hits,
             48.0,
         ));
@@ -323,7 +327,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
                 .w(px(46.0))
                 .text_right()
                 .text_color(theme.colors.muted_foreground)
-                .child(s.explorer_col_share),
+                .child(t!("explorer.col_share").into_owned()),
         )
         .child(div().w(px(12.0)));
 
@@ -348,7 +352,12 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
                 .text_color(theme.colors.muted_foreground)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(div().w(px(22.0)).child("#"))
-                .child(div().flex_1().min_w_0().child(s.explorer_col_name)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(t!("explorer.col_name").into_owned()),
+                ),
         )
         .child(head_right);
 
@@ -367,7 +376,11 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
             .flex()
             .items_center()
             .justify_center()
-            .child(empty_view(IconName::Compass, s.no_data, Some(s.empty_hint)))
+            .child(empty_view(
+                IconName::Compass,
+                t!("common.no_data").into_owned(),
+                Some(t!("common.empty_hint").as_ref()),
+            ))
             .into_any_element()
     } else {
         let count = rows.len();
@@ -430,6 +443,7 @@ pub fn render_ranking_virtual_table<V: 'static + gpui_kit::Render>(
         .when(fit_viewport, |el| el.h_full().min_h_0())
         .when(!fit_viewport, |el| el.h(px(400.0)))
         .overflow_hidden()
+        .when_some(top_strip, |el, strip| el.child(strip))
         .child(header_bar)
         .child(body)
         .into_any_element()

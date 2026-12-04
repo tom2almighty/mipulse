@@ -52,19 +52,47 @@ pub fn hsla_to_hex(color: Hsla) -> String {
     format!("#{:02X}{:02X}{:02X}", ch(rgba.r), ch(rgba.g), ch(rgba.b))
 }
 
+fn srgb_to_linear(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes WCAG 2.1 relative luminance in `[0.0, 1.0]`.
+pub fn relative_luminance(color: Hsla) -> f32 {
+    let rgba = Rgba::from(color);
+    0.2126 * srgb_to_linear(rgba.r)
+        + 0.7152 * srgb_to_linear(rgba.g)
+        + 0.0722 * srgb_to_linear(rgba.b)
+}
+
+/// Picks either near-white or deep ink foreground against `bg` by maximizing WCAG contrast ratio.
+pub fn contrast_foreground(bg: Hsla) -> Hsla {
+    let lum_bg = relative_luminance(bg);
+    let light_fg = h(0.0, 0.0, 0.99);
+    let dark_fg = h(222.0, 0.25, 0.09);
+    let contrast_white = (1.0 + 0.05) / (lum_bg + 0.05);
+    let lum_dark = relative_luminance(dark_fg);
+    let contrast_dark = (lum_bg + 0.05) / (lum_dark + 0.05);
+    if contrast_dark > contrast_white {
+        dark_fg
+    } else {
+        light_fg
+    }
+}
+
 fn custom_semantic_colors(primary_hex: &str, is_dark: bool) -> SemanticColors {
     let seed = parse_hex_color(primary_hex).unwrap_or_else(|| h(214.0, 0.50, 0.41));
     let hue = seed.h;
     let tint_s = (seed.s * 0.28).clamp(0.04, 0.24);
     if is_dark {
-        let primary_l = seed.l.clamp(0.52, 0.68);
+        let primary_l = seed.l.clamp(0.48, 0.68);
         let primary_s = seed.s.clamp(0.35, 0.88);
         let primary = hsla(hue, primary_s, primary_l, 1.0);
-        let primary_fg = if primary_l > 0.56 {
-            hsla(hue, (tint_s * 1.2).min(0.30), 0.08, 1.0)
-        } else {
-            h(0.0, 0.0, 0.98)
-        };
+        let primary_fg = contrast_foreground(primary);
         SemanticColors {
             background: hsla(hue, tint_s, 0.08, 1.0),
             foreground: hsla(hue, tint_s * 0.8, 0.94, 1.0),
@@ -84,9 +112,10 @@ fn custom_semantic_colors(primary_hex: &str, is_dark: bool) -> SemanticColors {
             violet: h(262.0, 0.72, 0.66),
         }
     } else {
-        let primary_l = seed.l.clamp(0.34, 0.52);
+        let primary_l = seed.l.clamp(0.34, 0.58);
         let primary_s = seed.s.clamp(0.30, 0.88);
         let primary = hsla(hue, primary_s, primary_l, 1.0);
+        let primary_fg = contrast_foreground(primary);
         SemanticColors {
             background: hsla(hue, tint_s, 0.985, 1.0),
             foreground: hsla(hue, (tint_s * 1.3).min(0.32), 0.12, 1.0),
@@ -94,7 +123,7 @@ fn custom_semantic_colors(primary_hex: &str, is_dark: bool) -> SemanticColors {
             card: h(0.0, 0.0, 1.0),
             card_elevated: hsla(hue, tint_s * 0.9, 0.974, 1.0),
             primary,
-            primary_foreground: h(0.0, 0.0, 1.0),
+            primary_foreground: primary_fg,
             secondary: hsla(hue, tint_s * 0.9, 0.925, 1.0),
             muted: hsla(hue, tint_s * 0.8, 0.94, 1.0),
             muted_foreground: hsla(hue, tint_s * 0.6, 0.45, 1.0),
@@ -399,14 +428,26 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.radius_lg = radius_lg;
         theme.font_family = font_family;
 
+        let list_hover = sem
+            .secondary
+            .opacity(if mode.is_dark() { 0.55 } else { 0.70 });
+        let list_active = sem
+            .primary
+            .opacity(if mode.is_dark() { 0.18 } else { 0.12 });
+        let list_active_border = sem.primary.opacity(0.45);
+        let light_fg = hsla(0.0, 0.0, 1.0, 1.0);
+        let primary_fg = sem.primary_foreground;
+        let warning_fg = contrast_foreground(sem.warning);
+
         theme.colors.background = sem.background;
         theme.colors.foreground = sem.foreground;
         theme.colors.primary = sem.primary;
         theme.colors.primary_hover = sem.primary.opacity(0.90);
         theme.colors.primary_active = sem.primary.opacity(0.82);
-        theme.colors.primary_foreground = sem.primary_foreground;
+        theme.colors.primary_foreground = primary_fg;
         theme.colors.secondary = sem.secondary;
         theme.colors.secondary_hover = sem.secondary.opacity(0.82);
+        theme.colors.secondary_active = sem.secondary.opacity(0.72);
         theme.colors.secondary_foreground = sem.foreground;
         theme.colors.muted = sem.muted;
         theme.colors.muted_foreground = sem.muted_foreground;
@@ -415,19 +456,29 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.colors.border = sem.border;
         theme.colors.input = sem.border;
         theme.colors.ring = sem.primary;
+        theme.colors.caret = sem.primary;
+        theme.colors.selection = sem
+            .primary
+            .opacity(if mode.is_dark() { 0.30 } else { 0.22 });
+        theme.colors.link = sem.primary;
+        theme.colors.link_hover = sem.primary.opacity(0.85);
+        theme.colors.link_active = sem.primary.opacity(0.75);
         theme.colors.popover = sem.card;
         theme.colors.popover_foreground = sem.foreground;
         theme.colors.group_box = sem.card;
         theme.colors.group_box_foreground = sem.foreground;
         theme.colors.list = sem.card;
-        theme.colors.list_hover = sem
-            .secondary
-            .opacity(if mode.is_dark() { 0.55 } else { 0.70 });
-        theme.colors.list_active = sem
-            .primary
-            .opacity(if mode.is_dark() { 0.18 } else { 0.12 });
-        theme.colors.list_active_border = sem.primary.opacity(0.45);
+        theme.colors.list_hover = list_hover;
+        theme.colors.list_active = list_active;
+        theme.colors.list_active_border = list_active_border;
         theme.colors.list_head = sem.card_elevated;
+        theme.colors.table = sem.card;
+        theme.colors.table_head = sem.card_elevated;
+        theme.colors.table_head_foreground = sem.muted_foreground;
+        theme.colors.table_hover = list_hover;
+        theme.colors.table_active = list_active;
+        theme.colors.table_active_border = list_active_border;
+        theme.colors.table_row_border = sem.border.opacity(0.65);
         theme.colors.sidebar = sem.sidebar;
         theme.colors.sidebar_foreground = sem.foreground;
         theme.colors.sidebar_border = sem.border;
@@ -436,7 +487,7 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
             .opacity(if mode.is_dark() { 0.18 } else { 0.12 });
         theme.colors.sidebar_accent_foreground = sem.primary;
         theme.colors.sidebar_primary = sem.primary;
-        theme.colors.sidebar_primary_foreground = sem.primary_foreground;
+        theme.colors.sidebar_primary_foreground = primary_fg;
         theme.colors.title_bar = sem.sidebar;
         theme.colors.title_bar_border = sem.border;
         theme.colors.status_bar = sem.sidebar;
@@ -444,6 +495,33 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.colors.description_list_label = sem.card_elevated;
         theme.colors.description_list_label_foreground = sem.muted_foreground;
         theme.colors.switch = sem.border;
+
+        // Button component tokens: `Button::primary()` / `secondary()` / semantic variants read
+        // `theme.tokens.button_*`, which `Theme::update` reconciles from `theme.colors.button_*`.
+        theme.colors.button_primary = sem.primary;
+        theme.colors.button_primary_hover = sem.primary.opacity(0.90);
+        theme.colors.button_primary_active = sem.primary.opacity(0.82);
+        theme.colors.button_primary_foreground = primary_fg;
+        theme.colors.button_secondary = sem.secondary;
+        theme.colors.button_secondary_hover = sem.secondary.opacity(0.82);
+        theme.colors.button_secondary_active = sem.secondary.opacity(0.72);
+        theme.colors.button_secondary_foreground = sem.foreground;
+        theme.colors.button_danger = sem.danger;
+        theme.colors.button_danger_hover = sem.danger.opacity(0.90);
+        theme.colors.button_danger_active = sem.danger.opacity(0.82);
+        theme.colors.button_danger_foreground = light_fg;
+        theme.colors.button_info = sem.info;
+        theme.colors.button_info_hover = sem.info.opacity(0.90);
+        theme.colors.button_info_active = sem.info.opacity(0.82);
+        theme.colors.button_info_foreground = light_fg;
+        theme.colors.button_success = sem.success;
+        theme.colors.button_success_hover = sem.success.opacity(0.90);
+        theme.colors.button_success_active = sem.success.opacity(0.82);
+        theme.colors.button_success_foreground = light_fg;
+        theme.colors.button_warning = sem.warning;
+        theme.colors.button_warning_hover = sem.warning.opacity(0.90);
+        theme.colors.button_warning_active = sem.warning.opacity(0.82);
+        theme.colors.button_warning_foreground = warning_fg;
 
         // TabBar & Segmented tab tokens aligned with global palette
         theme.colors.tab_bar = sem.sidebar;
@@ -462,7 +540,6 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.colors.chart_grid = sem.border.opacity(if mode.is_dark() { 0.45 } else { 0.65 });
 
         // Unified semantic status tokens (including foregrounds for native Tag/Badge)
-        let light_fg = hsla(0.0, 0.0, 1.0, 1.0);
         theme.colors.info = sem.info;
         theme.colors.info_hover = sem.info.opacity(0.90);
         theme.colors.info_active = sem.info.opacity(0.82);
@@ -474,12 +551,12 @@ pub fn apply_ui_theme(ui: &UiConfig, window: &mut Window, cx: &mut App) {
         theme.colors.warning = sem.warning;
         theme.colors.warning_hover = sem.warning.opacity(0.90);
         theme.colors.warning_active = sem.warning.opacity(0.82);
-        theme.colors.warning_foreground = light_fg;
+        theme.colors.warning_foreground = warning_fg;
         theme.colors.danger = sem.danger;
         theme.colors.danger_hover = sem.danger.opacity(0.90);
         theme.colors.danger_active = sem.danger.opacity(0.82);
         theme.colors.danger_foreground = light_fg;
-        theme.colors.progress_bar = sem.info;
+        theme.colors.progress_bar = sem.primary;
         theme.colors.slider_bar = sem.primary;
     });
 }

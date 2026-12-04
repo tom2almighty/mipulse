@@ -1,21 +1,19 @@
+use super::flow::render_flow_view;
 use crate::format::format_bytes;
-use crate::i18n;
-use crate::mihomo::{DNS_MODE_FAKE_IP, DNS_MODE_FAKE_IP_UNRESOLVED, DNS_MODE_NORMAL};
-use crate::storage::{AggregatedRow, Dimension, FlowKind, SortBy, TrendPoint};
+use crate::storage::{AggregatedRow, Dimension, SortBy, TrendPoint};
 use crate::ui::charts::composition::{
-    build_top_composition, render_composition_strip, render_mini_composition_bar,
+    build_top_composition, render_embedded_composition_bar, render_mini_composition_bar,
 };
 use crate::ui::charts::ranking_table::{
     render_compact_ranking_list, render_ranking_virtual_table, row_metric_value,
 };
-use crate::ui::charts::sankey::render_flow_sankey;
 use crate::ui::charts::trend::render_sparkline;
 use crate::ui::charts::{categorical_palette, format_share, others_color};
 use crate::ui::components::{
-    UiMetrics, card_surface, emoji_text, empty_view, icon_tab, option_button, status_tag,
-    subtle_surface,
+    UiMetrics, card_surface, emoji_text, empty_view, filter_chip, icon_tab, segmented_tabs,
+    status_tag, subtle_surface, text_tab,
 };
-use crate::ui::{ExplorerViewMode, MiPulseApp, TrendMetric};
+use crate::ui::state::{ExplorerViewMode, MiPulseApp, TrendMetric};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -26,197 +24,72 @@ use gpui_kit::component::tag::TagVariant;
 use gpui_kit::component::{Icon, Sizable, Theme, VirtualListScrollHandle, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 
-fn dim_label(s: &'static i18n::Strings, dim: Dimension) -> &'static str {
+fn dim_label(dim: Dimension) -> String {
     match dim {
-        Dimension::Process => s.dim_process,
-        Dimension::Host => s.dim_host,
-        Dimension::Outbound => s.dim_outbound,
-        Dimension::Rule => s.dim_rule,
-        Dimension::SourceIp => s.dim_source_ip,
-        Dimension::DnsMode => s.dim_dns_mode,
+        Dimension::Process => t!("explorer.dim_process"),
+        Dimension::Host => t!("explorer.dim_host"),
+        Dimension::Outbound => t!("explorer.dim_outbound"),
+        Dimension::Rule => t!("explorer.dim_rule"),
+        Dimension::SourceIp => t!("explorer.dim_source_ip"),
+        Dimension::DnsMode => t!("explorer.dim_dns_mode"),
     }
+    .to_string()
 }
 
-/// Multi-dimension traffic ranking, entity trend, cross-dimension drilldown, and Sankey flow.
+pub(super) fn render_view_mode_tabs(
+    app: &MiPulseApp,
+    m: &UiMetrics,
+    cx: &Context<MiPulseApp>,
+) -> TabBar {
+    let view = cx.entity().clone();
+    let active_idx = match app.explorer_view_mode {
+        ExplorerViewMode::Ranking => 0,
+        ExplorerViewMode::Flow => 1,
+    };
+    segmented_tabs(
+        "exp-view-mode-tabs",
+        m,
+        active_idx,
+        [
+            icon_tab(IconName::Trophy, t!("explorer.view_ranking").to_string(), m),
+            icon_tab(IconName::GitFork, t!("explorer.view_flow").to_string(), m),
+        ],
+        move |idx, _, cx| {
+            view.update(cx, |this, cx| {
+                this.explorer_view_mode = match idx {
+                    0 => ExplorerViewMode::Ranking,
+                    _ => ExplorerViewMode::Flow,
+                };
+                this.request_overview_refresh(true, this.last_is_compact, cx);
+                cx.notify();
+            });
+        },
+    )
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-pub fn render_analytics_body(
+pub(super) fn render_analytics_body(
     app: &mut MiPulseApp,
     theme: &Theme,
     m: &UiMetrics,
-    s: &'static i18n::Strings,
     domain_grouping: bool,
-    hide_direct: bool,
     daily_fmt: bool,
     is_compact: bool,
     fit_viewport: bool,
     inspector_width: f32,
     cx: &mut Context<MiPulseApp>,
 ) -> AnyElement {
+    if app.explorer_view_mode == ExplorerViewMode::Flow {
+        return render_flow_view(app, theme, m, domain_grouping, fit_viewport, cx);
+    }
+
     let sz = m.control_size;
     let metric = app.explorer_metric;
     let palette = categorical_palette(theme);
     let others_col = others_color(theme);
-
-    let view_switch = h_flex()
-        .items_center()
-        .gap_1()
-        .flex_shrink_0()
-        .child(
-            option_button(
-                "exp-view-ranking",
-                s.explorer_view_ranking,
-                app.explorer_view_mode == ExplorerViewMode::Ranking,
-                sz,
-                Some(IconName::Trophy),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.explorer_view_mode = ExplorerViewMode::Ranking;
-                this.request_overview_refresh(true, this.last_is_compact, cx);
-                cx.notify();
-            })),
-        )
-        .child(
-            option_button(
-                "exp-view-flow",
-                s.explorer_view_flow,
-                app.explorer_view_mode == ExplorerViewMode::Flow,
-                sz,
-                Some(IconName::GitFork),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.explorer_view_mode = ExplorerViewMode::Flow;
-                this.request_overview_refresh(true, this.last_is_compact, cx);
-                cx.notify();
-            })),
-        );
-
-    let dns_group = h_flex().flex_wrap().items_center().gap_1().children(
-        [
-            ("", s.dns_all),
-            (DNS_MODE_FAKE_IP, s.dns_fakeip),
-            (DNS_MODE_FAKE_IP_UNRESOLVED, s.dns_unresolved),
-            (DNS_MODE_NORMAL, s.dns_normal),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (code, lbl))| {
-            let active = app.dns_filter == code;
-            option_button(("exp-dns-btn", idx), lbl, active, sz, None).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.dns_filter = code.to_string();
-                    this.conn_page = 1;
-                    this.explorer_scroll_handle = VirtualListScrollHandle::new();
-                    this.request_overview_refresh(true, this.last_is_compact, cx);
-                    cx.notify();
-                },
-            ))
-        }),
-    );
-
-    let hide_direct_btn = option_button(
-        "exp-hide-direct-btn",
-        s.filter_hide_direct,
-        hide_direct,
-        sz,
-        Some(if hide_direct {
-            IconName::EyeOff
-        } else {
-            IconName::Funnel
-        }),
-    )
-    .tooltip(s.pref_filter_direct)
-    .on_click(cx.listener(|this, _, _, cx| {
-        this.toggle_filter_direct(this.last_is_compact, cx);
-    }));
-
-    let domain_group_btn = option_button(
-        "exp-domain-group-btn",
-        s.toggle_domain_grouping_short,
-        domain_grouping,
-        sz,
-        Some(IconName::Combine),
-    )
-    .tooltip(s.pref_domain_grouping)
-    .on_click(cx.listener(|this, _, _, cx| {
-        this.toggle_domain_grouping(this.last_is_compact, cx);
-    }));
-
-    if app.explorer_view_mode == ExplorerViewMode::Flow {
-        let flow_presets = [
-            (FlowKind::ProcessToOutbound, s.flow_proc_outbound),
-            (FlowKind::RuleToOutbound, s.flow_rule_outbound),
-            (FlowKind::ProcessToHost, s.flow_proc_host),
-            (FlowKind::OutboundToHost, s.flow_outbound_host),
-        ];
-        let flow_buttons = h_flex().flex_wrap().items_center().gap_1().children(
-            flow_presets
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (fk, lbl))| {
-                    option_button(
-                        ("exp-flow-kind", idx),
-                        lbl,
-                        app.explorer_flow_kind == fk,
-                        sz,
-                        None,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.explorer_flow_kind = fk;
-                        this.request_overview_refresh(true, this.last_is_compact, cx);
-                        cx.notify();
-                    }))
-                }),
-        );
-        let targets_host = matches!(
-            app.explorer_flow_kind,
-            FlowKind::ProcessToHost | FlowKind::OutboundToHost
-        );
-
-        let flow_canvas = card_surface(theme)
-            .w_full()
-            .p(m.card_pad)
-            .when(fit_viewport, |el| el.flex_1().min_h_0())
-            .when(!fit_viewport, |el| el.h(px(440.0)).flex_shrink_0())
-            .overflow_hidden()
-            .child(render_flow_sankey(
-                theme,
-                s,
-                &app.overview_analytics_cache.flow_edges,
-                &palette,
-                others_col,
-            ));
-
-        return v_flex()
-            .w_full()
-            .min_w_0()
-            .when(fit_viewport, |el| el.flex_1().min_h_0())
-            .gap(m.section_gap)
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(flow_buttons)
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1p5()
-                            .child(dns_group)
-                            .child(hide_direct_btn)
-                            .when(targets_host, |el| el.child(domain_group_btn))
-                            .child(view_switch),
-                    ),
-            )
-            .child(flow_canvas)
-            .into_any_element();
-    }
 
     let rows = app.overview_analytics_cache.rows.clone();
     let effective_sel = app.overview_analytics_cache.effective_sel.clone();
@@ -251,12 +124,32 @@ pub fn render_analytics_body(
         .and_then(|lbl| rows.iter().find(|r| r.label == lbl).cloned());
 
     let dims = [
-        (Dimension::Process, IconName::Layers, s.dim_process),
-        (Dimension::Host, IconName::Globe, s.dim_host),
-        (Dimension::Outbound, IconName::ArrowUpRight, s.dim_outbound),
-        (Dimension::Rule, IconName::Funnel, s.dim_rule),
-        (Dimension::SourceIp, IconName::Monitor, s.dim_source_ip),
-        (Dimension::DnsMode, IconName::Radio, s.dim_dns_mode),
+        (
+            Dimension::Process,
+            IconName::Layers,
+            dim_label(Dimension::Process),
+        ),
+        (Dimension::Host, IconName::Globe, dim_label(Dimension::Host)),
+        (
+            Dimension::Outbound,
+            IconName::ArrowUpRight,
+            dim_label(Dimension::Outbound),
+        ),
+        (
+            Dimension::Rule,
+            IconName::Funnel,
+            dim_label(Dimension::Rule),
+        ),
+        (
+            Dimension::SourceIp,
+            IconName::Monitor,
+            dim_label(Dimension::SourceIp),
+        ),
+        (
+            Dimension::DnsMode,
+            IconName::Radio,
+            dim_label(Dimension::DnsMode),
+        ),
     ];
 
     let dim_idx = dims
@@ -291,55 +184,74 @@ pub fn render_analytics_body(
             cx.notify();
         }));
 
-    let metric_group = h_flex().flex_wrap().items_center().gap_1().children(
+    let view_metric = cx.entity().clone();
+    let metric_idx = match metric {
+        TrendMetric::Both => 0,
+        TrendMetric::Download => 1,
+        TrendMetric::Upload => 2,
+    };
+    let metric_tabs = segmented_tabs(
+        "exp-metric-tabs",
+        m,
+        metric_idx,
         [
-            (TrendMetric::Both, SortBy::Total, s.metric_both, None),
-            (
-                TrendMetric::Download,
-                SortBy::Download,
-                s.metric_download,
-                Some(IconName::ArrowDown),
-            ),
-            (
-                TrendMetric::Upload,
-                SortBy::Upload,
-                s.metric_upload,
-                Some(IconName::ArrowUp),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (tm, sb, lbl, ic))| {
-            option_button(("exp-metric-btn", idx), lbl, metric == tm, sz, ic).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.explorer_metric = tm;
-                    this.explorer_sort = sb;
-                    this.explorer_scroll_handle = VirtualListScrollHandle::new();
-                    this.request_overview_refresh(true, this.last_is_compact, cx);
-                    cx.notify();
-                },
-            ))
-        }),
+            text_tab(t!("overview.metric_both").to_string(), m),
+            text_tab(t!("overview.metric_download").to_string(), m),
+            text_tab(t!("overview.metric_upload").to_string(), m),
+        ],
+        move |idx, _, cx| {
+            view_metric.update(cx, |this, cx| {
+                let (tm, sb) = match idx {
+                    0 => (TrendMetric::Both, SortBy::Total),
+                    1 => (TrendMetric::Download, SortBy::Download),
+                    _ => (TrendMetric::Upload, SortBy::Upload),
+                };
+                this.explorer_metric = tm;
+                this.explorer_sort = sb;
+                this.explorer_scroll_handle = VirtualListScrollHandle::new();
+                this.request_overview_refresh(true, this.last_is_compact, cx);
+                cx.notify();
+            });
+        },
     );
 
-    let scale_toggle = option_button(
+    let scale_toggle = filter_chip(
         "exp-scale-toggle",
+        theme,
+        cx,
         if app.explorer_sqrt_scale {
-            s.explorer_scale_sqrt
+            t!("explorer.scale_sqrt")
         } else {
-            s.explorer_scale_linear
-        },
+            t!("explorer.scale_linear")
+        }
+        .to_string(),
         app.explorer_sqrt_scale,
+        None,
         sz,
         Some(IconName::SlidersHorizontal),
     )
-    .tooltip(s.explorer_scale_tooltip)
+    .tooltip(t!("explorer.scale_tooltip").to_string())
     .on_click(cx.listener(|this, _, _, cx| {
         this.explorer_sqrt_scale = !this.explorer_sqrt_scale;
         cx.notify();
     }));
 
-    let search_box = div().w(px(if is_compact { 145.0 } else { 196.0 })).child(
+    let domain_group_btn = filter_chip(
+        "exp-domain-group-btn",
+        theme,
+        cx,
+        t!("overview.toggle_domain_grouping_short").to_string(),
+        domain_grouping,
+        None,
+        sz,
+        Some(IconName::Combine),
+    )
+    .tooltip(t!("settings.domain_grouping").to_string())
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.toggle_domain_grouping(this.last_is_compact, cx);
+    }));
+
+    let search_box = div().w(px(if is_compact { 145.0 } else { 200.0 })).child(
         Input::new(&app.explorer_search_input)
             .prefix(IconName::Search)
             .cleanable(true)
@@ -352,19 +264,18 @@ pub fn render_analytics_body(
         total_sum,
         &palette,
         others_col,
-        s.other_items,
+        &t!("common.others"),
         5,
     );
-    let comp_strip = (!rows.is_empty()).then(|| {
+    let top_strip = (!rows.is_empty()).then(|| {
         let app_entity = cx.entity().clone();
-        render_composition_strip(
+        render_embedded_composition_bar(
             theme,
-            m,
-            s,
             comp_items,
             top3_ratio,
             rows.len(),
             effective_sel.as_deref(),
+            is_compact,
             move |lbl, _, cx| {
                 app_entity.update(cx, |this, cx| {
                     this.explorer_selected_label = Some(lbl);
@@ -383,7 +294,6 @@ pub fn render_analytics_body(
         effective_sel.as_deref(),
         theme,
         m,
-        s,
         filtered_rows,
         metric,
         app.explorer_sort,
@@ -391,6 +301,7 @@ pub fn render_analytics_body(
         app.explorer_sqrt_scale,
         is_compact,
         fit_viewport,
+        top_strip,
         move |next_sort, _, cx| {
             app_for_sort.update(cx, |this, cx| {
                 this.explorer_sort = next_sort;
@@ -420,7 +331,6 @@ pub fn render_analytics_body(
             Some(sel) => render_drilldown(
                 theme,
                 m,
-                s,
                 app.explorer_dim,
                 sel,
                 available_drill_dims,
@@ -440,11 +350,18 @@ pub fn render_analytics_body(
             None => primary_list,
         }
     } else {
-        let right_pane: AnyElement = match effective_sel {
-            Some(sel) => render_drilldown(
+        let mut row = h_flex()
+            .w_full()
+            .min_w_0()
+            .when(fit_viewport, |el| el.flex_1().min_h_0())
+            .gap(m.section_gap)
+            .items_stretch()
+            .child(primary_list);
+
+        if let Some(sel) = effective_sel {
+            row = row.child(render_drilldown(
                 theme,
                 m,
-                s,
                 app.explorer_dim,
                 sel,
                 available_drill_dims,
@@ -460,85 +377,74 @@ pub fn render_analytics_body(
                 fit_viewport,
                 inspector_width,
                 cx,
-            ),
-            None => card_surface(theme)
-                .w(px(inspector_width))
-                .flex_shrink_0()
-                .when(fit_viewport, |el| el.h_full())
-                .when(!fit_viewport, |el| el.h(px(400.0)))
-                .items_center()
-                .justify_center()
-                .child(empty_view(
-                    IconName::Compass,
-                    s.substats_title,
-                    Some(s.select_item_hint),
-                ))
-                .into_any_element(),
-        };
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .when(fit_viewport, |el| el.flex_1().min_h_0())
-            .when(!fit_viewport, |el| el.h(px(400.0)).flex_shrink_0())
-            .gap(m.section_gap)
-            .child(primary_list)
-            .child(right_pane)
-            .into_any_element()
+            ));
+        } else {
+            row = row.child(
+                card_surface(theme)
+                    .w(px(inspector_width))
+                    .flex_shrink_0()
+                    .when(fit_viewport, |el| el.h_full().min_h_0())
+                    .when(!fit_viewport, |el| el.h(px(400.0)))
+                    .p(m.card_pad)
+                    .items_center()
+                    .justify_center()
+                    .child(empty_view(
+                        IconName::MousePointerClick,
+                        t!("explorer.substats_title").to_string(),
+                        Some(&t!("explorer.select_item_hint")),
+                    )),
+            );
+        }
+        row.into_any_element()
     };
+
+    let view_switch = render_view_mode_tabs(app, m, cx);
 
     v_flex()
         .w_full()
         .min_w_0()
         .when(fit_viewport, |el| el.flex_1().min_h_0())
-        .gap(m.section_gap)
+        .gap(m.group_gap)
         .child(
-            v_flex()
+            h_flex()
                 .flex_shrink_0()
                 .w_full()
                 .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(dim_tabs))
+                .child(view_switch),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
                 .gap_2()
                 .child(
                     h_flex()
-                        .w_full()
-                        .min_w_0()
                         .flex_wrap()
                         .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(dim_tabs))
-                        .child(view_switch),
+                        .gap_1p5()
+                        .child(search_box)
+                        .child(metric_tabs),
                 )
                 .child(
                     h_flex()
-                        .w_full()
-                        .min_w_0()
                         .flex_wrap()
                         .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(metric_group)
-                                .child(scale_toggle)
-                                .child(search_box),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .child(dns_group)
-                                .child(hide_direct_btn)
-                                .when(app.explorer_dim == Dimension::Host, |el| {
-                                    el.child(domain_group_btn)
-                                }),
-                        ),
+                        .gap_1p5()
+                        .child(scale_toggle)
+                        .when(app.explorer_dim == Dimension::Host, |el| {
+                            el.child(domain_group_btn)
+                        }),
                 ),
         )
-        .when_some(comp_strip, |el, strip| el.child(strip))
         .child(split_body)
         .into_any_element()
 }
@@ -548,7 +454,6 @@ pub fn render_analytics_body(
 fn render_drilldown(
     theme: &Theme,
     m: &UiMetrics,
-    s: &'static i18n::Strings,
     parent_dim: Dimension,
     selected_lbl: String,
     available_drill_dims: Vec<Dimension>,
@@ -585,7 +490,7 @@ fn render_drilldown(
         sub_sum,
         &palette,
         others_col,
-        s.other_items,
+        &t!("common.others"),
         5,
     );
 
@@ -606,14 +511,17 @@ fn render_drilldown(
                 let active = active_drill_dim == Some(d);
                 let is_subdomains = parent_dim == Dimension::Host && d == Dimension::Host;
                 let lbl = if is_subdomains {
-                    s.explorer_subdomains
+                    t!("explorer.subdomains").to_string()
                 } else {
-                    dim_label(s, d)
+                    dim_label(d)
                 };
-                option_button(
+                filter_chip(
                     ("exp-drill-dim", idx),
+                    theme,
+                    cx,
                     lbl,
                     active,
+                    None,
                     gpui_kit::component::Size::XSmall,
                     None,
                 )
@@ -654,7 +562,7 @@ fn render_drilldown(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
                         .flex_1()
                         .min_w_0()
                         .when(is_compact, |el| {
@@ -663,7 +571,7 @@ fn render_drilldown(
                                     .with_size(sz)
                                     .ghost()
                                     .icon(Icon::new(IconName::ChevronLeft))
-                                    .label(s.back_to_list)
+                                    .label(t!("explorer.back_to_list").to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.explorer_selected_label = None;
                                         this.explorer_drill_dim = None;
@@ -690,10 +598,10 @@ fn render_drilldown(
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(theme.colors.muted_foreground)
-                                                .child(dim_label(s, parent_dim)),
+                                                .child(dim_label(parent_dim)),
                                         )
                                         .child(status_tag(
-                                            format!("{sub_count} {}", s.explorer_items_suffix),
+                                            format!("{sub_count} {}", t!("explorer.items_suffix")),
                                             TagVariant::Secondary,
                                         )),
                                 )
@@ -706,7 +614,31 @@ fn render_drilldown(
                                 ),
                         ),
                 )
-                .child(status_tag(format_share(entity_share), TagVariant::Info)),
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(status_tag(format_share(entity_share), TagVariant::Info))
+                        .when(!is_compact, |el| {
+                            el.child(
+                                Button::new("exp-inspector-close")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::X))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.explorer_selected_label = None;
+                                        this.explorer_drill_dim = None;
+                                        this.request_overview_refresh(
+                                            true,
+                                            this.last_is_compact,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
         )
         .when_some(summary, |el, row| {
             let total = (row.download + row.upload).max(1);
@@ -748,7 +680,7 @@ fn render_drilldown(
                     .child(
                         h_flex()
                             .w_full()
-                            .h(px(4.5))
+                            .h(px(4.0))
                             .rounded_full()
                             .bg(theme.colors.muted)
                             .overflow_hidden()
@@ -776,17 +708,16 @@ fn render_drilldown(
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.colors.muted_foreground)
-                            .child(s.explorer_entity_trend),
+                            .child(t!("explorer.entity_trend").to_string()),
                     )
                     .child(
                         div()
                             .w_full()
-                            .h(px(92.0))
+                            .h(px(72.0))
                             .overflow_hidden()
                             .child(render_sparkline(
                                 "exp-entity-trend",
                                 theme,
-                                s,
                                 &trend_samples,
                                 false,
                                 daily_fmt,
@@ -807,7 +738,7 @@ fn render_drilldown(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.colors.muted_foreground)
-                        .child(s.substats_title),
+                        .child(t!("explorer.substats_title").to_string()),
                 )
                 .child(drill_dim_tabs),
         )
@@ -815,7 +746,7 @@ fn render_drilldown(
             el.child(div().flex_shrink_0().child(render_mini_composition_bar(
                 theme,
                 &mini_items,
-                5.5,
+                5.0,
             )))
         })
         .child(
@@ -824,7 +755,8 @@ fn render_drilldown(
                 .min_h_0()
                 .overflow_y_scrollbar()
                 .child(if substats.is_empty() {
-                    empty_view(IconName::Compass, s.no_data, None).into_any_element()
+                    empty_view(IconName::Compass, t!("common.no_data").to_string(), None)
+                        .into_any_element()
                 } else {
                     render_compact_ranking_list(
                         "exp-sub-row",

@@ -1,5 +1,5 @@
 use crate::config::ThemeSetting;
-use crate::i18n::{self, Locale};
+use crate::i18n::Locale;
 use crate::icons::{self, TrayIconState};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -154,25 +154,26 @@ fn compute_icon_state(state: &TrayRenderState) -> TrayIconState {
 }
 
 fn build_menu(state: &TrayRenderState) -> (Menu, HashMap<MenuId, TrayAction>) {
-    let s = i18n::strings(state.locale);
+    let loc = state.locale.code();
     let menu = Menu::new();
     let mut actions = HashMap::new();
 
-    let open_item = MenuItem::new(s.tray_open_window, true, None);
+    let open_item = MenuItem::new(rust_i18n::t!("tray.open_window", locale = loc), true, None);
     actions.insert(open_item.id().clone(), TrayAction::OpenWindow);
     let _ = menu.append(&open_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
 
     if state.core_running {
-        let restart_item = MenuItem::new(s.tray_restart_core, true, None);
+        let restart_item =
+            MenuItem::new(rust_i18n::t!("tray.restart_core", locale = loc), true, None);
         actions.insert(restart_item.id().clone(), TrayAction::RestartCore);
         let _ = menu.append(&restart_item);
 
-        let stop_item = MenuItem::new(s.tray_stop_core, true, None);
+        let stop_item = MenuItem::new(rust_i18n::t!("tray.stop_core", locale = loc), true, None);
         actions.insert(stop_item.id().clone(), TrayAction::StopCore);
         let _ = menu.append(&stop_item);
     } else {
-        let start_item = MenuItem::new(s.tray_start_core, true, None);
+        let start_item = MenuItem::new(rust_i18n::t!("tray.start_core", locale = loc), true, None);
         actions.insert(start_item.id().clone(), TrayAction::StartCore);
         let _ = menu.append(&start_item);
     }
@@ -180,17 +181,27 @@ fn build_menu(state: &TrayRenderState) -> (Menu, HashMap<MenuId, TrayAction>) {
     let _ = menu.append(&PredefinedMenuItem::separator());
 
     if state.supports_system_proxy {
-        let proxy_item = CheckMenuItem::new(s.tray_system_proxy, true, state.proxy_enabled, None);
+        let proxy_item = CheckMenuItem::new(
+            rust_i18n::t!("tray.system_proxy", locale = loc),
+            true,
+            state.proxy_enabled,
+            None,
+        );
         actions.insert(proxy_item.id().clone(), TrayAction::ToggleSystemProxy);
         let _ = menu.append(&proxy_item);
     }
 
-    let tun_item = CheckMenuItem::new(s.tray_tun_mode, state.core_running, state.tun_enabled, None);
+    let tun_item = CheckMenuItem::new(
+        rust_i18n::t!("tray.tun_mode", locale = loc),
+        state.core_running,
+        state.tun_enabled,
+        None,
+    );
     actions.insert(tun_item.id().clone(), TrayAction::ToggleTun);
     let _ = menu.append(&tun_item);
 
     if !state.profiles.is_empty() {
-        let sub = Submenu::new(s.tray_profiles, true);
+        let sub = Submenu::new(rust_i18n::t!("tray.profiles", locale = loc), true);
         for name in &state.profiles {
             let item = CheckMenuItem::new(name, true, name == &state.active_profile, None);
             actions.insert(item.id().clone(), TrayAction::SwitchProfile(name.clone()));
@@ -201,32 +212,48 @@ fn build_menu(state: &TrayRenderState) -> (Menu, HashMap<MenuId, TrayAction>) {
 
     let _ = menu.append(&PredefinedMenuItem::separator());
 
-    let env_sub = Submenu::new(s.tray_copy_env, true);
-    let ps_item = MenuItem::new("PowerShell", true, None);
+    let env_sub = Submenu::new(rust_i18n::t!("tray.copy_env", locale = loc), true);
+    let ps_item = MenuItem::new(
+        rust_i18n::t!("core.copy_proxy_ps", locale = loc),
+        true,
+        None,
+    );
     actions.insert(ps_item.id().clone(), TrayAction::CopyProxyEnv("powershell"));
     let _ = env_sub.append(&ps_item);
-    let cmd_item = MenuItem::new("CMD", true, None);
+    let cmd_item = MenuItem::new(
+        rust_i18n::t!("core.copy_proxy_cmd", locale = loc),
+        true,
+        None,
+    );
     actions.insert(cmd_item.id().clone(), TrayAction::CopyProxyEnv("cmd"));
     let _ = env_sub.append(&cmd_item);
-    let bash_item = MenuItem::new("Bash / Zsh", true, None);
+    let bash_item = MenuItem::new(
+        rust_i18n::t!("core.copy_proxy_bash", locale = loc),
+        true,
+        None,
+    );
     actions.insert(bash_item.id().clone(), TrayAction::CopyProxyEnv("bash"));
     let _ = env_sub.append(&bash_item);
     let _ = menu.append(&env_sub);
 
-    let yaml_item = MenuItem::new(s.tray_open_yaml, true, None);
+    let yaml_item = MenuItem::new(rust_i18n::t!("tray.open_yaml", locale = loc), true, None);
     actions.insert(yaml_item.id().clone(), TrayAction::OpenYaml);
     let _ = menu.append(&yaml_item);
 
-    let webui_item = MenuItem::new(s.tray_open_webui, state.has_webui, None);
+    let webui_item = MenuItem::new(
+        rust_i18n::t!("tray.open_webui", locale = loc),
+        state.has_webui,
+        None,
+    );
     actions.insert(webui_item.id().clone(), TrayAction::OpenWebUi);
     let _ = menu.append(&webui_item);
 
     let _ = menu.append(&PredefinedMenuItem::separator());
 
     let quit_label = if state.core_running {
-        s.tray_quit_stop_core
+        rust_i18n::t!("tray.quit_stop_core", locale = loc)
     } else {
-        s.tray_quit
+        rust_i18n::t!("tray.quit", locale = loc)
     };
     let quit_stop = MenuItem::new(quit_label, true, None);
     actions.insert(quit_stop.id().clone(), TrayAction::QuitStopCore);

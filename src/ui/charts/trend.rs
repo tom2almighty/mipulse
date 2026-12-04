@@ -1,12 +1,13 @@
 use crate::format::{format_bytes, format_speed, format_timestamp_short, format_timestamp_tooltip};
-use crate::i18n;
 use crate::storage::TrendPoint;
+use crate::ui::charts::monotone_area::MonotoneAreaChart;
 use crate::ui::charts::{area_vertical_gradient, format_mb_tick, tooltip_card, tooltip_row};
-use crate::ui::{TrendChartKind, TrendMetric};
-use gpui_kit::component::chart::{AreaChart, BarChart};
+use crate::ui::state::{TrendChartKind, TrendMetric};
+use gpui_kit::component::chart::BarChart;
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rust_i18n::t;
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone)]
@@ -106,7 +107,7 @@ fn build_single_series_area(
     id: &'static str,
     data: Vec<TrendDatum>,
     is_upload: bool,
-    name: &'static str,
+    name: SharedString,
     color: Hsla,
     y_ticks: usize,
     x_ticks: usize,
@@ -114,21 +115,23 @@ fn build_single_series_area(
     appear_key: u64,
 ) -> AnyElement {
     let len = data.len();
-    AreaChart::new(data)
-        .id(id)
+    let lbl_rate: SharedString = t!("overview.chart_bucket_rate").into_owned().into();
+    let series_name = name.clone();
+    MonotoneAreaChart::new(id, data)
         .appear_key(appear_key)
         .x(|d| d.label.clone())
-        .y(move |d| {
-            if is_upload {
-                d.upload_mb
-            } else {
-                d.download_mb
-            }
-        })
-        .stroke(color)
-        .fill(area_vertical_gradient(color, 0.34, 0.03))
-        .name(name)
-        .linear()
+        .add_series(
+            name,
+            color,
+            area_vertical_gradient(color, 0.34, 0.03),
+            move |d| {
+                if is_upload {
+                    d.upload_mb
+                } else {
+                    d.download_mb
+                }
+            },
+        )
         .x_axis(true)
         .grid(true)
         .grid_dashed(true)
@@ -136,9 +139,35 @@ fn build_single_series_area(
         .y_tick_count(y_ticks)
         .y_tick_format(format_mb_tick)
         .when(avg_mb > 0.0, |c| c.reference_line(avg_mb))
-        .tooltip_title(|d| d.tooltip_label.clone())
-        .tooltip_value(|_, _, v| format_mb_tick(v).into())
-        .tooltip_value_color(move |_, _, _| color)
+        .tooltip_content(move |d, _, cx| {
+            let t = cx.theme();
+            let val = if is_upload {
+                d.upload_mb
+            } else {
+                d.download_mb
+            };
+            tooltip_card(
+                d.tooltip_label.clone(),
+                vec![
+                    tooltip_row(
+                        t,
+                        Some(color),
+                        series_name.clone(),
+                        format_mb_tick(val),
+                        color,
+                    ),
+                    tooltip_row(
+                        t,
+                        None,
+                        lbl_rate.clone(),
+                        mb_to_rate_str(val, d.bucket_secs),
+                        t.colors.muted_foreground,
+                    ),
+                ],
+                None,
+                cx,
+            )
+        })
         .when(len >= 2, |c| c.x_tick_count(x_ticks))
         .into_any_element()
 }
@@ -148,7 +177,7 @@ fn build_single_series_bar(
     id: &'static str,
     data: Vec<TrendDatum>,
     is_upload: bool,
-    name: &'static str,
+    name: SharedString,
     color: Hsla,
     y_ticks: usize,
     x_ticks: usize,
@@ -185,7 +214,6 @@ fn build_single_series_bar(
 #[allow(clippy::too_many_arguments)]
 pub fn render_trend_chart(
     theme: &Theme,
-    s: &'static i18n::Strings,
     trend_data: Vec<TrendDatum>,
     kind: TrendChartKind,
     metric: TrendMetric,
@@ -199,70 +227,83 @@ pub fn render_trend_chart(
     let ticks = x_ticks.min(data_len).max(2);
 
     let (_, avg_val) = trend_peak_and_avg(&trend_data, metric);
-    let lbl_down = s.download;
-    let lbl_up = s.upload;
-    let lbl_total = s.total;
-    let lbl_rate = s.chart_bucket_rate;
+    let lbl_down: SharedString = t!("common.download").into_owned().into();
+    let lbl_up: SharedString = t!("common.upload").into_owned().into();
+    let lbl_total: SharedString = t!("common.total").into_owned().into();
+    let lbl_rate: SharedString = t!("overview.chart_bucket_rate").into_owned().into();
 
     match (kind, metric) {
-        (TrendChartKind::Area, TrendMetric::Both) => AreaChart::new(trend_data)
-            .id("ov-area-both")
-            .appear_key(appear_key)
-            .x(|d| d.label.clone())
-            .y(|d| d.download_mb)
-            .stroke(c_down)
-            .fill(area_vertical_gradient(c_down, 0.30, 0.02))
-            .name(s.download)
-            .linear()
-            .y(|d| d.upload_mb)
-            .stroke(c_up)
-            .fill(area_vertical_gradient(c_up, 0.36, 0.04))
-            .name(s.upload)
-            .linear()
-            .grid(true)
-            .grid_dashed(true)
-            .y_axis(true)
-            .y_tick_count(y_ticks)
-            .y_tick_format(format_mb_tick)
-            .when(avg_val > 0.0, |c| c.reference_line(avg_val))
-            .tooltip_content(move |d, _, cx| {
-                let t = cx.theme();
-                tooltip_card(
-                    d.tooltip_label.clone(),
-                    vec![
-                        tooltip_row(
-                            t,
-                            Some(c_down),
-                            lbl_down,
-                            format_mb_tick(d.download_mb),
-                            c_down,
-                        ),
-                        tooltip_row(t, Some(c_up), lbl_up, format_mb_tick(d.upload_mb), c_up),
-                        tooltip_row(
+        (TrendChartKind::Area, TrendMetric::Both) => {
+            let td_down = lbl_down.clone();
+            let td_up = lbl_up.clone();
+            let td_total = lbl_total.clone();
+            let td_rate = lbl_rate.clone();
+            MonotoneAreaChart::new("ov-area-both", trend_data)
+                .appear_key(appear_key)
+                .x(|d| d.label.clone())
+                .add_series(
+                    lbl_down,
+                    c_down,
+                    area_vertical_gradient(c_down, 0.30, 0.02),
+                    |d| d.download_mb,
+                )
+                .add_series(
+                    lbl_up,
+                    c_up,
+                    area_vertical_gradient(c_up, 0.36, 0.04),
+                    |d| d.upload_mb,
+                )
+                .grid(true)
+                .grid_dashed(true)
+                .y_axis(true)
+                .y_tick_count(y_ticks)
+                .y_tick_format(format_mb_tick)
+                .when(avg_val > 0.0, |c| c.reference_line(avg_val))
+                .tooltip_content(move |d, _, cx| {
+                    let t = cx.theme();
+                    tooltip_card(
+                        d.tooltip_label.clone(),
+                        vec![
+                            tooltip_row(
+                                t,
+                                Some(c_down),
+                                td_down.clone(),
+                                format_mb_tick(d.download_mb),
+                                c_down,
+                            ),
+                            tooltip_row(
+                                t,
+                                Some(c_up),
+                                td_up.clone(),
+                                format_mb_tick(d.upload_mb),
+                                c_up,
+                            ),
+                            tooltip_row(
+                                t,
+                                None,
+                                td_rate.clone(),
+                                mb_to_rate_str(d.total_mb, d.bucket_secs),
+                                t.colors.muted_foreground,
+                            ),
+                        ],
+                        Some(tooltip_row(
                             t,
                             None,
-                            lbl_rate,
-                            mb_to_rate_str(d.total_mb, d.bucket_secs),
-                            t.colors.muted_foreground,
-                        ),
-                    ],
-                    Some(tooltip_row(
-                        t,
-                        None,
-                        lbl_total,
-                        format_mb_tick(d.total_mb),
-                        t.colors.popover_foreground,
-                    )),
-                    cx,
-                )
-            })
-            .when(data_len >= 2, |c| c.x_tick_count(ticks))
-            .into_any_element(),
+                            td_total.clone(),
+                            format_mb_tick(d.total_mb),
+                            t.colors.popover_foreground,
+                        )),
+                        cx,
+                    )
+                })
+                .when(data_len >= 2, |c| c.x_tick_count(ticks))
+                .into_any_element()
+        }
         (TrendChartKind::Area, TrendMetric::Download) => build_single_series_area(
             "ov-area-down",
             trend_data,
             false,
-            s.download,
+            lbl_down,
             c_down,
             y_ticks,
             ticks,
@@ -273,7 +314,7 @@ pub fn render_trend_chart(
             "ov-area-up",
             trend_data,
             true,
-            s.upload,
+            lbl_up,
             c_up,
             y_ticks,
             ticks,
@@ -282,6 +323,10 @@ pub fn render_trend_chart(
         ),
         (TrendChartKind::Bar, TrendMetric::Both) => {
             let primary_col = theme.colors.chart_1;
+            let td_down = lbl_down.clone();
+            let td_up = lbl_up.clone();
+            let td_total = lbl_total.clone();
+            let td_rate = lbl_rate.clone();
             BarChart::new(trend_data)
                 .id("ov-bar-both")
                 .appear_key(appear_key)
@@ -303,15 +348,21 @@ pub fn render_trend_chart(
                             tooltip_row(
                                 t,
                                 Some(c_down),
-                                lbl_down,
+                                td_down.clone(),
                                 format_mb_tick(d.download_mb),
                                 c_down,
                             ),
-                            tooltip_row(t, Some(c_up), lbl_up, format_mb_tick(d.upload_mb), c_up),
+                            tooltip_row(
+                                t,
+                                Some(c_up),
+                                td_up.clone(),
+                                format_mb_tick(d.upload_mb),
+                                c_up,
+                            ),
                             tooltip_row(
                                 t,
                                 None,
-                                lbl_rate,
+                                td_rate.clone(),
                                 mb_to_rate_str(d.total_mb, d.bucket_secs),
                                 t.colors.muted_foreground,
                             ),
@@ -319,7 +370,7 @@ pub fn render_trend_chart(
                         Some(tooltip_row(
                             t,
                             None,
-                            lbl_total,
+                            td_total.clone(),
                             format_mb_tick(d.total_mb),
                             t.colors.popover_foreground,
                         )),
@@ -333,7 +384,7 @@ pub fn render_trend_chart(
             "ov-bar-down",
             trend_data,
             false,
-            s.download,
+            lbl_down,
             c_down,
             y_ticks,
             ticks,
@@ -343,7 +394,7 @@ pub fn render_trend_chart(
             "ov-bar-up",
             trend_data,
             true,
-            s.upload,
+            lbl_up,
             c_up,
             y_ticks,
             ticks,
@@ -361,13 +412,12 @@ struct SparkDatum {
     is_speed: bool,
 }
 
-/// Renders a compact axis-free sparkline.
+/// Renders a compact axis-free monotone cubic sparkline.
 /// When `is_speed` is true, renders non-interactively for live speed telemetry.
 /// When `is_speed` is false, renders interactive entity traffic trend with tooltips.
 pub fn render_sparkline(
     id: &'static str,
     theme: &Theme,
-    s: &'static i18n::Strings,
     samples: &[(i64, i64, i64)],
     is_speed: bool,
     daily_fmt: bool,
@@ -392,24 +442,27 @@ pub fn render_sparkline(
         return div().size_full().into_any_element();
     }
 
-    let lbl_down = s.download;
-    let lbl_up = s.upload;
+    let lbl_down: SharedString = t!("common.download").into_owned().into();
+    let lbl_up: SharedString = t!("common.upload").into_owned().into();
+    let tip_down = lbl_down.clone();
+    let tip_up = lbl_up.clone();
 
-    let chart = AreaChart::new(data)
-        .id(id)
+    let chart = MonotoneAreaChart::new(id, data)
         .appear(false)
         .interactive(!is_speed)
         .x(|d| d.idx.clone())
-        .y(|d| d.primary)
-        .stroke(c_down)
-        .fill(area_vertical_gradient(c_down, 0.30, 0.02))
-        .name(lbl_down)
-        .linear()
-        .y(|d| d.secondary)
-        .stroke(c_up)
-        .fill(area_vertical_gradient(c_up, 0.28, 0.02))
-        .name(lbl_up)
-        .linear()
+        .add_series(
+            lbl_down,
+            c_down,
+            area_vertical_gradient(c_down, 0.30, 0.02),
+            |d| d.primary,
+        )
+        .add_series(
+            lbl_up,
+            c_up,
+            area_vertical_gradient(c_up, 0.28, 0.02),
+            |d| d.secondary,
+        )
         .x_axis(false)
         .y_axis(false)
         .grid(false)
@@ -431,8 +484,14 @@ pub fn render_sparkline(
                 tooltip_card(
                     d.tooltip_title.clone(),
                     vec![
-                        tooltip_row(t, Some(c_down), lbl_down, fmt_val(d.primary), c_down),
-                        tooltip_row(t, Some(c_up), lbl_up, fmt_val(d.secondary), c_up),
+                        tooltip_row(
+                            t,
+                            Some(c_down),
+                            tip_down.clone(),
+                            fmt_val(d.primary),
+                            c_down,
+                        ),
+                        tooltip_row(t, Some(c_up), tip_up.clone(), fmt_val(d.secondary), c_up),
                     ],
                     None,
                     cx,

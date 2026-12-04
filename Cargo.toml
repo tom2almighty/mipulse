@@ -1,6 +1,6 @@
 [package]
 name = "mipulse"
-version = "1.6.1"
+version = "1.7.0"
 edition = "2024"
 description = "Native Mihomo desktop controller & deep traffic monitor built with Rust and GPUI Kit"
 license = "AGPL-3.0-only"
@@ -20,6 +20,7 @@ psl = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "charset", "http2", "gzip", "system-proxy"] }
 resvg = "0.46.0"
 rusqlite = { version = "0.32", features = ["bundled"] }
+rust-i18n = "4"
 self-replace = "1.5"
 semver = "1"
 serde = { version = "1", features = ["derive"] }

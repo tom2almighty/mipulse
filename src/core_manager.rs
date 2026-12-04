@@ -270,16 +270,18 @@ impl CoreManager {
         }
     }
 
-    fn i18n(&self) -> &'static crate::i18n::Strings {
-        let locale = crate::i18n::Locale::resolve(self.config().ui.language);
-        crate::i18n::strings(locale)
+    fn locale(&self) -> crate::i18n::Locale {
+        crate::i18n::Locale::resolve(self.config().ui.language)
     }
 
     pub async fn start_core(&self) -> Result<()> {
-        let s = self.i18n();
+        let loc = self.locale().code();
         let cfg = self.config();
         if cfg.core.path.trim().is_empty() {
-            return Err(anyhow!("{}", s.err_core_path_empty));
+            return Err(anyhow!(
+                "{}",
+                rust_i18n::t!("error.core_path_empty", locale = loc)
+            ));
         }
         cfg.validate_core(&self.paths.base_dir)?;
         let exe = config::resolve_path(&self.paths.base_dir, &cfg.core.path);
@@ -316,7 +318,10 @@ impl CoreManager {
             while tokio::time::Instant::now() < deadline {
                 if !self.platform.is_process_alive(pid, &exe) {
                     self.state.write().pid = 0;
-                    return Err(anyhow!("{}", s.err_core_exited));
+                    return Err(anyhow!(
+                        "{}",
+                        rust_i18n::t!("error.core_exited", locale = loc)
+                    ));
                 }
                 if let Ok(kc) = self.client.get_configs(&ctrl).await {
                     let ver = self.client.get_version(&ctrl).await.ok();
@@ -331,10 +336,12 @@ impl CoreManager {
                         && !self.is_elevated
                         && !kc.tun.enable
                     {
-                        let locale = crate::i18n::Locale::resolve(self.config().ui.language);
-                        let hint = crate::i18n::strings(locale)
-                            .tun_privilege_hint(self.platform.capabilities().platform);
-                        st.notice = hint.to_string();
+                        let locale = self.locale();
+                        let hint = crate::i18n::tun_privilege_hint(
+                            locale,
+                            self.platform.capabilities().platform,
+                        );
+                        st.notice = hint;
                     }
                     break;
                 }
@@ -452,7 +459,8 @@ impl CoreManager {
     }
 
     pub async fn toggle_tun(&self) -> Result<()> {
-        let s = self.i18n();
+        let locale = self.locale();
+        let loc = locale.code();
         let (running, ctrl, cur_tun) = {
             let st = self.state.read();
             let ctrl = st
@@ -463,16 +471,25 @@ impl CoreManager {
             (st.pid != 0, ctrl, st.tun_enabled)
         };
         if !running {
-            return Err(anyhow!("{}", s.err_start_core_before_tun));
+            return Err(anyhow!(
+                "{}",
+                rust_i18n::t!("error.start_core_before_tun", locale = loc)
+            ));
         }
-        let ctrl = ctrl.ok_or_else(|| anyhow!("{}", s.err_no_controller_yaml))?;
+        let ctrl = ctrl.ok_or_else(|| {
+            anyhow!(
+                "{}",
+                rust_i18n::t!("error.no_controller_yaml", locale = loc)
+            )
+        })?;
         let target = !cur_tun.unwrap_or(false);
         self.client.patch_tun(&ctrl, target).await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
         if let Ok(kc) = self.client.get_configs(&ctrl).await {
             self.state.write().tun_enabled = Some(kc.tun.enable);
             if target && !kc.tun.enable {
-                let hint = s.tun_privilege_hint(self.platform.capabilities().platform);
+                let hint =
+                    crate::i18n::tun_privilege_hint(locale, self.platform.capabilities().platform);
                 return Err(anyhow!("{hint}"));
             }
         }
@@ -513,10 +530,13 @@ impl CoreManager {
     }
 
     pub async fn switch_profile(&self, name: &str) -> Result<()> {
-        let s = self.i18n();
+        let loc = self.locale().code();
         let mut cfg = self.config();
         if !cfg.profiles.contains_key(name) {
-            return Err(anyhow!("{}", s.fmt_profile_not_found(name)));
+            return Err(anyhow!(
+                "{}",
+                rust_i18n::t!("error.profile_not_found", locale = loc, name = name)
+            ));
         }
         cfg.core.active_profile = name.to_string();
         self.save_config(cfg)?;
@@ -527,7 +547,7 @@ impl CoreManager {
     }
 
     pub async fn resolve_proxy_port(&self) -> Result<u16> {
-        let s = self.i18n();
+        let loc = self.locale().code();
         if let Some(p) = self
             .state
             .read()
@@ -541,7 +561,10 @@ impl CoreManager {
         let cfg = self.config();
         let src = self.prepare_source(&cfg, true).await?;
         if src.connection.proxy_port == 0 {
-            return Err(anyhow!("{}", s.err_no_proxy_port_yaml));
+            return Err(anyhow!(
+                "{}",
+                rust_i18n::t!("error.no_proxy_port_yaml", locale = loc)
+            ));
         }
         Ok(src.connection.proxy_port)
     }
@@ -608,18 +631,25 @@ impl CoreManager {
     }
 
     async fn prepare_source(&self, cfg: &AppConfig, cached_only: bool) -> Result<PreparedSource> {
-        let s = self.i18n();
+        let loc = self.locale().code();
         let profile = cfg
             .active_profile()
-            .ok_or_else(|| anyhow!("{}", s.err_no_active_profile))?;
+            .ok_or_else(|| anyhow!("{}", rust_i18n::t!("error.no_active_profile", locale = loc)))?;
         match profile.kind {
             ProfileKind::Local => {
                 if profile.path.trim().is_empty() {
-                    return Err(anyhow!("{}", s.err_profile_yaml_empty));
+                    return Err(anyhow!(
+                        "{}",
+                        rust_i18n::t!("error.profile_yaml_empty", locale = loc)
+                    ));
                 }
                 let path = profile.resolve_local_path(&self.paths.base_dir);
                 let data = std::fs::read(&path).map_err(|_| {
-                    anyhow!("{}", s.fmt_read_local_yaml(&path.display().to_string()))
+                    let path_disp = path.display().to_string();
+                    anyhow!(
+                        "{}",
+                        rust_i18n::t!("error.read_local_yaml", locale = loc, path = path_disp)
+                    )
                 })?;
                 let conn = mihomo::read_yaml_connection(&data)?;
                 Ok(PreparedSource {
@@ -630,7 +660,10 @@ impl CoreManager {
             }
             ProfileKind::Url => {
                 if profile.url.trim().is_empty() {
-                    return Err(anyhow!("{}", s.err_profile_yaml_empty));
+                    return Err(anyhow!(
+                        "{}",
+                        rust_i18n::t!("error.profile_yaml_empty", locale = loc)
+                    ));
                 }
                 self.prepare_remote_source(profile, cached_only).await
             }
@@ -642,7 +675,7 @@ impl CoreManager {
         profile: &ProfileConfig,
         cached_only: bool,
     ) -> Result<PreparedSource> {
-        let s = self.i18n();
+        let loc = self.locale().code();
         let cache_path = self
             .paths
             .profile_cache_dir
@@ -678,10 +711,11 @@ impl CoreManager {
         let data = match fresh_data {
             Some(b) => b,
             None => std::fs::read(&cache_path).map_err(|_| {
+                let err_msg = rust_i18n::t!("error.remote_not_cached", locale = loc);
                 if warning.is_empty() {
-                    anyhow!("{}", s.err_remote_not_cached)
+                    anyhow!("{err_msg}")
                 } else {
-                    anyhow!("{warning} ({})", s.err_remote_not_cached)
+                    anyhow!("{warning} ({err_msg})")
                 }
             })?,
         };

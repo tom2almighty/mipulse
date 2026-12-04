@@ -9,7 +9,7 @@ use anyhow::Result;
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -37,31 +37,6 @@ pub struct BackendLiveStatus {
     pub last_error: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct LiveConnection {
-    pub backend_id: i64,
-    pub backend_name: String,
-    pub id: String,
-    pub source_ip: String,
-    pub host: String,
-    pub sniff_host: String,
-    pub destination_ip: String,
-    pub destination_port: String,
-    pub process: String,
-    pub process_path: String,
-    pub outbound: String,
-    pub chains: Vec<String>,
-    pub rule_group: String,
-    pub dns_mode: String,
-    pub network: String,
-    pub inbound_type: String,
-    pub start: String,
-    pub upload: i64,
-    pub download: i64,
-    pub upload_speed: i64,
-    pub download_speed: i64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BucketKey {
     backend_id: i64,
@@ -87,7 +62,6 @@ struct BackendRuntime {
     last_upload_total: i64,
     last_download_total: i64,
     last_snapshot_at: Option<Instant>,
-    live_connections: Vec<LiveConnection>,
     speed_history: VecDeque<(i64, i64, i64)>,
     stop_tx: Option<watch::Sender<bool>>,
 }
@@ -107,9 +81,7 @@ pub struct CollectorService {
     client: MihomoClient,
     runtime_handle: tokio::runtime::Handle,
     inner: Arc<RwLock<CollectorInner>>,
-    ui_active: Arc<AtomicBool>,
     data_version: Arc<AtomicU64>,
-    live_version: Arc<AtomicU64>,
 }
 
 impl CollectorService {
@@ -133,9 +105,7 @@ impl CollectorService {
             client,
             runtime_handle,
             inner: Arc::new(RwLock::new(inner)),
-            ui_active: Arc::new(AtomicBool::new(false)),
             data_version: Arc::new(AtomicU64::new(1)),
-            live_version: Arc::new(AtomicU64::new(1)),
         };
         svc.reload_backends()?;
         svc.start_maintenance_loop();
@@ -148,33 +118,6 @@ impl CollectorService {
 
     pub fn bump_data_version(&self) {
         self.data_version.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn live_version(&self) -> u64 {
-        self.live_version.load(Ordering::Relaxed)
-    }
-
-    pub fn bump_live_version(&self) {
-        self.live_version.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Toggles whether the UI window is open. When headless in tray, skips building
-    /// per-connection UI snapshots to reduce background RAM usage while continuing
-    /// to record all traffic deltas into SQLite.
-    pub fn set_ui_active(&self, active: bool) {
-        self.ui_active.store(active, Ordering::Relaxed);
-        if !active {
-            self.clear_live_connections();
-        }
-    }
-
-    pub fn clear_live_connections(&self) {
-        let mut guard = self.inner.write();
-        for rt in guard.runtimes.values_mut() {
-            rt.live_connections.clear();
-            rt.live_connections.shrink_to_fit();
-        }
-        self.bump_live_version();
     }
 
     pub fn storage(&self) -> &Storage {
@@ -238,7 +181,6 @@ impl CollectorService {
                 last_upload_total: 0,
                 last_download_total: 0,
                 last_snapshot_at: None,
-                live_connections: Vec::new(),
                 speed_history: VecDeque::with_capacity(SPEED_HISTORY_LEN),
                 stop_tx: if enabled { Some(stop_tx) } else { None },
             };
@@ -252,7 +194,6 @@ impl CollectorService {
             }
         }
         self.bump_data_version();
-        self.bump_live_version();
         Ok(())
     }
 
@@ -364,26 +305,6 @@ impl CollectorService {
             agg.transport = "http".into();
         }
         agg
-    }
-
-    pub fn live_connections(&self, backend_id: Option<i64>) -> Vec<LiveConnection> {
-        let guard = self.inner.read();
-        let mut out = Vec::new();
-        for rt in guard.runtimes.values() {
-            if let Some(bid) = backend_id
-                && bid > 0
-                && rt.backend.id != bid
-            {
-                continue;
-            }
-            out.extend(rt.live_connections.iter().cloned());
-        }
-        out.sort_by(|a, b| {
-            (b.upload + b.download)
-                .cmp(&(a.upload + a.download))
-                .then_with(|| a.host.cmp(&b.host))
-        });
-        out
     }
 
     pub fn speed_history(&self, backend_id: Option<i64>) -> Vec<(i64, i64, i64)> {
@@ -705,31 +626,24 @@ impl CollectorService {
         rt.last_download_total = payload.download_total;
         rt.last_snapshot_at = Some(now);
 
-        let build_ui_conns = self.ui_active.load(Ordering::Relaxed);
         let conn_count = payload.connections.len();
         let mut active_ids = HashSet::with_capacity(conn_count);
-        let mut live_conns = if build_ui_conns {
-            Vec::with_capacity(conn_count)
-        } else {
-            Vec::new()
-        };
         let mut active_fake_ip = 0usize;
         let mut unresolved_fake_ip = 0usize;
         let mut pending_deltas: Vec<(BucketKey, i64, i64)> = Vec::new();
 
         for conn in payload.connections {
             active_ids.insert(conn.id.clone());
-            let (up_delta, down_delta, has_prev) = match rt.last_connections.get(&conn.id) {
+            let (up_delta, down_delta) = match rt.last_connections.get(&conn.id) {
                 Some(prev) => {
                     let du = conn.upload - prev.upload;
                     let dd = conn.download - prev.download;
                     (
                         if du < 0 { conn.upload } else { du },
                         if dd < 0 { conn.download } else { dd },
-                        true,
                     )
                 }
-                None => (conn.upload, conn.download, false),
+                None => (conn.upload, conn.download),
             };
 
             let resolved = rt.detector.resolve_connection(&conn);
@@ -740,87 +654,32 @@ impl CollectorService {
                 }
             }
 
-            let (c_up_speed, c_down_speed) = if has_prev && elapsed_sec >= 0.2 {
-                (
-                    if up_delta > 0 {
-                        (up_delta as f64 / elapsed_sec) as i64
-                    } else {
-                        0
-                    },
-                    if down_delta > 0 {
-                        (down_delta as f64 / elapsed_sec) as i64
-                    } else {
-                        0
-                    },
-                )
-            } else {
-                (0, 0)
-            };
-
-            let chains_json =
-                serde_json::to_string(&resolved.chains).unwrap_or_else(|_| "[\"DIRECT\"]".into());
-
             if up_delta > 0 || down_delta > 0 {
+                let chains_json = serde_json::to_string(&resolved.chains)
+                    .unwrap_or_else(|_| "[\"DIRECT\"]".into());
                 pending_deltas.push((
                     BucketKey {
                         backend_id,
                         bucket_start,
-                        source_ip: resolved.source_ip.clone(),
-                        host: resolved.host.clone(),
-                        destination_ip: resolved.destination_ip.clone(),
-                        process: resolved.process.clone(),
-                        outbound: resolved.outbound.clone(),
+                        source_ip: resolved.source_ip,
+                        host: resolved.host,
+                        destination_ip: resolved.destination_ip,
+                        process: resolved.process,
+                        outbound: resolved.outbound,
                         chains_json,
-                        rule_group: resolved.rule_group.clone(),
-                        dns_mode: resolved.dns_mode.clone(),
-                        network: resolved.network.clone(),
+                        rule_group: resolved.rule_group,
+                        dns_mode: resolved.dns_mode,
+                        network: resolved.network,
                     },
                     up_delta,
                     down_delta,
                 ));
             }
 
-            if build_ui_conns {
-                live_conns.push(LiveConnection {
-                    backend_id,
-                    backend_name: rt.backend.name.clone(),
-                    id: resolved.id,
-                    source_ip: resolved.source_ip,
-                    host: resolved.host,
-                    sniff_host: resolved.sniff_host,
-                    destination_ip: resolved.destination_ip,
-                    destination_port: resolved.destination_port,
-                    process: resolved.process,
-                    process_path: resolved.process_path,
-                    outbound: resolved.outbound,
-                    chains: resolved.chains,
-                    rule_group: resolved.rule_group,
-                    dns_mode: resolved.dns_mode,
-                    network: resolved.network,
-                    inbound_type: resolved.inbound_type,
-                    start: resolved.start,
-                    upload: resolved.upload,
-                    download: resolved.download,
-                    upload_speed: c_up_speed,
-                    download_speed: c_down_speed,
-                });
-            }
-
             rt.last_connections.insert(conn.id.clone(), conn);
         }
 
         rt.last_connections.retain(|id, _| active_ids.contains(id));
-        if build_ui_conns {
-            live_conns.sort_by(|a, b| {
-                (b.upload + b.download)
-                    .cmp(&(a.upload + a.download))
-                    .then_with(|| a.host.cmp(&b.host))
-            });
-            rt.live_connections = live_conns;
-        } else {
-            rt.live_connections.clear();
-        }
-        self.bump_live_version();
         rt.status.upload_speed = upload_speed;
         rt.status.download_speed = download_speed;
         rt.status.upload_total = payload.upload_total;

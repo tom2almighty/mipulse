@@ -1,4 +1,5 @@
 pub mod composition;
+pub mod monotone_area;
 pub mod ranking_table;
 pub mod sankey;
 pub mod trend;
