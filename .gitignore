@@ -16,3 +16,4 @@ __debug*
 .docs/
 CLAUDE.md
 release/
+*.syso

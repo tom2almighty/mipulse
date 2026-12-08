@@ -57,8 +57,8 @@ func (u *AppUI) renderFlowPage(c *ui.Context, pal theme.Palette, winW, winH floa
 				if flatSegmented(c, pal, &u.FlowKindIdx,
 					u.T("flow.proc_outbound"),
 					u.T("flow.rule_outbound"),
+					u.T("flow.host_outbound"),
 					u.T("flow.proc_host"),
-					u.T("flow.outbound_host"),
 				) {
 					u.TriggerOverviewQuery(true, isCompact)
 				}

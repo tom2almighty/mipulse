@@ -104,6 +104,16 @@ func TestStorageLifecycleAndHybridQueries(t *testing.T) {
 		t.Fatalf("unexpected flow edges: %+v", analytics.FlowEdges)
 	}
 
+	hostFlowSnap, err := st.QueryOverviewAnalyticsSnapshot(opts, DailyBucketMs, DimHost, SortTotal, "github.com", false, DimHost, true, FlowHostToOutbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hostFlowSnap.FlowEdges) != 2 ||
+		hostFlowSnap.FlowEdges[0].Source != "github.com" || hostFlowSnap.FlowEdges[0].Target != "Proxy" || hostFlowSnap.FlowEdges[0].Total != 2000 ||
+		hostFlowSnap.FlowEdges[1].Source != "raw.githubusercontent.com" || hostFlowSnap.FlowEdges[1].Target != "Proxy" || hostFlowSnap.FlowEdges[1].Total != 1000 {
+		t.Fatalf("unexpected FlowHostToOutbound edges: %+v", hostFlowSnap.FlowEdges)
+	}
+
 	if _, _, err := st.Vacuum(); err != nil {
 		t.Fatal(err)
 	}

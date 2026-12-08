@@ -2,14 +2,14 @@ _version: 1
 
 app:
   title: "mipulse"
-  subtitle: "Mihomo Desktop Controller & Traffic Pulse"
+  subtitle: "Mihomo Desktop Controller & Traffic Monitor"
 
 nav:
   overview: "Overview"
   core: "Core"
   settings: "Settings"
   section_monitor: "Monitor"
-  section_engine: "Engine"
+  section_engine: "Core"
   section_system: "System"
   trends: "Live Trends"
   explorer: "Traffic Explorer"
@@ -109,7 +109,7 @@ flow:
   proc_outbound: "Process → Outbound"
   rule_outbound: "Rule → Outbound"
   proc_host: "Process → Host"
-  outbound_host: "Outbound → Host"
+  host_outbound: "Host → Outbound"
 
 dns:
   all: "All DNS"

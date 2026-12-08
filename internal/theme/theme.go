@@ -54,49 +54,6 @@ var Presets = []PresetMeta{
 	},
 }
 
-func PresetDisplayName(locale string, p config.ThemePreset) string {
-	isZh := strings.HasPrefix(strings.ToLower(locale), "zh")
-	switch p {
-	case config.PresetPulseCobalt:
-		if isZh {
-			return "脉搏钴蓝"
-		}
-		return "Pulse Cobalt"
-	case config.PresetShadcnZinc:
-		if isZh {
-			return "石墨锌灰"
-		}
-		return "Graphite Zinc"
-	case config.PresetOceanSlate:
-		if isZh {
-			return "深海青岚"
-		}
-		return "Ocean Teal"
-	case config.PresetEmeraldForest:
-		if isZh {
-			return "苍翠森绿"
-		}
-		return "Emerald"
-	case config.PresetVioletDusk:
-		if isZh {
-			return "暮光紫韵"
-		}
-		return "Violet Dusk"
-	case config.PresetWarmAmber:
-		if isZh {
-			return "暖石琥珀"
-		}
-		return "Warm Amber"
-	case config.PresetCustom:
-		if isZh {
-			return "自定义"
-		}
-		return "Custom"
-	default:
-		return string(p)
-	}
-}
-
 type Palette struct {
 	UI           *ui.Theme
 	Dark         bool

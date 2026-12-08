@@ -95,7 +95,7 @@ const (
 	FlowProcessToOutbound FlowKind = "process_outbound"
 	FlowRuleToOutbound    FlowKind = "rule_outbound"
 	FlowProcessToHost     FlowKind = "process_host"
-	FlowOutboundToHost    FlowKind = "outbound_host"
+	FlowHostToOutbound    FlowKind = "host_outbound"
 )
 
 type AggregatedRow struct {
@@ -930,8 +930,11 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		if kind == FlowRuleToOutbound && src == mihomo.UnknownRuleGroup {
 			return
 		}
-		if (kind == FlowProcessToHost || kind == FlowOutboundToHost) && opts.DomainGrouping {
+		if kind == FlowProcessToHost && opts.DomainGrouping {
 			dst = mihomo.NormalizeHost(dst)
+		}
+		if kind == FlowHostToOutbound && opts.DomainGrouping {
+			src = mihomo.NormalizeHost(src)
 		}
 		k := edgeKey{src: src, dst: dst}
 		cur := edges[k]
@@ -946,20 +949,27 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		sumDim, srcCol, dstCol = "rule_outbound", "rule_group", "outbound"
 	case FlowProcessToHost:
 		sumDim, srcCol, dstCol = "process", "process", "host"
-	case FlowOutboundToHost:
-		sumDim, srcCol, dstCol = "outbound", "outbound", "host"
+	case FlowHostToOutbound:
+		sumDim, srcCol, dstCol = "outbound", "host", "outbound"
 	default:
 		sumDim, srcCol, dstCol = "process_outbound", "process", "outbound"
 	}
 
 	detailStart := opts.StartMs
 	if opts.UseSummary {
+		dailyCols := "label, secondary_label"
+		if kind == FlowHostToOutbound {
+			dailyCols = "secondary_label, label"
+		}
 		var q strings.Builder
 		var args []any
-		q.WriteString("SELECT label, secondary_label, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ?")
+		q.WriteString("SELECT ")
+		q.WriteString(dailyCols)
+		q.WriteString(", SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ?")
 		args = append(args, sumDim)
 		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
-		q.WriteString(" GROUP BY label, secondary_label")
+		q.WriteString(" GROUP BY ")
+		q.WriteString(dailyCols)
 
 		rows, err := s.db.Query(q.String(), args...)
 		if err != nil {
@@ -1032,8 +1042,8 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 			src, dst = e.RuleGroup, e.Outbound
 		case FlowProcessToHost:
 			src, dst = e.Process, e.Host
-		case FlowOutboundToHost:
-			src, dst = e.Outbound, e.Host
+		case FlowHostToOutbound:
+			src, dst = e.Host, e.Outbound
 		}
 		addEdge(src, dst, e.Upload, e.Download)
 	}

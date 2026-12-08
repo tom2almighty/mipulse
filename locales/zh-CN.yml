@@ -2,14 +2,14 @@ _version: 1
 
 app:
   title: "mipulse"
-  subtitle: "Mihomo 桌面控制与流量脉搏"
+  subtitle: "Mihomo 桌面控制与流量监控客户端"
 
 nav:
   overview: "概览"
   core: "核心"
   settings: "设置"
   section_monitor: "监控"
-  section_engine: "引擎"
+  section_engine: "核心"
   section_system: "系统"
   trends: "实时趋势"
   explorer: "流量排行"
@@ -109,7 +109,7 @@ flow:
   proc_outbound: "进程 → 出站"
   rule_outbound: "规则 → 出站"
   proc_host: "进程 → 域名"
-  outbound_host: "出站 → 域名"
+  host_outbound: "域名 → 出站"
 
 dns:
   all: "全部 DNS"

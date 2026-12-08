@@ -61,6 +61,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Generate Windows icon resource
+        if: matrix.target_os == 'windows'
+        env:
+          CGO_ENABLED: "0"
+        run: go run ./cmd/genwinres
+
       - name: Cross-compile release binary
         shell: bash
         env:

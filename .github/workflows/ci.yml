@@ -62,5 +62,9 @@ jobs:
       - name: Run unit tests
         run: go test ${{ matrix.build_tags }} ./...
 
+      - name: Generate Windows icon resource
+        if: runner.os == 'Windows'
+        run: go run ${{ matrix.build_tags }} ./cmd/genwinres
+
       - name: Build binary
         run: go build ${{ matrix.build_tags }} ./...

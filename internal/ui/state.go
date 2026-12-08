@@ -80,7 +80,7 @@ type AppUI struct {
 	SelectedEntity  string
 	DrillDim        storage.Dimension
 	EntityHoverIdx  int
-	FlowKindIdx     int // 0: Proc->Out, 1: Rule->Out, 2: Proc->Host, 3: Out->Host
+	FlowKindIdx     int // 0: Proc->Out, 1: Rule->Out, 2: Host->Out, 3: Proc->Host
 	SankeyHoverSide int // -1 none, 0 src, 1 dst
 	SankeyHoverIdx  int
 
@@ -338,9 +338,9 @@ func (u *AppUI) flowKind() storage.FlowKind {
 	case 1:
 		return storage.FlowRuleToOutbound
 	case 2:
-		return storage.FlowProcessToHost
+		return storage.FlowHostToOutbound
 	case 3:
-		return storage.FlowOutboundToHost
+		return storage.FlowProcessToHost
 	default:
 		return storage.FlowProcessToOutbound
 	}

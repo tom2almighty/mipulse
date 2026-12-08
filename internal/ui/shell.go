@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -292,14 +291,6 @@ func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float3
 		col.Background(pal.SidebarBg)
 	}
 
-	connectedCount := 0
-	for _, st := range u.BackendStatuses {
-		if st.Connected {
-			connectedCount++
-		}
-	}
-	totalBackends := len(u.BackendStatuses)
-
 	col.Children(func() {
 		// 1. 44px Draggable Brand Header
 		ui.Row(c).
@@ -354,11 +345,7 @@ func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float3
 
 			u.sidebarSectionHeader(c, pal, u.T("nav.section_engine"))
 			u.sidebarNavRow(c, pal, PageCore, IconCpu, u.T("nav.local_core"), "", false)
-			beBadge := ""
-			if totalBackends > 0 {
-				beBadge = fmt.Sprintf("%d/%d", connectedCount, totalBackends)
-			}
-			u.sidebarNavRow(c, pal, PageBackends, IconServer, u.T("nav.backends"), beBadge, false)
+			u.sidebarNavRow(c, pal, PageBackends, IconServer, u.T("nav.backends"), "", false)
 
 			ui.Box(c).Height(10)
 

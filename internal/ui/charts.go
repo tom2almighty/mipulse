@@ -137,11 +137,6 @@ func renderTrendChart(
 		}
 	}
 
-	barColor := p.Down
-	if metric == 2 {
-		barColor = p.Up
-	}
-
 	chart.Plot(c, chart.Axes{Left: yTicks, Bottom: bottomTicks}, func(area ui.Element) {
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
 			for _, tk := range yTicks {
@@ -157,7 +152,88 @@ func renderTrendChart(
 				painter.StrokePath(&avgPath, 1, p.UI.TextMuted.Alpha(0.5))
 			}
 
-			if chartType == 1 && n >= 2 {
+			if chartType == 0 || n < 2 {
+				const maxBarW = float32(36)
+				const minSeg = float32(2.5)
+				baseY := chart.Y(r, y.At(0))
+				for i := 0; i < n; i++ {
+					if vals[i] <= 0 {
+						continue
+					}
+					span := xBand.Band(i)
+					x0 := r.X + span.Lo*r.W
+					bw := (span.Hi - span.Lo) * r.W
+					if bw > maxBarW {
+						x0 += (bw - maxBarW) / 2
+						bw = maxBarW
+					}
+					if bw < 1.5 {
+						bw = 1.5
+					}
+					rad := minFloat32(3, bw/2)
+					topY := chart.Y(r, y.At(vals[i]))
+					totalH := baseY - topY
+
+					alpha := float32(1.0)
+					if u.TrendHoverIdx >= 0 && u.TrendHoverIdx != i {
+						alpha = 0.38
+					}
+					downCol := p.Down.Alpha(alpha)
+					upCol := p.Up.Alpha(alpha)
+
+					switch metric {
+					case 1:
+						if totalH < 2 {
+							totalH = 2
+							topY = baseY - totalH
+						}
+						painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, downCol, rad)
+					case 2:
+						if totalH < 2 {
+							totalH = 2
+							topY = baseY - totalH
+						}
+						painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, upCol, rad)
+					default:
+						d, uVal := downVals[i], upVals[i]
+						if d > 0 && uVal > 0 {
+							if totalH < 5.0 {
+								totalH = 5.0
+								topY = baseY - totalH
+							}
+							gap := float32(1.0)
+							if totalH < minSeg*2+gap {
+								gap = 0.5
+							}
+							avail := totalH - gap
+							upH := avail * float32(uVal/(d+uVal))
+							segMin := minFloat32(minSeg, avail*0.45)
+							if upH < segMin {
+								upH = segMin
+							} else if upH > avail-segMin {
+								upH = avail - segMin
+							}
+							downH := avail - upH
+							painter.Clip(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, rad, func() {
+								painter.Fill(ui.Rect{X: x0, Y: baseY - downH, W: bw, H: downH}, downCol, 0)
+								painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: upH}, upCol, 0)
+							})
+						} else if uVal > 0 {
+							if totalH < 2 {
+								totalH = 2
+								topY = baseY - totalH
+							}
+							painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, upCol, rad)
+						} else if d > 0 {
+							if totalH < 2 {
+								totalH = 2
+								topY = baseY - totalH
+							}
+							painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, downCol, rad)
+						}
+					}
+				}
+			} else {
 				if metric == 0 || metric == 1 {
 					painter.FillPathGradient(
 						chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
@@ -174,27 +250,6 @@ func renderTrendChart(
 				}
 			}
 		})
-
-		if chartType == 0 || n < 2 {
-			plotW := max(contentW-64, float32(160))
-			const maxBarW = float32(36)
-			for i := 0; i < n; i++ {
-				if vals[i] <= 0 {
-					continue
-				}
-				cCol := barColor
-				if u.TrendHoverIdx >= 0 && u.TrendHoverIdx != i {
-					cCol = barColor.Alpha(0.38)
-				}
-				span := xBand.Band(i)
-				if (span.Hi-span.Lo)*plotW > maxBarW {
-					mid := (span.Lo + span.Hi) / 2
-					half := (maxBarW / plotW) / 2
-					span = chart.Span{Lo: mid - half, Hi: mid + half}
-				}
-				chart.Rect(c, span, y.Span(0, vals[i])).Radius(3).Background(cCol)
-			}
-		}
 
 		describe := func(i int) string {
 			if i < 0 || i >= n {
@@ -633,9 +688,11 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 		const nodePad float32 = 12
 		const minLinkW float32 = 1.5
 
-		labelMargin := float32(150)
-		if r.W < 620 {
+		labelMargin := r.W * 0.22
+		if labelMargin < 105 {
 			labelMargin = 105
+		} else if labelMargin > 195 {
+			labelMargin = 195
 		}
 		leftX := r.X + labelMargin
 		rightX := r.X + r.W - labelMargin - nodeW
@@ -801,29 +858,49 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 				}
 				painter.Fill(ui.Rect{X: x, Y: nb.y, W: nodeW, H: nb.h}, col, 3)
 
-				labelW := labelMargin - 10
+				labelW := labelMargin - 12
+				if labelW < 40 {
+					labelW = 40
+				}
 				twoLine := nb.h >= 24
 				lblText := nb.name
 				subText := format.FormatBytes(nb.bytes)
 				if isLeft {
 					if twoLine {
-						tw, _ := painter.MeasureText(labelW, ui.Span{Text: lblText, Size: 11, Weight: 600})
-						tx := leftX - 8 - minFloat32(tw, labelW)
-						painter.RichText(tx, nb.y+nb.h/2-12, labelW, ui.Span{Text: lblText, Size: 11, Weight: 600, Color: p.UI.Text})
-						sw, _ := painter.MeasureText(labelW, ui.Span{Text: subText, Size: 10})
-						painter.RichText(leftX-8-minFloat32(sw, labelW), nb.y+nb.h/2+1, labelW, ui.Span{Text: subText, Size: 10, Color: p.UI.TextMuted})
+						nameTxt := truncateTextToWidth(painter, lblText, labelW, 11, 600)
+						tw, _ := painter.MeasureText(0, ui.Span{Text: nameTxt, Size: 11, Weight: 600})
+						tx := leftX - 8 - tw
+						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Size: 11, Weight: 600, Color: p.UI.Text})
+						sw, _ := painter.MeasureText(0, ui.Span{Text: subText, Size: 10})
+						painter.RichText(leftX-8-sw, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Size: 10, Color: p.UI.TextMuted})
 					} else {
-						line := lblText + " " + subText
-						tw, _ := painter.MeasureText(labelW, ui.Span{Text: line, Size: 10})
-						painter.RichText(leftX-8-minFloat32(tw, labelW), nb.y+nb.h/2-6, labelW, ui.Span{Text: line, Size: 10, Color: p.UI.Text})
+						subSpan := ui.Span{Text: " " + subText, Size: 10, Color: p.UI.TextMuted}
+						subW, _ := painter.MeasureText(0, subSpan)
+						nameMaxW := labelW - subW
+						if nameMaxW < 24 {
+							nameMaxW = 24
+						}
+						nameTxt := truncateTextToWidth(painter, lblText, nameMaxW, 10, 0)
+						nameSpan := ui.Span{Text: nameTxt, Size: 10, Color: p.UI.Text}
+						tw, _ := painter.MeasureText(0, nameSpan, subSpan)
+						painter.RichText(leftX-8-tw, nb.y+nb.h/2-6, 0, nameSpan, subSpan)
 					}
 				} else {
 					tx := rightX + nodeW + 8
 					if twoLine {
-						painter.RichText(tx, nb.y+nb.h/2-12, labelW, ui.Span{Text: lblText, Size: 11, Weight: 600, Color: p.UI.Text})
-						painter.RichText(tx, nb.y+nb.h/2+1, labelW, ui.Span{Text: subText, Size: 10, Color: p.UI.TextMuted})
+						nameTxt := truncateTextToWidth(painter, lblText, labelW, 11, 600)
+						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Size: 11, Weight: 600, Color: p.UI.Text})
+						painter.RichText(tx, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Size: 10, Color: p.UI.TextMuted})
 					} else {
-						painter.RichText(tx, nb.y+nb.h/2-6, labelW, ui.Span{Text: lblText + " " + subText, Size: 10, Color: p.UI.Text})
+						subSpan := ui.Span{Text: " " + subText, Size: 10, Color: p.UI.TextMuted}
+						subW, _ := painter.MeasureText(0, subSpan)
+						nameMaxW := labelW - subW
+						if nameMaxW < 24 {
+							nameMaxW = 24
+						}
+						nameTxt := truncateTextToWidth(painter, lblText, nameMaxW, 10, 0)
+						nameSpan := ui.Span{Text: nameTxt, Size: 10, Color: p.UI.Text}
+						painter.RichText(tx, nb.y+nb.h/2-6, 0, nameSpan, subSpan)
 					}
 				}
 			}
@@ -840,6 +917,31 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 		name := dstNames[u.SankeyHoverIdx]
 		canvas.Tooltip(name + " · " + format.FormatBytes(dstSum[u.SankeyHoverIdx]))
 	}
+}
+
+func truncateTextToWidth(painter *ui.Painter, text string, maxW, size float32, weight int) string {
+	if maxW <= 0 || text == "" {
+		return text
+	}
+	w, _ := painter.MeasureText(0, ui.Span{Text: text, Size: size, Weight: weight})
+	if w <= maxW {
+		return text
+	}
+	runes := []rune(text)
+	lo, hi := 0, len(runes)
+	best := "..."
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		cand := string(runes[:mid]) + "..."
+		cw, _ := painter.MeasureText(0, ui.Span{Text: cand, Size: size, Weight: weight})
+		if cw <= maxW {
+			best = cand
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
 }
 
 func minFloat32(a, b float32) float32 {

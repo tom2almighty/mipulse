@@ -174,7 +174,6 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 	t := c.Theme()
 	cfg := u.App.Core.Config()
-	loc := u.Locale()
 
 	// 1. Theme & Accent
 	flatSection(c, u.T("settings.theme_preset"), "", func() {
@@ -213,7 +212,6 @@ func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 						Background(swatchCol).
 						Center().
 						Cursor(ui.CursorPointer).
-						Tooltip(theme.PresetDisplayName(loc, presetID)).
 						Key(i)
 
 					if selected {
