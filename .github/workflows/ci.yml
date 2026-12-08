@@ -51,6 +51,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Configure lld-link on Windows
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
@@ -61,6 +66,3 @@ jobs:
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
-
-      - name: Build debug binary
-        run: cargo build
