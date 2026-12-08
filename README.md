@@ -1,15 +1,33 @@
-# mipulse
+<div align="center">
+  <img src="assets/logo.svg" alt="mipulse logo" width="84" height="84" />
+  <h1>mipulse</h1>
+  <p><strong>跨平台 Mihomo 桌面控制与持久化流量监控客户端</strong></p>
 
-简体中文 | [English](README.en.md)
+  <p>
+    简体中文 · <a href="README.en.md">English</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/tom2almighty/mipulse/actions/workflows/ci.yml">
+      <img src="https://github.com/tom2almighty/mipulse/actions/workflows/ci.yml/badge.svg" alt="CI" />
+    </a>
+    <a href="https://github.com/tom2almighty/mipulse/releases">
+      <img src="https://img.shields.io/github/v/release/tom2almighty/mipulse?label=release" alt="Release" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License" />
+    </a>
+  </p>
+</div>
 
 ## 项目简介
 
-原生跨平台 Mihomo 桌面控制与深度流量监控客户端，基于 Go、MyGo 原生 GPU UI（`CGO_ENABLED=0`，无 WebView）与 SQLite (WAL) 构建。支持本机内核托管、只读多配置切换、系统代理与 TUN 热开关、多后端实时采集及持久化流量统计，关闭主窗口后释放界面内存，仅保留托盘与后台采集常驻。
+跨平台 Mihomo 桌面控制与持久化流量监控客户端，提供本机内核托管、只读多配置切换、系统代理与 TUN 控制及多后端历史流量统计。
 
 ## 开发环境配置
 
-- Go `1.27` 及以上（纯 Go 构建，无需 C/C++ 工具链与 CGO）
-- 数据默认保存于：
+- Go `1.27` 及以上
+- 默认采用便携优先策略，数据库 `mipulse.db` 与远程配置缓存 `cache/profiles/` 保存于：
   - Windows：`<程序目录>/data/`
   - macOS：`~/Library/Application Support/mipulse/`
   - Linux：`$XDG_DATA_HOME/mipulse/` 或 `~/.local/share/mipulse/`

@@ -1,15 +1,33 @@
-# mipulse
+<div align="center">
+  <img src="assets/logo.svg" alt="mipulse logo" width="84" height="84" />
+  <h1>mipulse</h1>
+  <p><strong>Cross-Platform Mihomo Desktop Controller &amp; Persistent Traffic Monitor</strong></p>
 
-[简体中文](README.md) | English
+  <p>
+    <a href="README.md">简体中文</a> · English
+  </p>
+
+  <p>
+    <a href="https://github.com/tom2almighty/mipulse/actions/workflows/ci.yml">
+      <img src="https://github.com/tom2almighty/mipulse/actions/workflows/ci.yml/badge.svg" alt="CI" />
+    </a>
+    <a href="https://github.com/tom2almighty/mipulse/releases">
+      <img src="https://img.shields.io/github/v/release/tom2almighty/mipulse?label=release" alt="Release" />
+    </a>
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License" />
+    </a>
+  </p>
+</div>
 
 ## Project Overview
 
-A native cross-platform Mihomo desktop controller and persistent traffic monitor built with Go, MyGo native GPU UI (`CGO_ENABLED=0`, zero WebView), and SQLite (WAL). It provides local core lifecycle management, read-only profile switching, system proxy and runtime TUN toggles, multi-backend traffic collection, and historical traffic analytics while releasing UI memory to the system tray on window close.
+A cross-platform Mihomo desktop controller and persistent traffic monitor providing local core lifecycle management, read-only profile switching, system proxy and TUN controls, and multi-backend historical traffic analytics.
 
 ## Development Setup
 
-- Go `1.27` or later (pure Go build; no C/C++ toolchain or CGO required)
-- Default data directories (overridable via `MIPULSE_DATA_DIR`):
+- Go `1.27` or later
+- Portable-first storage layout storing `mipulse.db` and remote profile caches (`cache/profiles/`) at (overridable via `MIPULSE_DATA_DIR`):
   - Windows: `<executable dir>/data/`
   - macOS: `~/Library/Application Support/mipulse/`
   - Linux: `$XDG_DATA_HOME/mipulse/` or `~/.local/share/mipulse/`
@@ -33,7 +51,7 @@ macOS / Linux:
 CGO_ENABLED=0 go build -ldflags="-s -w" -o mipulse .
 ```
 
-Cross-compilation from any host is supported directly via `GOOS`/`GOARCH` with `CGO_ENABLED=0`.
+Cross-compilation from any host is supported directly via `GOOS`/`GOARCH` with `CGO_ENABLED=0`; see `.github/workflows/release.yml` for automated releases.
 
 ## License
 
