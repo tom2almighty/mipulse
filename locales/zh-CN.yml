@@ -8,6 +8,14 @@ nav:
   overview: "概览"
   core: "核心"
   settings: "设置"
+  section_monitor: "监控"
+  section_engine: "引擎"
+  section_system: "系统"
+  trends: "实时趋势"
+  explorer: "流量排行"
+  flow: "流量流向"
+  local_core: "本机核心"
+  backends: "远程后端"
 
 common:
   backend_select_title: "选择监控后端"
@@ -43,6 +51,8 @@ range:
   d30: "30天"
   all: "全部"
   custom_placeholder: "自定义日期"
+  start_date: "开始日期"
+  end_date: "结束日期"
 
 overview:
   tab_trend: "趋势"
@@ -65,7 +75,7 @@ overview:
   traffic_breakdown_title: "流量构成排行"
   view_full_ranking: "完整排行"
   filter_hide_direct: "隐藏直连"
-  toggle_domain_grouping_short: "主域名归并"
+  toggle_domain_grouping_short: "合并子域名"
   chart_peak: "峰值"
   chart_avg: "均值"
   chart_bucket_rate: "桶均速率"
@@ -207,7 +217,7 @@ settings:
   theme_light: "浅色"
   theme_dark: "深色"
   filter_direct: "过滤 DIRECT 直连流量"
-  domain_grouping: "按主域名归并（eTLD+1）"
+  domain_grouping: "合并子域名（按主域名）"
   autostart_to_tray: "开机自启动后退到系统托盘"
   autostart_to_tray_desc: "仅开机自启时静默驻留托盘，手动启动仍会打开主窗口"
   autostart_to_tray_close_warn: "仅开机自启时静默驻留托盘；当前未开启「关闭窗口时退到系统托盘」，打开窗口后关闭将直接退出"

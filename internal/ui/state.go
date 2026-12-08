@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,12 +18,13 @@ import (
 	"github.com/tom2almighty/mipulse/internal/updater"
 )
 
-type MainTab int
-
 const (
-	TabOverview MainTab = iota
-	TabCore
-	TabSettings
+	PageTrends   = "trends"
+	PageExplorer = "explorer"
+	PageFlow     = "flow"
+	PageCore     = "core"
+	PageBackends = "backends"
+	PageSettings = "settings"
 )
 
 type TimeRange string
@@ -42,20 +44,21 @@ type AppUI struct {
 	winMu sync.Mutex
 	win   *mygo.Window
 
-	ActiveTab        MainTab
-	OverviewSubTab   int // 0: Trends, 1: Ranking
-	AnalyticsMode    int // 0: Ranking, 1: Flow
-	CoreSubTab       int // 0: Local Core, 1: Backends
+	ActivePage       string
+	SidebarCollapsed bool
 	SettingsSubTab   int // 0: General, 1: Appearance, 2: Storage, 3: About
 	MainScroll       ui.ScrollState
 	BreakdownScroll  ui.ScrollState
 	DrillScroll      ui.ScrollState
 	RankingListState ui.ListState
 
-	// Shared Overview Filters
+	// Shared Monitor Filters
 	Range              TimeRange
 	CustomStartStr     string
 	CustomEndStr       string
+	CustomStartDate    time.Time
+	CustomEndDate      time.Time
+	CustomDateStep     int // 0: start, 1: end
 	CustomRangeOpen    bool
 	DNSFilter          string // "", "fake-ip", "fake-ip-unresolved", "normal"
 	SelectedBackendID  *int64
@@ -68,7 +71,7 @@ type AppUI struct {
 	TrendHoverIdx  int
 	DonutHoverIdx  int
 
-	// Ranking & Flow state
+	// Explorer & Flow state
 	AnalyticsDimIdx int // 0: Process, 1: Host, 2: Outbound, 3: Rule, 4: Device, 5: DNS
 	SearchQuery     string
 	SortBy          storage.SortBy
@@ -81,7 +84,7 @@ type AppUI struct {
 	SankeyHoverSide int // -1 none, 0 src, 1 dst
 	SankeyHoverIdx  int
 
-	// Core form states
+	// Core & Backends form states
 	CoreSettingsOpen    bool
 	CoreSettingsInited  bool
 	CorePathInput       string
@@ -105,9 +108,14 @@ type AppUI struct {
 	AutostartDelaySynced bool
 	FontOptions          []string
 	FontsLoaded          bool
+	CustomColorOpen      bool
+	CustomColorVal       ui.Color
+	CustomColorSynced    bool
 	CleanupScopeIdx      int
 	CleanupStartStr      string
 	CleanupEndStr        string
+	CleanupStartDate     time.Time
+	CleanupEndDate       time.Time
 	ConfirmModalOpen     bool
 	ConfirmKind          string // "all", "older", "range"
 	ConfirmDays          int
@@ -124,19 +132,27 @@ type AppUI struct {
 	UpdateState     updater.State
 
 	// Query throttling / deduplication
-	querySeq     atomic.Uint64
-	lastDataVer  uint64
-	lastQueryKey string
-	lastQueryAt  time.Time
-	statsSeq     atomic.Uint64
-	lastStatsAt  time.Time
+	querySeq       atomic.Uint64
+	lastDataVer    uint64
+	lastQueryKey   string
+	lastQueryAt    time.Time
+	statsSeq       atomic.Uint64
+	lastStatsAt    time.Time
+	lastMyGoLocale string
 }
 
 func NewAppUI(app *appstate.AppState) *AppUI {
 	cfg := app.Core.Config()
+	now := time.Now()
 	u := &AppUI{
 		App:              app,
+		ActivePage:       PageTrends,
+		SidebarCollapsed: cfg.Ui.SidebarCollapsed,
 		Range:            Range24H,
+		CustomStartDate:  now.AddDate(0, 0, -7),
+		CustomEndDate:    now,
+		CleanupStartDate: now.AddDate(0, 0, -30),
+		CleanupEndDate:   now,
 		SortBy:           storage.SortTotal,
 		DrillDim:         storage.DimHost,
 		TrendHoverIdx:    -1,
@@ -186,6 +202,25 @@ func (u *AppUI) Locale() string {
 
 func (u *AppUI) T(key string, kv ...string) string {
 	return i18n.T(u.Locale(), key, kv...)
+}
+
+func (u *AppUI) isMonitorPage() bool {
+	return u.ActivePage == PageTrends || u.ActivePage == PageExplorer || u.ActivePage == PageFlow || u.ActivePage == ""
+}
+
+func (u *AppUI) navigateTo(page string) {
+	if page == "" {
+		page = PageTrends
+	}
+	u.ActivePage = page
+	switch page {
+	case PageCore, PageBackends:
+		u.RefreshBackendsAsync()
+	case PageSettings:
+		if time.Since(u.lastStatsAt) > 10*time.Second {
+			u.RefreshStorageStatsAsync()
+		}
+	}
 }
 
 func (u *AppUI) SyncFastSnapshots() {
@@ -312,16 +347,23 @@ func (u *AppUI) flowKind() storage.FlowKind {
 }
 
 func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
+	if !u.isMonitorPage() {
+		return
+	}
+	page := u.ActivePage
+	if page == "" {
+		page = PageTrends
+	}
 	cfg := u.App.Core.Config()
 	bidVal := int64(0)
 	if u.SelectedBackendID != nil {
 		bidVal = *u.SelectedBackendID
 	}
-	key := fmt.Sprintf("%d|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%d|%s|%s|%s|%d|%v",
-		u.OverviewSubTab, u.Range, u.CustomStartStr, u.CustomEndStr, u.DNSFilter,
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%v",
+		page, u.Range, u.CustomStartStr, u.CustomEndStr, u.DNSFilter,
 		bidVal, cfg.Monitor.FilterDirectTraffic, cfg.Monitor.DomainGroupingEnabled,
-		u.BreakdownTab, u.AnalyticsMode, u.AnalyticsDimIdx, u.FlowKindIdx,
-		u.SortBy, u.SelectedEntity, u.DrillDim, 0, isCompact,
+		u.BreakdownTab, u.AnalyticsDimIdx, u.FlowKindIdx,
+		u.SortBy, u.SelectedEntity, u.DrillDim, isCompact,
 	)
 
 	ver := u.App.Collector.DataVersion()
@@ -355,17 +397,16 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 		DomainGrouping: cfg.Monitor.DomainGroupingEnabled,
 		Buffer:         u.App.Collector.BufferSnapshot(),
 	}
-	subTab := u.OverviewSubTab
 	bDim := u.breakdownDimension()
 	aDim := u.analyticsDimension()
 	sortBy := u.SortBy
 	sel := u.SelectedEntity
 	drill := u.DrillDim
-	incFlow := u.AnalyticsMode == 1
+	incFlow := page == PageFlow
 	fk := u.flowKind()
 
 	go func() {
-		if subTab == 0 {
+		if page == PageTrends {
 			snap, err := u.App.Store.QueryOverviewTrendSnapshot(opts, bucketMs, bDim)
 			if err != nil || seq != u.querySeq.Load() {
 				return
@@ -427,8 +468,20 @@ func (u *AppUI) HasWebUI() bool {
 	return u.CoreSnap.WebURL != ""
 }
 
+func (u *AppUI) SyncMyGoLocale() {
+	tag := "en"
+	if strings.HasPrefix(strings.ToLower(u.Locale()), "zh") {
+		tag = "zh-Hans"
+	}
+	if tag != u.lastMyGoLocale {
+		u.lastMyGoLocale = tag
+		mygo.App.SetLocale(tag)
+	}
+}
+
 func (u *AppUI) SyncThemeAndLocale(c *ui.Context) theme.Palette {
 	cfg := u.App.Core.Config()
+	u.SyncMyGoLocale()
 	theme.SyncSource(cfg.Ui.Theme)
 	pal := theme.Resolve(c, cfg.Ui)
 	c.SetTheme(pal.UI)

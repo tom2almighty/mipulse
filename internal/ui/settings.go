@@ -18,17 +18,20 @@ import (
 )
 
 func (u *AppUI) renderSettingsPage(c *ui.Context, pal theme.Palette, isCompact bool) {
-	ui.Scroll(c).Fill().Padding(pal.Metrics.PagePad).Children(func() {
-		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(840).Gap(pal.Metrics.SectionGap).Children(func() {
-				ui.Text(c, u.T("settings.title")).FontSize(pal.Metrics.PageTitleSize).Bold().TextColor(pal.UI.Text)
+	pad := float32(20)
+	if isCompact {
+		pad = 14
+	}
 
-				if ui.Tabs(c, &u.SettingsSubTab,
+	ui.Scroll(c).Fill().TrackScroll(&u.MainScroll).Padding(pad, 24).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(760).Gap(18).Children(func() {
+				if flatTabs(c, &u.SettingsSubTab,
 					u.T("settings.tab_general"),
 					u.T("settings.tab_appearance"),
 					u.T("settings.tab_storage"),
 					u.T("settings.tab_about"),
-				).Changed() {
+				) {
 					if u.SettingsSubTab == 2 {
 						u.RefreshStorageStatsAsync()
 						u.RefreshBackendsAsync()
@@ -51,6 +54,7 @@ func (u *AppUI) renderSettingsPage(c *ui.Context, pal theme.Palette, isCompact b
 }
 
 func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	snap := u.CoreSnap
 	loc := u.Locale()
@@ -58,7 +62,7 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 
 	// 1. Launch at Login
 	title := u.T("settings.autostart_title") + " · " + caps.PlatformName
-	groupBox(c, pal, title, i18n.TunPrivilegeHint(loc, runtime.GOOS), func() {
+	flatSection(c, title, i18n.TunPrivilegeHint(loc, runtime.GOOS), func() {
 		levels := []platform.AutostartLevel{platform.AutostartOff, platform.AutostartNormal}
 		labels := []string{u.T("settings.autostart_off"), u.T("settings.autostart_normal")}
 		if caps.SupportsAdminAutostart {
@@ -73,9 +77,8 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 			}
 		}
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.autostart_title")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Segmented(c, &curIdx, labels...).Changed() {
+		settingRow(c, u.T("settings.autostart_title"), "", func() {
+			if flatSegmented(c, pal, &curIdx, labels...) {
 				chosen := levels[curIdx]
 				delay := uint32(u.AutostartDelay)
 				go func() {
@@ -90,28 +93,25 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 		})
 
 		if caps.SupportsAutostartDelay {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, u.T("settings.autostart_delay")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-				ni := ui.NumberInput(c, &u.AutostartDelay, 0, 120, 5).Width(124).Label(u.T("settings.autostart_delay"))
-				if (ni.Submitted() || (ni.Changed() && snap.Autostart.Level != platform.AutostartOff)) && snap.Autostart.Level != platform.AutostartOff {
-					// Keep explicit Save button below for clean confirmation, or submit immediately on Enter.
-					if ni.Submitted() {
-						delay := uint32(u.AutostartDelay)
-						lv := snap.Autostart.Level
-						go func() {
-							if err := u.App.Core.SetAutostart(lv, delay); err != nil {
-								u.App.NotifyErr(err.Error())
-							} else {
-								u.App.NotifyOK(i18n.FmtAutostartUpdated(loc, string(lv), delay))
-							}
-							u.Invalidate()
-						}()
-					}
+			ui.Divider(c)
+			settingRow(c, u.T("settings.autostart_delay"), "", func() {
+				ni := ui.NumberInput(c, &u.AutostartDelay, 0, 120, 5).Width(116).Label(u.T("settings.autostart_delay"))
+				if ni.Submitted() && snap.Autostart.Level != platform.AutostartOff {
+					delay := uint32(u.AutostartDelay)
+					lv := snap.Autostart.Level
+					go func() {
+						if err := u.App.Core.SetAutostart(lv, delay); err != nil {
+							u.App.NotifyErr(err.Error())
+						} else {
+							u.App.NotifyOK(i18n.FmtAutostartUpdated(loc, string(lv), delay))
+						}
+						u.Invalidate()
+					}()
 				}
-				ui.Text(c, u.T("common.seconds_short")).FontSize(12).TextColor(pal.UI.TextMuted)
+				ui.Text(c, u.T("common.seconds_short")).FontSize(12).TextColor(t.TextMuted)
 				dirty := uint32(u.AutostartDelay) != snap.Autostart.DelaySeconds
 				if snap.Autostart.Level != platform.AutostartOff && dirty {
-					if ui.PrimaryButton(c, u.T("common.save")).Clicked() {
+					if ui.PrimaryButton(c, u.T("common.save")).Cursor(ui.CursorPointer).Clicked() {
 						delay := uint32(u.AutostartDelay)
 						lv := snap.Autostart.Level
 						go func() {
@@ -130,17 +130,13 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 
 	// 2. Window & Tray
 	trayOK := u.App.TrayAvailable.Load()
-	groupBox(c, pal, u.T("settings.tray_behavior_title"), "", func() {
+	flatSection(c, u.T("settings.tray_behavior_title"), "", func() {
 		closeDesc := u.T("settings.close_to_tray_desc")
 		if !trayOK {
 			closeDesc = u.T("settings.tray_unavailable_desc")
 		}
 		closeToTray := cfg.Ui.CloseToTray
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, u.T("settings.close_to_tray")).FontSize(13).TextColor(pal.UI.Text)
-				ui.Text(c, closeDesc).FontSize(11).TextColor(pal.UI.TextMuted)
-			})
+		settingRow(c, u.T("settings.close_to_tray"), closeDesc, func() {
 			if ui.Switch(c, &closeToTray).Label(u.T("settings.close_to_tray")).Changed() {
 				next := cfg
 				next.Ui.CloseToTray = closeToTray
@@ -157,11 +153,7 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 			autoDesc = u.T("settings.autostart_to_tray_close_warn")
 		}
 		autoToTray := cfg.Ui.AutostartToTray
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, u.T("settings.autostart_to_tray")).FontSize(13).TextColor(pal.UI.Text)
-				ui.Text(c, autoDesc).FontSize(11).TextColor(pal.UI.TextMuted)
-			})
+		settingRow(c, u.T("settings.autostart_to_tray"), autoDesc, func() {
 			if ui.Switch(c, &autoToTray).Label(u.T("settings.autostart_to_tray")).Changed() {
 				next := cfg
 				next.Ui.AutostartToTray = autoToTray
@@ -180,11 +172,12 @@ func (u *AppUI) renderSettingsGeneral(c *ui.Context, pal theme.Palette) {
 }
 
 func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	loc := u.Locale()
 
-	// 1. Theme Palette
-	groupBox(c, pal, u.T("settings.theme_preset"), "", func() {
+	// 1. Theme & Accent
+	flatSection(c, u.T("settings.theme_preset"), "", func() {
 		modes := []config.ThemeSetting{config.ThemeSystem, config.ThemeLight, config.ThemeDark}
 		modeIdx := 0
 		for i, m := range modes {
@@ -193,9 +186,8 @@ func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 				break
 			}
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.theme")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Segmented(c, &modeIdx, u.T("settings.theme_system"), u.T("settings.theme_light"), u.T("settings.theme_dark")).Changed() {
+		settingRow(c, u.T("settings.theme"), "", func() {
+			if flatSegmented(c, pal, &modeIdx, u.T("settings.theme_system"), u.T("settings.theme_light"), u.T("settings.theme_dark")) {
 				next := cfg
 				next.Ui.Theme = modes[modeIdx]
 				_ = u.App.Core.SaveConfig(next)
@@ -203,48 +195,74 @@ func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 			}
 		})
 
-		presetIDs := make([]config.ThemePreset, 0, len(theme.Presets)+1)
-		presetNames := make([]string, 0, len(theme.Presets)+1)
-		for _, pr := range theme.Presets {
-			presetIDs = append(presetIDs, pr.ID)
-			presetNames = append(presetNames, theme.PresetDisplayName(loc, pr.ID))
-		}
-		presetIDs = append(presetIDs, config.PresetCustom)
-		presetNames = append(presetNames, theme.PresetDisplayName(loc, config.PresetCustom))
+		ui.Divider(c)
 
-		curPresetName := theme.PresetDisplayName(loc, cfg.Ui.ThemePreset)
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.theme_preset")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Select(c, &curPresetName, presetNames).Width(210).Label(u.T("settings.theme_preset")).Changed() {
-				for i, n := range presetNames {
-					if n == curPresetName {
+		settingRow(c, u.T("settings.theme_preset"), "", func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				for i, pr := range theme.Presets {
+					presetID := pr.ID
+					selected := cfg.Ui.ThemePreset == presetID
+					swatchCol := pr.LightAccent
+					if pal.Dark {
+						swatchCol = pr.DarkAccent
+					}
+
+					sw := ui.ButtonBase(c).
+						Size(22, 22).
+						Radius(11).
+						Background(swatchCol).
+						Center().
+						Cursor(ui.CursorPointer).
+						Tooltip(theme.PresetDisplayName(loc, presetID)).
+						Key(i)
+
+					if selected {
+						sw.Border(2, t.Text)
+						sw.Children(func() {
+							ui.Icon(c, IconCheck).Size(11, 11).TextColor(t.AccentText)
+						})
+					} else {
+						sw.Border(1, t.Border)
+					}
+
+					if sw.Clicked() {
 						next := cfg
-						next.Ui.ThemePreset = presetIDs[i]
+						next.Ui.ThemePreset = presetID
 						_ = u.App.Core.SaveConfig(next)
-						break
 					}
 				}
-			}
-		})
 
-		if cfg.Ui.ThemePreset == config.PresetCustom {
-			col := theme.AccentFor(cfg.Ui, pal.Dark)
-			ui.Column(c).FillWidth().Gap(8).Padding(8).Background(pal.UI.Surface).Radius(pal.RadiusBase).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, u.T("settings.theme_custom_color")).FontSize(12).FontWeight(600).TextColor(pal.UI.Text).Grow(1)
-					statusTag(c, strings.ToUpper(cfg.Ui.CustomPrimaryHex), pal.UI.Accent, pal.UI.Accent.Alpha(0.14))
-				})
-				if ui.ColorPicker(c, &col).Changed() {
-					next := cfg
-					next.Ui.CustomPrimaryHex = fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
-					_ = u.App.Core.SaveConfig(next)
+				isCustom := cfg.Ui.ThemePreset == config.PresetCustom
+				customBtn := flatBtn(c, IconPalette, u.T("settings.theme_custom"), isCustom, false)
+				if customBtn.Clicked() {
+					u.CustomColorOpen = !u.CustomColorOpen
 				}
+
+				ui.Popover(c, customBtn, &u.CustomColorOpen, func() {
+					col := theme.AccentFor(cfg.Ui, pal.Dark)
+					ui.Column(c).Width(240).Padding(10).Gap(8).Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+							ui.Text(c, u.T("settings.theme_custom_color")).FontSize(12).FontWeight(600).TextColor(t.Text).Grow(1)
+							hexStr := strings.ToUpper(cfg.Ui.CustomPrimaryHex)
+							if hexStr == "" {
+								hexStr = fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
+							}
+							inlineTag(c, hexStr, t.Accent, t.Accent.Alpha(0.12))
+						})
+						if ui.ColorPicker(c, &col).Changed() {
+							next := cfg
+							next.Ui.ThemePreset = config.PresetCustom
+							next.Ui.CustomPrimaryHex = fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
+							_ = u.App.Core.SaveConfig(next)
+						}
+					})
+				})
 			})
-		}
+		})
 	})
 
-	// 2. Interface & Typography
-	groupBox(c, pal, u.T("settings.interface_group"), "", func() {
+	// 2. Language & Font
+	flatSection(c, u.T("settings.interface_group"), "", func() {
 		langs := []config.LanguageSetting{config.LangAuto, config.LangZhCN, config.LangEnUS}
 		langIdx := 0
 		for i, l := range langs {
@@ -253,69 +271,16 @@ func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 				break
 			}
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.language")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Segmented(c, &langIdx, u.T("settings.language_auto"), "简体中文", "English").Changed() {
+		settingRow(c, u.T("settings.language"), "", func() {
+			if flatSegmented(c, pal, &langIdx, u.T("settings.language_auto"), "简体中文", "English") {
 				next := cfg
 				next.Ui.Language = langs[langIdx]
 				_ = u.App.Core.SaveConfig(next)
 			}
 		})
 
-		densities := []config.UiDensity{config.DensityCompact, config.DensityStandard, config.DensityComfortable}
-		denIdx := 1
-		for i, d := range densities {
-			if d == cfg.Ui.UiDensity {
-				denIdx = i
-				break
-			}
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.ui_density")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Segmented(c, &denIdx, u.T("settings.density_compact"), u.T("settings.density_standard"), u.T("settings.density_large")).Changed() {
-				next := cfg
-				next.Ui.UiDensity = densities[denIdx]
-				_ = u.App.Core.SaveConfig(next)
-			}
-		})
+		ui.Divider(c)
 
-		radii := []config.RadiusPreset{config.RadiusNone, config.RadiusSharp, config.RadiusDefault, config.RadiusRounded, config.RadiusCustom}
-		radIdx := 2
-		for i, r := range radii {
-			if r == cfg.Ui.RadiusPreset {
-				radIdx = i
-				break
-			}
-		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.radius")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Segmented(c, &radIdx,
-				u.T("settings.radius_none"),
-				u.T("settings.radius_sharp"),
-				u.T("settings.radius_default"),
-				u.T("settings.radius_rounded"),
-				u.T("settings.radius_custom"),
-			).Changed() {
-				next := cfg
-				next.Ui.RadiusPreset = radii[radIdx]
-				_ = u.App.Core.SaveConfig(next)
-			}
-		})
-
-		if cfg.Ui.RadiusPreset == config.RadiusCustom {
-			val := float64(cfg.Ui.CustomRadiusPx)
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, u.T("settings.radius_custom_label")).FontSize(12).TextColor(pal.UI.TextMuted)
-				if ui.Slider(c, &val, 0, 14).Step(1).Grow(1).Changed() {
-					next := cfg
-					next.Ui.CustomRadiusPx = uint8(val)
-					_ = u.App.Core.SaveConfig(next)
-				}
-				ui.Text(c, fmt.Sprintf("%dpx", int(val))).FontSize(12).FontWeight(600).TextColor(pal.UI.Text).Width(36).TextAlign(ui.End)
-			})
-		}
-
-		// Lazy-load system fonts on first render of Appearance tab
 		if !u.FontsLoaded {
 			u.FontsLoaded = true
 			sysDefault := u.T("settings.font_system_default")
@@ -335,8 +300,8 @@ func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 		if curFont == "" {
 			curFont = sysDefault
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("settings.font")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
+
+		settingRow(c, u.T("settings.font"), "", func() {
 			if ui.Combobox(c, &curFont, u.FontOptions).Width(210).Label(u.T("settings.font")).Changed() {
 				next := cfg
 				if curFont == sysDefault {
@@ -351,53 +316,65 @@ func (u *AppUI) renderSettingsAppearance(c *ui.Context, pal theme.Palette) {
 }
 
 func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	stats := u.StorageStats
 
-	// 1. SQLite Storage Maintenance
-	groupBox(c, pal, u.T("storage.title"), "", func() {
-		renderSizeStat := func() {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(2).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, IconHardDrive).Size(14, 14).TextColor(pal.UI.Accent)
-					ui.Text(c, u.T("storage.db_size")).FontSize(11).TextColor(pal.UI.TextMuted)
-				})
-				ui.Text(c, format.FormatBytes(stats.DBSizeBytes+stats.WALSizeBytes)).FontSize(16).Bold().TextColor(pal.UI.Text)
-				ui.Text(c, "DB "+format.FormatBytes(stats.DBSizeBytes)+" · WAL "+format.FormatBytes(stats.WALSizeBytes)).FontSize(10).TextColor(pal.UI.TextMuted)
-			})
-		}
-		renderDetailStat := func() {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(2).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, IconClock).Size(14, 14).TextColor(pal.Chart[0])
-					ui.Text(c, u.T("storage.detail_rows")).FontSize(11).TextColor(pal.UI.TextMuted)
-				})
-				ui.Text(c, format.FormatCount(stats.DetailRowCount)).FontSize(16).Bold().TextColor(pal.UI.Text)
-			})
-		}
-		renderDailyStat := func() {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(2).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, IconCalendar).Size(14, 14).TextColor(pal.Chart[1])
-					ui.Text(c, u.T("storage.summary_rows")).FontSize(11).TextColor(pal.UI.TextMuted)
-				})
-				ui.Text(c, format.FormatCount(stats.SummaryRowCount)).FontSize(16).Bold().TextColor(pal.UI.Text)
+	// 1. SQLite Storage Stats & Retention
+	flatSection(c, u.T("storage.title"), "", func() {
+		renderStatCell := func(label, mainVal, subVal string) {
+			ui.Column(c).Grow(1).MinWidth(0).Padding(12, 14).Gap(3).Children(func() {
+				ui.Text(c, label).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, mainVal).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(t.Text).SingleLine()
+				if subVal != "" {
+					ui.Text(c, subVal).FontSize(10.5).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine()
+				}
 			})
 		}
 
+		renderDB := func() {
+			renderStatCell(
+				u.T("storage.db_size"),
+				format.FormatBytes(stats.DBSizeBytes+stats.WALSizeBytes),
+				"DB "+format.FormatBytes(stats.DBSizeBytes)+" · WAL "+format.FormatBytes(stats.WALSizeBytes),
+			)
+		}
+		renderDetail := func() {
+			renderStatCell(
+				u.T("storage.detail_rows"),
+				format.FormatCount(stats.DetailRowCount),
+				"",
+			)
+		}
+		renderSummary := func() {
+			renderStatCell(
+				u.T("storage.summary_rows"),
+				format.FormatCount(stats.SummaryRowCount),
+				"",
+			)
+		}
+
 		if isCompact {
-			renderSizeStat()
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Box(c).Grow(1).Children(renderDetailStat)
-				ui.Box(c).Grow(1).Children(renderDailyStat)
+			ui.Column(c).FillWidth().Children(func() {
+				renderDB()
+				ui.Divider(c)
+				ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+					renderDetail()
+					ui.Divider(c)
+					renderSummary()
+				})
 			})
 		} else {
-			ui.Row(c).FillWidth().Gap(10).Children(func() {
-				ui.Box(c).Grow(1).Children(renderSizeStat)
-				ui.Box(c).Grow(1).Children(renderDetailStat)
-				ui.Box(c).Grow(1).Children(renderDailyStat)
+			ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+				renderDB()
+				ui.Divider(c)
+				renderDetail()
+				ui.Divider(c)
+				renderSummary()
 			})
 		}
+
+		ui.Divider(c)
 
 		spanStr := "-"
 		var oldest *int64
@@ -410,19 +387,19 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 		if oldest != nil && stats.NewestTs != nil {
 			spanStr = format.FormatTimestampTooltip(*oldest, true) + " → " + format.FormatTimestampTooltip(*stats.NewestTs, true)
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("storage.time_span")).FontSize(12).TextColor(pal.UI.TextMuted)
-			ui.Spacer(c)
-			ui.Text(c, spanStr).FontSize(12).TextColor(pal.UI.Text)
+		settingRow(c, u.T("storage.time_span"), "", func() {
+			ui.Text(c, spanStr).FontSize(12).FontFeatures("tnum").TextColor(t.TextMuted)
 		})
 
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("storage.db_path")).FontSize(12).TextColor(pal.UI.TextMuted)
-			ui.Text(c, u.App.Paths.DBPath).FontSize(12).TextColor(pal.UI.Text).Grow(1).NoWrap().Ellipsis("...")
-			if iconToggleButton(c, pal, IconFolderOpen, false, pal.UI.Accent, u.App.Paths.DataDir).Clicked() {
+		ui.Divider(c)
+
+		settingRow(c, u.T("storage.db_path"), u.App.Paths.DBPath, func() {
+			if iconBtn(c, IconFolderOpen, 28, false, t.Accent, u.App.Paths.DataDir).Clicked() {
 				_ = platform.OpenInFileManager(u.App.Paths.DataDir)
 			}
 		})
+
+		ui.Divider(c)
 
 		retOpts := []uint32{7, 30, 90, 365}
 		retLabels := make([]string, len(retOpts))
@@ -433,17 +410,18 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 				retIdx = i
 			}
 		}
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("storage.retention_title")).FontSize(13).TextColor(pal.UI.Text).Grow(1)
-			if ui.Segmented(c, &retIdx, retLabels...).Changed() {
+		settingRow(c, u.T("storage.retention_title"), "", func() {
+			if flatSegmented(c, pal, &retIdx, retLabels...) {
 				next := cfg
 				next.Monitor.RetentionDays = retOpts[retIdx]
 				_ = u.App.Core.SaveConfig(next)
 			}
 		})
 
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			if ghostIconButton(c, pal, IconRotateCw, u.T("storage.flush"), false).Clicked() {
+		ui.Divider(c)
+
+		ui.Row(c).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+			if flatBtn(c, IconRotateCw, u.T("storage.flush"), false, false).Clicked() {
 				go func() {
 					if err := u.App.Collector.FlushAllBuckets(); err != nil {
 						u.App.NotifyErr(err.Error())
@@ -454,7 +432,7 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 					u.Invalidate()
 				}()
 			}
-			if ghostIconButton(c, pal, IconSparkles, u.T("storage.vacuum"), false).Clicked() {
+			if flatBtn(c, IconSparkles, u.T("storage.vacuum"), false, false).Clicked() {
 				go func() {
 					before, after, err := u.App.Store.Vacuum()
 					if err != nil {
@@ -469,76 +447,77 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 		})
 	})
 
-	// 2. Traffic Data Cleanup Card
-	ui.Column(c).
-		FillWidth().
-		Background(pal.CardBg).
-		Border(1, pal.Danger.Alpha(0.45)).
-		Radius(pal.RadiusLarge).
-		Padding(pal.Metrics.CardPad).
-		Gap(10).
-		Children(func() {
-			sectionHeader(c, pal, IconAlertTriangle, u.T("storage.cleanup_title"), nil)
-
-			if len(u.BackendsCache) > 1 {
-				scopeLabels := []string{u.T("common.all_backends")}
-				for _, b := range u.BackendsCache {
-					scopeLabels = append(scopeLabels, b.Name)
+	// 2. Traffic Data Cleanup
+	ui.Column(c).Gap(6).FillWidth().Children(func() {
+		ui.Text(c, u.T("storage.cleanup_title")).FontSize(12).FontWeight(600).TextColor(t.TextMuted).Padding(0, 2)
+		ui.Column(c).
+			FillWidth().
+			Background(t.Background).
+			Border(1, t.Danger.Alpha(0.35)).
+			Radius(6).
+			Padding(14).
+			Gap(10).
+			Children(func() {
+				if len(u.BackendsCache) > 1 {
+					scopeLabels := []string{u.T("common.all_backends")}
+					for _, b := range u.BackendsCache {
+						scopeLabels = append(scopeLabels, b.Name)
+					}
+					if u.CleanupScopeIdx >= len(scopeLabels) {
+						u.CleanupScopeIdx = 0
+					}
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+						ui.Text(c, u.T("storage.cleanup_scope")).FontSize(12).TextColor(t.TextMuted)
+						flatSegmented(c, pal, &u.CleanupScopeIdx, scopeLabels...)
+					})
 				}
-				if u.CleanupScopeIdx >= len(scopeLabels) {
-					u.CleanupScopeIdx = 0
-				}
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, u.T("storage.cleanup_scope")).FontSize(12).TextColor(pal.UI.TextMuted)
-					ui.Segmented(c, &u.CleanupScopeIdx, scopeLabels...)
-				})
-			}
 
-			ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-				for _, d := range []struct {
-					days int
-					key  string
-				}{
-					{7, "storage.older_7d"},
-					{30, "storage.older_30d"},
-					{90, "storage.older_90d"},
-				} {
-					if ui.Button(c, u.T(d.key)).Clicked() {
-						u.ConfirmKind = "older"
-						u.ConfirmDays = d.days
+				ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+					for _, d := range []struct {
+						days int
+						key  string
+					}{
+						{7, "storage.older_7d"},
+						{30, "storage.older_30d"},
+						{90, "storage.older_90d"},
+					} {
+						if ui.Button(c, u.T(d.key)).Cursor(ui.CursorPointer).Clicked() {
+							u.ConfirmKind = "older"
+							u.ConfirmDays = d.days
+							u.ConfirmModalOpen = true
+						}
+					}
+					ui.Spacer(c)
+					if flatBtn(c, IconTrash, u.T("storage.clear_all"), false, true).Clicked() {
+						u.ConfirmKind = "all"
 						u.ConfirmModalOpen = true
 					}
+				})
+
+				ui.Divider(c)
+				ui.Text(c, u.T("storage.range_title")).FontSize(12).TextColor(t.TextMuted)
+				renderRangeRow := func() {
+					ui.DateInput(c, &u.CleanupStartDate).Cursor(ui.CursorPointer)
+					ui.Text(c, "→").FontSize(12).TextColor(t.TextMuted)
+					ui.DateInput(c, &u.CleanupEndDate).Cursor(ui.CursorPointer)
+					if flatBtn(c, IconTrash, u.T("storage.clear_range"), false, true).Clicked() {
+						if u.CleanupEndDate.Before(u.CleanupStartDate) {
+							u.App.NotifyErr(u.T("storage.range_required"))
+						} else {
+							u.CleanupStartStr = u.CleanupStartDate.Format("2006-01-02")
+							u.CleanupEndStr = u.CleanupEndDate.Format("2006-01-02")
+							u.ConfirmKind = "range"
+							u.ConfirmModalOpen = true
+						}
+					}
 				}
-				ui.Spacer(c)
-				if ghostIconButton(c, pal, IconTrash, u.T("storage.clear_all"), true).Clicked() {
-					u.ConfirmKind = "all"
-					u.ConfirmModalOpen = true
+				if isCompact {
+					ui.Column(c).FillWidth().Gap(6).Children(renderRangeRow)
+				} else {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(renderRangeRow)
 				}
 			})
-
-			ui.Divider(c)
-			ui.Text(c, u.T("storage.range_title")).FontSize(12).TextColor(pal.UI.TextMuted)
-			renderRangeRow := func() {
-				ui.TextInput(c, &u.CleanupStartStr).Placeholder("YYYY-MM-DD").Width(135)
-				ui.Text(c, "→").FontSize(12).TextColor(pal.UI.TextMuted)
-				ui.TextInput(c, &u.CleanupEndStr).Placeholder("YYYY-MM-DD").Width(135)
-				hasRange := strings.TrimSpace(u.CleanupStartStr) != "" || strings.TrimSpace(u.CleanupEndStr) != ""
-				btn := ghostIconButton(c, pal, IconTrash, u.T("storage.clear_range"), true).Disabled(!hasRange)
-				if btn.Clicked() && hasRange {
-					if _, _, err := storage.ParseDateRangeMs(u.CleanupStartStr, u.CleanupEndStr); err != nil {
-						u.App.NotifyErr(err.Error())
-					} else {
-						u.ConfirmKind = "range"
-						u.ConfirmModalOpen = true
-					}
-				}
-			}
-			if isCompact {
-				ui.Column(c).FillWidth().Gap(6).Children(renderRangeRow)
-			} else {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(renderRangeRow)
-			}
-		})
+	})
 
 	// Confirmation Modal
 	ui.Modal(c, &u.ConfirmModalOpen, func() {
@@ -562,15 +541,15 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 
 		ui.Column(c).Width(360).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IconAlertTriangle).Size(18, 18).TextColor(pal.Danger)
-				ui.Text(c, title).FontSize(14).Bold().TextColor(pal.UI.Text)
+				ui.Icon(c, IconAlertTriangle).Size(18, 18).TextColor(t.Danger)
+				ui.Text(c, title).FontSize(14).Bold().TextColor(t.Text)
 			})
-			ui.Text(c, desc).FontSize(12).TextColor(pal.UI.TextMuted)
+			ui.Text(c, desc).FontSize(12).TextColor(t.TextMuted)
 			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, u.T("common.cancel")).Clicked() {
+				if ui.Button(c, u.T("common.cancel")).Cursor(ui.CursorPointer).Clicked() {
 					u.ConfirmModalOpen = false
 				}
-				if ghostIconButton(c, pal, IconTrash, u.T("common.delete"), true).Clicked() {
+				if flatBtn(c, IconTrash, u.T("common.delete"), false, true).Clicked() {
 					kind := u.ConfirmKind
 					days := u.ConfirmDays
 					sStr, eStr := u.CleanupStartStr, u.CleanupEndStr
@@ -621,56 +600,55 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 }
 
 func (u *AppUI) renderSettingsAbout(c *ui.Context, pal theme.Palette, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	upd := u.UpdateState
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Gap(12).Children(func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(52, 52).Background(pal.UI.Surface).Border(1, pal.UI.Border).Radius(pal.RadiusLarge).Center().Children(func() {
-				ui.Image(c, IconLogo).Size(36, 36)
-			})
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "mipulse").FontSize(16).Bold().TextColor(pal.UI.Text)
-					statusTag(c, "v"+config.AppVersion, pal.UI.Accent, pal.UI.Accent.Alpha(0.14))
+	flatSection(c, "", "", func() {
+		ui.Column(c).FillWidth().Padding(14).Gap(12).Children(func() {
+			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(44, 44).Background(t.Surface).Border(1, t.Border).Radius(8).Center().Shrink(0).Children(func() {
+					ui.Image(c, IconLogo).Size(28, 28)
 				})
-				ui.Text(c, u.T("app.subtitle")).FontSize(12).TextColor(pal.UI.TextMuted)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "mipulse").FontSize(15).FontWeight(600).TextColor(t.Text)
+						inlineTag(c, "v"+config.AppVersion, t.Accent, t.Accent.Alpha(0.12))
+					})
+					ui.Text(c, u.T("app.subtitle")).FontSize(12).TextColor(t.TextMuted).SingleLine().Ellipsis("...")
+				})
+				if flatBtn(c, IconExternalLink, u.T("about.open_github"), false, false).Clicked() {
+					_ = mygo.Shell.OpenExternal("https://github.com/" + updater.RepoSlug)
+				}
 			})
-			if ghostIconButton(c, pal, IconExternalLink, u.T("about.open_github"), false).Clicked() {
-				_ = mygo.Shell.OpenExternal("https://github.com/" + updater.RepoSlug)
+
+			ui.Text(c, u.T("about.description")).FontSize(12).TextColor(t.Text)
+
+			renderKV := func(k, v string) {
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, k).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, v).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(t.Text)
+				})
+			}
+			if isCompact {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					renderKV(u.T("about.version"), "v"+config.AppVersion)
+					renderKV(u.T("about.license"), "AGPL-3.0-only")
+					renderKV(u.T("about.tech_stack"), "Go · MyGo · SQLite")
+				})
+			} else {
+				ui.Row(c).FillWidth().Gap(24).Children(func() {
+					renderKV(u.T("about.version"), "v"+config.AppVersion)
+					renderKV(u.T("about.license"), "AGPL-3.0-only")
+					renderKV(u.T("about.tech_stack"), "Go · MyGo · SQLite")
+				})
 			}
 		})
-
-		ui.Text(c, u.T("about.description")).FontSize(12).TextColor(pal.UI.Text)
-
-		renderKV := func(k, v string) {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, k).FontSize(11).TextColor(pal.UI.TextMuted)
-				ui.Text(c, v).FontSize(12).FontWeight(600).TextColor(pal.UI.Text)
-			})
-		}
-		if isCompact {
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				renderKV(u.T("about.version"), "v"+config.AppVersion)
-				renderKV(u.T("about.license"), "AGPL-3.0-only")
-				renderKV(u.T("about.tech_stack"), "Go · MyGo · SQLite")
-			})
-		} else {
-			ui.Row(c).FillWidth().Gap(24).Children(func() {
-				renderKV(u.T("about.version"), "v"+config.AppVersion)
-				renderKV(u.T("about.license"), "AGPL-3.0-only")
-				renderKV(u.T("about.tech_stack"), "Go · MyGo · SQLite")
-			})
-		}
 	})
 
-	groupBox(c, pal, u.T("update.section_title"), "", func() {
+	flatSection(c, u.T("update.section_title"), "", func() {
 		autoCheck := cfg.Ui.AutoCheckUpdates
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, u.T("update.auto_check")).FontSize(13).TextColor(pal.UI.Text)
-				ui.Text(c, u.T("update.auto_check_desc")).FontSize(11).TextColor(pal.UI.TextMuted)
-			})
+		settingRow(c, u.T("update.auto_check"), u.T("update.auto_check_desc"), func() {
 			if ui.Switch(c, &autoCheck).Label(u.T("update.auto_check")).Changed() {
 				next := cfg
 				next.Ui.AutoCheckUpdates = autoCheck
@@ -681,31 +659,31 @@ func (u *AppUI) renderSettingsAbout(c *ui.Context, pal theme.Palette, isCompact 
 		ui.Divider(c)
 
 		busy := upd.Phase == updater.PhaseChecking || upd.Phase == updater.PhaseDownloading || upd.Phase == updater.PhaseInstalling
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Row(c).FillWidth().Padding(10, 14).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			switch upd.Phase {
 			case updater.PhaseChecking:
-				ui.Text(c, u.T("update.checking")).FontSize(12).TextColor(pal.UI.TextMuted)
+				ui.Text(c, u.T("update.checking")).FontSize(12).TextColor(t.TextMuted)
 			case updater.PhaseUpToDate:
-				statusTag(c, u.T("update.up_to_date"), pal.Success, pal.Success.Alpha(0.14))
+				inlineTag(c, u.T("update.up_to_date"), t.Success, t.Success.Alpha(0.14))
 			case updater.PhaseAvailable:
 				ver := ""
 				if upd.Release != nil {
 					ver = upd.Release.Version
 				}
-				statusTag(c, u.T("update.available_title")+" · v"+ver, pal.UI.Accent, pal.UI.Accent.Alpha(0.14))
+				inlineTag(c, u.T("update.available_title")+" · v"+ver, t.Accent, t.Accent.Alpha(0.14))
 			case updater.PhaseDownloading:
-				ui.Text(c, u.T("update.downloading")).FontSize(12).TextColor(pal.UI.Accent)
+				ui.Text(c, u.T("update.downloading")).FontSize(12).TextColor(t.Accent)
 			case updater.PhaseInstalling:
-				ui.Text(c, u.T("update.installing")).FontSize(12).TextColor(pal.UI.Accent)
+				ui.Text(c, u.T("update.installing")).FontSize(12).TextColor(t.Accent)
 			case updater.PhaseError:
-				statusTag(c, u.T("update.failed_prefix")+upd.ErrorMessage, pal.Danger, pal.Danger.Alpha(0.14))
+				inlineTag(c, u.T("update.failed_prefix")+upd.ErrorMessage, t.Danger, t.Danger.Alpha(0.14))
 			default:
-				ui.Text(c, "v"+config.AppVersion).FontSize(12).TextColor(pal.UI.TextMuted)
+				ui.Text(c, "v"+config.AppVersion).FontSize(12).FontFeatures("tnum").TextColor(t.TextMuted)
 			}
 
 			ui.Spacer(c)
 
-			if ghostIconButton(c, pal, IconRotateCw, u.T("update.check_btn"), false).Disabled(busy).Clicked() && !busy {
+			if flatBtn(c, IconRotateCw, u.T("update.check_btn"), false, false).Disabled(busy).Clicked() && !busy {
 				go func() {
 					rel, avail, err := u.App.Updater.CheckForUpdates(false)
 					if err != nil {
@@ -721,7 +699,7 @@ func (u *AppUI) renderSettingsAbout(c *ui.Context, pal theme.Palette, isCompact 
 
 			if upd.Phase == updater.PhaseAvailable && upd.Release != nil {
 				if upd.Release.CanSelfUpdate {
-					if ui.PrimaryButton(c, u.T("update.install_btn")).Clicked() {
+					if ui.PrimaryButton(c, u.T("update.install_btn")).Cursor(ui.CursorPointer).Clicked() {
 						go func() {
 							if err := u.App.Updater.DownloadAndInstall(); err != nil {
 								u.App.NotifyErr(err.Error())
@@ -730,7 +708,7 @@ func (u *AppUI) renderSettingsAbout(c *ui.Context, pal theme.Palette, isCompact 
 						}()
 					}
 				}
-				if ghostIconButton(c, pal, IconExternalLink, u.T("update.open_release_btn"), false).Clicked() {
+				if flatBtn(c, IconExternalLink, u.T("update.open_release_btn"), false, false).Clicked() {
 					target := upd.Release.HTMLURL
 					if target == "" {
 						target = updater.ReleasesPageURL
@@ -747,19 +725,21 @@ func (u *AppUI) renderSettingsAbout(c *ui.Context, pal theme.Palette, isCompact 
 				frac = float64(upd.Downloaded) / float64(upd.Total)
 				progText += " / " + format.FormatBytes(upd.Total)
 			}
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Text(c, progText).FontSize(11).TextColor(pal.UI.TextMuted)
+			ui.Column(c).FillWidth().Padding(0, 14, 12, 14).Gap(4).Children(func() {
+				ui.Text(c, progText).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 				ui.Progress(c, frac).FillWidth().Height(6)
 			})
 		}
 
 		if upd.Phase == updater.PhaseAvailable && upd.Release != nil {
 			if !upd.Release.CanSelfUpdate {
-				ui.Text(c, u.T("update.manual_hint")).FontSize(11).TextColor(pal.Warning)
+				ui.Text(c, u.T("update.manual_hint")).FontSize(11).TextColor(t.Warning).Padding(0, 14, 10, 14)
 			}
 			if body := truncateReleaseNotes(upd.Release.Body); body != "" {
-				cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Children(func() {
-					ui.Text(c, body).FontSize(11).TextColor(pal.UI.TextMuted)
+				ui.Column(c).FillWidth().Padding(0, 14, 14, 14).Children(func() {
+					ui.Box(c).FillWidth().Padding(10).Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
+						ui.Text(c, body).FontSize(11).TextColor(t.TextMuted)
+					})
 				})
 			}
 		}

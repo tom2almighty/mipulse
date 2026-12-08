@@ -18,39 +18,23 @@ import (
 )
 
 func (u *AppUI) renderCorePage(c *ui.Context, pal theme.Palette, isCompact bool) {
-	snap := u.CoreSnap
+	pad := float32(20)
+	if isCompact {
+		pad = 14
+	}
 
-	ui.Scroll(c).Fill().Padding(pal.Metrics.PagePad).Children(func() {
+	ui.Scroll(c).Fill().TrackScroll(&u.MainScroll).Padding(pad, 24).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Column(c).FillWidth().MaxWidth(920).Gap(pal.Metrics.SectionGap).Children(func() {
-				// Header
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Text(c, u.T("core.title")).FontSize(pal.Metrics.PageTitleSize).Bold().TextColor(pal.UI.Text)
-					if snap.Running {
-						statusTag(c, u.T("common.running"), pal.Success, pal.Success.Alpha(0.14))
-					} else {
-						statusTag(c, u.T("common.stopped"), pal.UI.TextMuted, pal.UI.Surface)
-					}
-				})
-
-				if ui.Tabs(c, &u.CoreSubTab, u.T("core.tab_local"), u.T("core.tab_backends")).Changed() {
-					if u.CoreSubTab == 1 {
-						u.RefreshBackendsAsync()
-					}
-				}
-
-				if u.CoreSubTab == 0 {
-					u.renderCoreRuntimeCard(c, pal, isCompact)
-					u.renderProfilesCard(c, pal, isCompact)
-				} else {
-					u.renderBackendsCard(c, pal, isCompact)
-				}
+			ui.Column(c).FillWidth().MaxWidth(820).Gap(20).Children(func() {
+				u.renderCoreRuntimeSection(c, pal, isCompact)
+				u.renderProfilesSection(c, pal, isCompact)
 			})
 		})
 	})
 }
 
-func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompact bool) {
+func (u *AppUI) renderCoreRuntimeSection(c *ui.Context, pal theme.Palette, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	snap := u.CoreSnap
 	loc := u.Locale()
@@ -60,235 +44,92 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 		title += " · " + snap.Version
 	}
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Gap(12).Children(func() {
-		sectionHeader(c, pal, IconCpu, title, func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if !snap.Running {
-					btn := ui.PrimaryButton(c, u.T("core.start"))
-					if btn.Clicked() {
-						go func() {
-							if err := u.App.Core.StartCore(); err != nil {
-								u.App.NotifyErr(err.Error())
-							} else {
-								u.App.NotifyOK(u.T("toast.core_started"))
-							}
-							u.Invalidate()
-						}()
+	pidStr := "-"
+	if snap.PID > 0 {
+		pidStr = fmt.Sprint(snap.PID)
+	}
+	epStr := "-"
+	if snap.Endpoint != "" {
+		epStr = snap.Endpoint
+	}
+	portStr := mihomo.FormatPort(snap.ProxyPort)
+
+	dotCol := pal.TextDim
+	statusLabel := u.T("common.stopped")
+	if snap.Running {
+		dotCol = t.Success
+		statusLabel = u.T("common.running")
+	}
+
+	flatSection(c, u.T("nav.local_core"), "", func() {
+		// 1. Status summary row
+		ui.Row(c).FillWidth().Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+			statusDot(c, dotCol)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(t.Text).SingleLine().Ellipsis("...")
+					inlineTag(c, statusLabel, dotCol, t.Surface)
+					if cfg.Core.ActiveProfile != "" {
+						inlineTag(c, cfg.Core.ActiveProfile, t.Accent, t.Accent.Alpha(0.12))
 					}
-				} else {
-					if ghostIconButton(c, pal, IconRotateCw, u.T("core.restart"), false).Clicked() {
-						go func() {
-							if err := u.App.Core.RestartCore(); err != nil {
-								u.App.NotifyErr(err.Error())
-							} else {
-								u.App.NotifyOK(u.T("toast.core_restarted"))
-							}
-							u.Invalidate()
-						}()
-					}
-					if ghostIconButton(c, pal, IconSquare, u.T("core.stop"), true).Clicked() {
-						go func() {
-							if err := u.App.Core.StopCore(true); err != nil {
-								u.App.NotifyErr(err.Error())
-							} else {
-								u.App.NotifyOK(u.T("toast.core_stopped"))
-							}
-							u.Invalidate()
-						}()
-					}
-				}
+				})
+				ui.Text(c, fmt.Sprintf("PID %s · %s · Port %s", pidStr, epStr, portStr)).
+					FontSize(11.5).FontFeatures("tnum").TextColor(t.TextMuted).SingleLine().Ellipsis("...")
 			})
 		})
 
-		pidStr := "-"
-		if snap.PID > 0 {
-			pidStr = fmt.Sprint(snap.PID)
-		}
-		epStr := "-"
-		if snap.Endpoint != "" {
-			epStr = snap.Endpoint
-		}
-		portStr := mihomo.FormatPort(snap.ProxyPort)
-		ui.Text(c, fmt.Sprintf("PID %s · %s · Port %s", pidStr, epStr, portStr)).FontSize(12).TextColor(pal.UI.TextMuted)
+		ui.Divider(c)
 
-		// Toggle Deck: System Proxy + TUN Mode
-		renderProxyTile := func() {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					col := pal.UI.TextMuted
-					sub := u.T("common.disabled")
-					if snap.ProxyEnabled {
-						col = pal.Success
-						sub = u.T("common.enabled")
-					}
-					ui.Icon(c, IconGlobe).Size(16, 16).TextColor(col)
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, u.T("core.system_proxy")).FontSize(13).FontWeight(600).TextColor(pal.UI.Text)
-							if cfg.SystemProxy.UseCustom {
-								statusTag(c, u.T("core.sys_proxy_mode_custom"), pal.UI.Accent, pal.UI.Accent.Alpha(0.14))
-							}
-						})
-						ui.Text(c, sub).FontSize(11).TextColor(pal.UI.TextMuted)
-					})
-					if ui.Button(c, u.T("core.sys_proxy_customize")).Clicked() {
-						u.SysProxyDrawerOpen = !u.SysProxyDrawerOpen
-					}
-					on := snap.ProxyEnabled
-					if ui.Switch(c, &on).Label(u.T("core.system_proxy")).Changed() {
-						go func() {
-							res, err := u.App.Core.ToggleSystemProxy()
-							if err != nil {
-								u.App.NotifyErr(err.Error())
-							} else if res {
-								u.App.NotifyOK(u.T("toast.proxy_enabled"))
-							} else {
-								u.App.NotifyOK(u.T("toast.proxy_disabled"))
-							}
-							u.Invalidate()
-						}()
-					}
-				})
-			})
-		}
-
-		renderTunTile := func() {
-			tunOn := snap.TunEnabled != nil && *snap.TunEnabled
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					col := pal.UI.TextMuted
-					sub := u.T("common.disabled")
-					icon := IconShield
-					if tunOn {
-						col = pal.Success
-						sub = u.T("common.enabled")
-						icon = IconShieldCheck
-					}
-					ui.Icon(c, icon).Size(16, 16).TextColor(col)
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Text(c, u.T("core.tun_mode")).FontSize(13).FontWeight(600).TextColor(pal.UI.Text)
-						ui.Text(c, sub).FontSize(11).TextColor(pal.UI.TextMuted)
-					})
-					if snap.Capabilities.SupportsElevateRelaunch && !snap.IsElevated {
-						elevBtn := ui.Button(c, u.T("core.restart_as_admin")).Tooltip(i18n.TunPrivilegeHint(loc, runtime.GOOS))
-						if elevBtn.Clicked() {
-							go func() {
-								if err := u.App.Core.RelaunchElevated(); err != nil {
-									u.App.NotifyErr(err.Error())
-									u.Invalidate()
-								} else {
-									mygo.App.Quit()
-								}
-							}()
+		// 2. System Proxy row
+		if snap.Capabilities.SupportsSystemProxy {
+			sub := u.T("common.disabled")
+			icCol := t.TextMuted
+			if snap.ProxyEnabled {
+				sub = u.T("common.enabled")
+				icCol = t.Success
+			}
+			ui.Row(c).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, IconGlobe).Size(15, 15).TextColor(icCol).Shrink(0)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, u.T("core.system_proxy")).FontSize(13).FontWeight(500).TextColor(t.Text)
+						if cfg.SystemProxy.UseCustom {
+							inlineTag(c, u.T("core.sys_proxy_mode_custom"), t.Accent, t.Accent.Alpha(0.12))
 						}
-					}
-					on := tunOn
-					if ui.Switch(c, &on).Label(u.T("core.tun_mode")).Changed() {
-						go func() {
-							res, err := u.App.Core.ToggleTun()
-							if err != nil {
-								u.App.NotifyErr(err.Error())
-							} else if res {
-								u.App.NotifyOK(u.T("toast.tun_enabled"))
-							} else {
-								u.App.NotifyOK(u.T("toast.tun_disabled"))
-							}
-							u.Invalidate()
-						}()
-					}
+					})
+					ui.Text(c, sub).FontSize(11).TextColor(t.TextMuted)
 				})
-			})
-		}
-
-		if isCompact {
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
-				if snap.Capabilities.SupportsSystemProxy {
-					renderProxyTile()
+				if flatBtn(c, nil, u.T("core.sys_proxy_customize"), u.SysProxyDrawerOpen, false).Clicked() {
+					u.SysProxyDrawerOpen = !u.SysProxyDrawerOpen
 				}
-				renderTunTile()
-			})
-		} else {
-			ui.Row(c).FillWidth().Gap(10).Children(func() {
-				if snap.Capabilities.SupportsSystemProxy {
-					ui.Box(c).Grow(1).Children(renderProxyTile)
-				}
-				ui.Box(c).Grow(1).Children(renderTunTile)
-			})
-		}
-
-		// Collapsible System Proxy Drawer
-		if u.SysProxyDrawerOpen && snap.Capabilities.SupportsSystemProxy {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(8).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, u.T("core.sys_proxy_config_title")).FontSize(12).Bold().TextColor(pal.UI.Text)
-					ui.Spacer(c)
-					if ui.Segmented(c, &u.SysProxyUseCustom, u.T("core.sys_proxy_mode_default"), u.T("core.sys_proxy_mode_custom")).Changed() {
-						if u.SysProxyUseCustom == 0 {
-							next := cfg
-							next.SystemProxy.UseCustom = false
-							go func() {
-								if err := u.App.Core.ApplySystemProxyConfig(next.SystemProxy); err != nil {
-									u.App.NotifyErr(err.Error())
-								} else {
-									u.App.NotifyOK(u.T("toast.saved_sys_proxy"))
-								}
-								u.Invalidate()
-							}()
-						}
-					}
-				})
-
-				if u.SysProxyUseCustom == 0 {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, u.T("core.sys_proxy_default_desc")).FontSize(12).TextColor(pal.UI.TextMuted).Grow(1)
-						_, effPort := u.App.Core.EffectiveProxyHostPort()
-						statusTag(c, fmt.Sprintf("127.0.0.1:%d", effPort), pal.UI.Accent, pal.UI.Accent.Alpha(0.14))
-					})
-				} else {
-					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						renderHostPort := func() {
-							ui.Field(c, u.T("core.sys_proxy_host"), func() {
-								ui.TextInput(c, &u.SysProxyHost).Placeholder(config.DefaultProxyHost)
-							})
-							ui.Field(c, u.T("core.sys_proxy_port"), func() {
-								ui.TextInput(c, &u.SysProxyPort).Placeholder("0")
-							})
-						}
-						if isCompact {
-							ui.Column(c).FillWidth().Gap(8).Children(renderHostPort)
+				on := snap.ProxyEnabled
+				if ui.Switch(c, &on).Label(u.T("core.system_proxy")).Changed() {
+					go func() {
+						res, err := u.App.Core.ToggleSystemProxy()
+						if err != nil {
+							u.App.NotifyErr(err.Error())
+						} else if res {
+							u.App.NotifyOK(u.T("toast.proxy_enabled"))
 						} else {
-							ui.Row(c).FillWidth().Gap(10).Children(func() {
-								ui.Box(c).Grow(1).Children(func() {
-									ui.Field(c, u.T("core.sys_proxy_host"), func() {
-										ui.TextInput(c, &u.SysProxyHost).Placeholder(config.DefaultProxyHost)
-									})
-								})
-								ui.Box(c).Width(160).Children(func() {
-									ui.Field(c, u.T("core.sys_proxy_port"), func() {
-										ui.TextInput(c, &u.SysProxyPort).Placeholder("0")
-									})
-								})
-							})
+							u.App.NotifyOK(u.T("toast.proxy_disabled"))
 						}
+						u.Invalidate()
+					}()
+				}
+			})
 
-						ui.Field(c, u.T("core.sys_proxy_bypass"), func() {
-							ui.TextInput(c, &u.SysProxyBypass).FillWidth()
-						})
-
-						ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-							if ui.Button(c, u.T("core.sys_proxy_reset_default")).Clicked() {
-								u.SysProxyUseCustom = 0
-								u.SysProxyHost = config.DefaultProxyHost
-								u.SysProxyPort = "0"
-								u.SysProxyBypass = config.DefaultProxyBypass
-								sp := config.SystemProxyConfig{
-									UseCustom: false,
-									Host:      config.DefaultProxyHost,
-									Port:      0,
-									Bypass:    config.DefaultProxyBypass,
-								}
+			if u.SysProxyDrawerOpen {
+				ui.Divider(c)
+				ui.Column(c).FillWidth().Background(t.Surface).Padding(12, 14).Gap(8).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+						ui.Text(c, u.T("core.sys_proxy_config_title")).FontSize(12).FontWeight(600).TextColor(t.Text)
+						ui.Spacer(c)
+						if flatSegmented(c, pal, &u.SysProxyUseCustom, u.T("core.sys_proxy_mode_default"), u.T("core.sys_proxy_mode_custom")) {
+							if u.SysProxyUseCustom == 0 {
+								next := cfg
+								next.SystemProxy.UseCustom = false
 								go func() {
-									if err := u.App.Core.ApplySystemProxyConfig(sp); err != nil {
+									if err := u.App.Core.ApplySystemProxyConfig(next.SystemProxy); err != nil {
 										u.App.NotifyErr(err.Error())
 									} else {
 										u.App.NotifyOK(u.T("toast.saved_sys_proxy"))
@@ -296,16 +137,57 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 									u.Invalidate()
 								}()
 							}
-							if ui.PrimaryButton(c, u.T("common.save")).Clicked() {
-								portVal, err := strconv.Atoi(strings.TrimSpace(u.SysProxyPort))
-								if err != nil || portVal < 0 || portVal > 65535 {
-									u.App.NotifyErr(u.T("error.invalid_proxy_port"))
-								} else {
+						}
+					})
+
+					if u.SysProxyUseCustom == 0 {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, u.T("core.sys_proxy_default_desc")).FontSize(12).TextColor(t.TextMuted).Grow(1).MinWidth(0)
+							_, effPort := u.App.Core.EffectiveProxyHostPort()
+							inlineTag(c, fmt.Sprintf("127.0.0.1:%d", effPort), t.Accent, t.Accent.Alpha(0.12))
+						})
+					} else {
+						ui.Column(c).FillWidth().Gap(8).Children(func() {
+							renderHostPort := func() {
+								ui.Field(c, u.T("core.sys_proxy_host"), func() {
+									ui.TextInput(c, &u.SysProxyHost).Placeholder(config.DefaultProxyHost)
+								})
+								ui.Field(c, u.T("core.sys_proxy_port"), func() {
+									ui.TextInput(c, &u.SysProxyPort).Placeholder("0")
+								})
+							}
+							if isCompact {
+								ui.Column(c).FillWidth().Gap(8).Children(renderHostPort)
+							} else {
+								ui.Row(c).FillWidth().Gap(10).Children(func() {
+									ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+										ui.Field(c, u.T("core.sys_proxy_host"), func() {
+											ui.TextInput(c, &u.SysProxyHost).Placeholder(config.DefaultProxyHost)
+										})
+									})
+									ui.Box(c).Width(160).Shrink(0).Children(func() {
+										ui.Field(c, u.T("core.sys_proxy_port"), func() {
+											ui.TextInput(c, &u.SysProxyPort).Placeholder("0")
+										})
+									})
+								})
+							}
+
+							ui.Field(c, u.T("core.sys_proxy_bypass"), func() {
+								ui.TextInput(c, &u.SysProxyBypass).FillWidth()
+							})
+
+							ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
+								if ui.Button(c, u.T("core.sys_proxy_reset_default")).Cursor(ui.CursorPointer).Clicked() {
+									u.SysProxyUseCustom = 0
+									u.SysProxyHost = config.DefaultProxyHost
+									u.SysProxyPort = "0"
+									u.SysProxyBypass = config.DefaultProxyBypass
 									sp := config.SystemProxyConfig{
-										UseCustom: true,
-										Host:      strings.TrimSpace(u.SysProxyHost),
-										Port:      uint16(portVal),
-										Bypass:    u.SysProxyBypass,
+										UseCustom: false,
+										Host:      config.DefaultProxyHost,
+										Port:      0,
+										Bypass:    config.DefaultProxyBypass,
 									}
 									go func() {
 										if err := u.App.Core.ApplySystemProxyConfig(sp); err != nil {
@@ -316,27 +198,97 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 										u.Invalidate()
 									}()
 								}
-							}
+								if ui.PrimaryButton(c, u.T("common.save")).Cursor(ui.CursorPointer).Clicked() {
+									portVal, err := strconv.Atoi(strings.TrimSpace(u.SysProxyPort))
+									if err != nil || portVal < 0 || portVal > 65535 {
+										u.App.NotifyErr(u.T("error.invalid_proxy_port"))
+									} else {
+										sp := config.SystemProxyConfig{
+											UseCustom: true,
+											Host:      strings.TrimSpace(u.SysProxyHost),
+											Port:      uint16(portVal),
+											Bypass:    u.SysProxyBypass,
+										}
+										go func() {
+											if err := u.App.Core.ApplySystemProxyConfig(sp); err != nil {
+												u.App.NotifyErr(err.Error())
+											} else {
+												u.App.NotifyOK(u.T("toast.saved_sys_proxy"))
+											}
+											u.Invalidate()
+										}()
+									}
+								}
+							})
 						})
-					})
-				}
-			})
+					}
+				})
+			}
+
+			ui.Divider(c)
 		}
+
+		// 3. TUN Mode row
+		tunOn := snap.TunEnabled != nil && *snap.TunEnabled
+		tunSub := u.T("common.disabled")
+		tunIcon := IconShield
+		tunCol := t.TextMuted
+		if tunOn {
+			tunSub = u.T("common.enabled")
+			tunIcon = IconShieldCheck
+			tunCol = t.Success
+		}
+		ui.Row(c).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, tunIcon).Size(15, 15).TextColor(tunCol).Shrink(0)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Text(c, u.T("core.tun_mode")).FontSize(13).FontWeight(500).TextColor(t.Text)
+				ui.Text(c, tunSub).FontSize(11).TextColor(t.TextMuted)
+			})
+			if snap.Capabilities.SupportsElevateRelaunch && !snap.IsElevated {
+				elevBtn := ui.Button(c, u.T("core.restart_as_admin")).
+					Tooltip(i18n.TunPrivilegeHint(loc, runtime.GOOS)).
+					Cursor(ui.CursorPointer)
+				if elevBtn.Clicked() {
+					go func() {
+						if err := u.App.Core.RelaunchElevated(); err != nil {
+							u.App.NotifyErr(err.Error())
+							u.Invalidate()
+						} else {
+							mygo.App.Quit()
+						}
+					}()
+				}
+			}
+			on := tunOn
+			if ui.Switch(c, &on).Label(u.T("core.tun_mode")).Changed() {
+				go func() {
+					res, err := u.App.Core.ToggleTun()
+					if err != nil {
+						u.App.NotifyErr(err.Error())
+					} else if res {
+						u.App.NotifyOK(u.T("toast.tun_enabled"))
+					} else {
+						u.App.NotifyOK(u.T("toast.tun_disabled"))
+					}
+					u.Invalidate()
+				}()
+			}
+		})
 
 		ui.Divider(c)
 
-		// Quick Actions Row
-		ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+		// 4. Quick Actions row
+		ui.Row(c).FillWidth().Padding(10, 14).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 			if u.HasWebUI() {
-				if ghostIconButton(c, pal, IconExternalLink, u.T("core.open_webui"), false).Clicked() {
+				if flatBtn(c, IconExternalLink, u.T("core.open_webui"), false, false).Clicked() {
 					u.OpenExternalWebUI()
 				}
 			}
-			if ghostIconButton(c, pal, IconFileCode, u.T("core.open_yaml"), false).Clicked() {
+			if flatBtn(c, IconFileCode, u.T("core.open_yaml"), false, false).Clicked() {
 				u.OpenActiveYAML()
 			}
 
-			envBtn := ghostIconButton(c, pal, IconTerminal, u.T("core.copy_proxy_env"), false)
+			envBtn := flatBtn(c, IconTerminal, u.T("core.copy_proxy_env"), u.ProxyEnvPopoverOpen, false)
 			if envBtn.Clicked() {
 				u.ProxyEnvPopoverOpen = !u.ProxyEnvPopoverOpen
 			}
@@ -350,9 +302,7 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 						{"cmd", "core.copy_proxy_cmd"},
 						{"bash", "core.copy_proxy_bash"},
 					} {
-						if ui.ButtonBase(c).FillWidth().Padding(5, 8).Radius(4).Children(func() {
-							ui.Text(c, u.T(item.key)).FontSize(12).TextColor(pal.UI.Text)
-						}).Clicked() {
+						if u.popoverItemRow(c, nil, u.T(item.key), ui.Color{}, false).Clicked() {
 							host, port := u.App.Core.EffectiveProxyHostPort()
 							snippet := platform.ProxyEnvSnippet(item.shell, host, port)
 							c.WriteClipboard(snippet)
@@ -363,18 +313,21 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 				})
 			})
 
-			if ghostIconButton(c, pal, IconSettings, u.T("core.settings_toggle"), false).Clicked() {
+			ui.Spacer(c)
+
+			if flatBtn(c, IconSettings, u.T("core.settings_toggle"), u.CoreSettingsOpen, false).Clicked() {
 				u.CoreSettingsOpen = !u.CoreSettingsOpen
 			}
 		})
 
-		// Collapsible Core Settings Drawer
+		// 5. Collapsible Core Settings drawer
 		if u.CoreSettingsOpen {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(8).Children(func() {
-				ui.Text(c, u.T("core.binary_path")).FontSize(12).Bold().TextColor(pal.UI.Text)
+			ui.Divider(c)
+			ui.Column(c).FillWidth().Background(t.Surface).Padding(12, 14).Gap(10).Children(func() {
+				ui.Text(c, u.T("core.binary_path")).FontSize(12).FontWeight(600).TextColor(t.Text)
 				renderPathControls := func() {
-					ui.TextInput(c, &u.CorePathInput).Grow(1).Placeholder(u.T("core.path_placeholder")).Label(u.T("core.binary_path"))
-					if ghostIconButton(c, pal, IconFolderOpen, u.T("core.browse"), false).Clicked() {
+					ui.TextInput(c, &u.CorePathInput).Grow(1).MinWidth(0).Placeholder(u.T("core.path_placeholder")).Label(u.T("core.binary_path"))
+					if flatBtn(c, IconFolderOpen, u.T("core.browse"), false, false).Clicked() {
 						win := u.Window()
 						title := u.T("pick.core_binary_prompt")
 						go func() {
@@ -387,19 +340,17 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 								Title:   title,
 								Filters: filters,
 							})
-							if err == nil && len(paths) > 0 {
-								if win != nil && !win.IsDestroyed() {
-									win.Update(func() {
-										u.CorePathInput = paths[0]
-									})
-								}
+							if err == nil && len(paths) > 0 && win != nil && !win.IsDestroyed() {
+								win.Update(func() {
+									u.CorePathInput = paths[0]
+								})
 							}
 						}()
 					}
 					dirty := strings.TrimSpace(u.CorePathInput) != strings.TrimSpace(cfg.Core.Path)
-					saveBtn := ui.Button(c, u.T("common.save")).Disabled(!dirty)
+					saveBtn := ui.Button(c, u.T("common.save")).Disabled(!dirty).Cursor(ui.CursorPointer)
 					if dirty {
-						saveBtn = ui.PrimaryButton(c, u.T("common.save"))
+						saveBtn = ui.PrimaryButton(c, u.T("common.save")).Cursor(ui.CursorPointer)
 					}
 					if saveBtn.Clicked() && dirty {
 						next := cfg
@@ -415,9 +366,10 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 				}
 
 				ui.Divider(c)
+
 				autoStart := cfg.Core.AutoStartCore
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, u.T("core.auto_start")).FontSize(12).TextColor(pal.UI.Text).Grow(1)
+					ui.Text(c, u.T("core.auto_start")).FontSize(12.5).TextColor(t.Text).Grow(1)
 					if ui.Switch(c, &autoStart).Label(u.T("core.auto_start")).Changed() {
 						next := cfg
 						next.Core.AutoStartCore = autoStart
@@ -427,45 +379,52 @@ func (u *AppUI) renderCoreRuntimeCard(c *ui.Context, pal theme.Palette, isCompac
 			})
 		}
 
-		// Footer hints
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, IconInfo).Size(13, 13).TextColor(pal.UI.TextMuted)
-			ui.Text(c, u.T("core.webui_hint")).FontSize(11).TextColor(pal.UI.TextMuted).Grow(1)
-		})
-		if snap.Notice != "" {
-			ui.Row(c).FillWidth().Padding(8, 10).Background(pal.Warning.Alpha(0.12)).Border(1, pal.Warning.Alpha(0.35)).Radius(pal.RadiusBase).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IconAlertTriangle).Size(14, 14).TextColor(pal.Warning)
-				ui.Text(c, snap.Notice).FontSize(12).TextColor(pal.UI.Text).Grow(1)
+		// 6. Notices footer
+		ui.Divider(c)
+		ui.Column(c).FillWidth().Padding(10, 14).Gap(6).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, IconInfo).Size(13, 13).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, u.T("core.webui_hint")).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			})
-		}
-		if note := i18n.SystemProxyNote(loc, runtime.GOOS, snap.Capabilities.SupportsSystemProxy); note != "" {
-			ui.Text(c, note).FontSize(11).TextColor(pal.UI.TextMuted)
-		}
+			if snap.Notice != "" {
+				ui.Row(c).FillWidth().Padding(8, 10).Background(t.Warning.Alpha(0.10)).Border(1, t.Warning.Alpha(0.35)).Radius(6).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, IconAlertTriangle).Size(14, 14).TextColor(t.Warning).Shrink(0)
+					ui.Text(c, snap.Notice).FontSize(12).TextColor(t.Text).Grow(1).MinWidth(0)
+				})
+			}
+			if note := i18n.SystemProxyNote(loc, runtime.GOOS, snap.Capabilities.SupportsSystemProxy); note != "" {
+				ui.Text(c, note).FontSize(11).TextColor(t.TextMuted)
+			}
+		})
 	})
 }
 
-func (u *AppUI) renderProfilesCard(c *ui.Context, pal theme.Palette, isCompact bool) {
+func (u *AppUI) renderProfilesSection(c *ui.Context, pal theme.Palette, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	names := cfg.SortedProfileNames()
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Gap(10).Children(func() {
-		sectionHeader(c, pal, IconFileCode, u.T("profile.title"), func() {
-			lbl := u.T("profile.add_btn")
-			icon := IconPlus
-			if u.AddProfileOpen {
-				lbl = u.T("common.cancel")
-				icon = IconClose
-			}
-			if ghostIconButton(c, pal, icon, lbl, false).Clicked() {
-				u.AddProfileOpen = !u.AddProfileOpen
-			}
+	flatSection(c, u.T("profile.title"), "", func() {
+		ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Children(func() {
+			sectionTitleRow(c, u.T("profile.title"), func() {
+				lbl := u.T("profile.add_btn")
+				icon := IconPlus
+				if u.AddProfileOpen {
+					lbl = u.T("common.cancel")
+					icon = IconClose
+				}
+				if flatBtn(c, icon, lbl, u.AddProfileOpen, false).Clicked() {
+					u.AddProfileOpen = !u.AddProfileOpen
+				}
+			})
 		})
 
 		if u.AddProfileOpen {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(8).Children(func() {
+			ui.Divider(c)
+			ui.Column(c).FillWidth().Background(t.Surface).Padding(12, 14).Gap(8).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, u.T("profile.type_label")).FontSize(12).TextColor(pal.UI.TextMuted)
-					ui.Segmented(c, &u.AddProfileKind, u.T("profile.local"), u.T("profile.url"))
+					ui.Text(c, u.T("profile.type_label")).FontSize(12).TextColor(t.TextMuted)
+					flatSegmented(c, pal, &u.AddProfileKind, u.T("profile.local"), u.T("profile.url"))
 				})
 
 				renderFields := func() {
@@ -476,10 +435,10 @@ func (u *AppUI) renderProfilesCard(c *ui.Context, pal theme.Palette, isCompact b
 					ui.Column(c).FillWidth().Gap(8).Children(renderFields)
 				} else {
 					ui.Row(c).FillWidth().Gap(8).Children(func() {
-						ui.Box(c).Width(200).Children(func() {
+						ui.Box(c).Width(200).Shrink(0).Children(func() {
 							ui.TextInput(c, &u.AddProfileName).Placeholder(u.T("profile.name")).Label(u.T("profile.name"))
 						})
-						ui.Box(c).Grow(1).Children(func() {
+						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
 							ui.TextInput(c, &u.AddProfileSource).Placeholder(u.T("profile.source")).Label(u.T("profile.source"))
 						})
 					})
@@ -487,7 +446,7 @@ func (u *AppUI) renderProfilesCard(c *ui.Context, pal theme.Palette, isCompact b
 
 				ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
 					if u.AddProfileKind == 0 {
-						if ghostIconButton(c, pal, IconFolderOpen, u.T("core.browse"), false).Clicked() {
+						if flatBtn(c, IconFolderOpen, u.T("core.browse"), false, false).Clicked() {
 							win := u.Window()
 							title := u.T("pick.yaml_prompt")
 							go func() {
@@ -508,7 +467,7 @@ func (u *AppUI) renderProfilesCard(c *ui.Context, pal theme.Palette, isCompact b
 							}()
 						}
 					}
-					if ui.PrimaryButton(c, u.T("common.add")).Clicked() {
+					if ui.PrimaryButton(c, u.T("common.add")).Cursor(ui.CursorPointer).Clicked() {
 						name := strings.TrimSpace(u.AddProfileName)
 						src := strings.TrimSpace(u.AddProfileSource)
 						if name == "" || src == "" {
@@ -540,13 +499,18 @@ func (u *AppUI) renderProfilesCard(c *ui.Context, pal theme.Palette, isCompact b
 			})
 		}
 
+		ui.Divider(c)
+
 		if len(names) == 0 {
-			emptyState(c, pal, IconFileCode, u.T("profile.title"), u.T("error.profile_yaml_empty"))
+			emptyState(c, IconFileCode, u.T("profile.title"), u.T("error.profile_yaml_empty"))
 			return
 		}
 
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Column(c).FillWidth().Children(func() {
 			for i, name := range names {
+				if i > 0 {
+					ui.Divider(c)
+				}
 				p := cfg.Profiles[name]
 				active := name == cfg.Core.ActiveProfile
 				kindIcon := IconFileCode
@@ -558,187 +522,205 @@ func (u *AppUI) renderProfilesCard(c *ui.Context, pal theme.Palette, isCompact b
 					srcText = p.URL
 				}
 				profileName := name
-				cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, kindIcon).Size(16, 16).TextColor(pal.UI.Accent)
-						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, profileName).FontSize(13).FontWeight(600).TextColor(pal.UI.Text)
-								if active {
-									statusTag(c, u.T("profile.active_badge"), pal.Success, pal.Success.Alpha(0.14))
-								}
-							})
-							ui.Text(c, kindLabel+" · "+srcText).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap().Ellipsis("...")
+				ui.Row(c).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, kindIcon).Size(15, 15).TextColor(t.TextMuted).Shrink(0)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, profileName).FontSize(13).FontWeight(600).TextColor(t.Text).SingleLine().Ellipsis("...")
+							if active {
+								inlineTag(c, u.T("profile.active_badge"), t.Success, t.Success.Alpha(0.14))
+							}
 						})
-						if !active {
-							if ui.Button(c, u.T("profile.activate")).Clicked() {
-								go func() {
-									if err := u.App.Core.SwitchProfile(profileName); err != nil {
-										u.App.NotifyErr(err.Error())
-									} else {
-										u.App.NotifyOK(u.T("toast.switched_profile", "name", profileName))
-									}
-									u.Invalidate()
-								}()
-							}
-						}
-						if iconToggleButton(c, pal, IconTrash, false, pal.Danger, u.T("common.delete")).Clicked() {
-							next := cfg
-							delete(next.Profiles, profileName)
-							if next.Core.ActiveProfile == profileName {
-								next.Core.ActiveProfile = ""
-							}
-							_ = u.App.Core.SaveConfig(next)
-						}
+						ui.Text(c, kindLabel+" · "+srcText).FontSize(11).TextColor(t.TextMuted).SingleLine().Ellipsis("...")
 					})
+					if !active {
+						if ui.Button(c, u.T("profile.activate")).Cursor(ui.CursorPointer).Clicked() {
+							go func() {
+								if err := u.App.Core.SwitchProfile(profileName); err != nil {
+									u.App.NotifyErr(err.Error())
+								} else {
+									u.App.NotifyOK(u.T("toast.switched_profile", "name", profileName))
+								}
+								u.Invalidate()
+							}()
+						}
+					}
+					if iconBtn(c, IconTrash, 28, false, t.Danger, u.T("common.delete")).Clicked() {
+						next := cfg
+						delete(next.Profiles, profileName)
+						if next.Core.ActiveProfile == profileName {
+							next.Core.ActiveProfile = ""
+						}
+						_ = u.App.Core.SaveConfig(next)
+					}
 				}).Key(i)
 			}
 		})
 	})
 }
 
-func (u *AppUI) renderBackendsCard(c *ui.Context, pal theme.Palette, isCompact bool) {
+func (u *AppUI) renderBackendsPage(c *ui.Context, pal theme.Palette, isCompact bool) {
+	t := c.Theme()
+	pad := float32(20)
+	if isCompact {
+		pad = 14
+	}
+
 	statusByID := make(map[int64]int)
 	for i, st := range u.BackendStatuses {
 		statusByID[st.BackendID] = i
 	}
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Gap(10).Children(func() {
-		sectionHeader(c, pal, IconServer, u.T("backend.title"), func() {
-			lbl := u.T("backend.add_btn")
-			icon := IconPlus
-			if u.AddBackendOpen {
-				lbl = u.T("common.cancel")
-				icon = IconClose
-			}
-			if ghostIconButton(c, pal, icon, lbl, false).Clicked() {
-				u.AddBackendOpen = !u.AddBackendOpen
-			}
-		})
-
-		if u.AddBackendOpen {
-			cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Gap(8).Children(func() {
-				renderInputs := func() {
-					ui.TextInput(c, &u.AddBackendName).Placeholder(u.T("backend.name")).Label(u.T("backend.name"))
-					ui.TextInput(c, &u.AddBackendURL).Placeholder(u.T("backend.url_placeholder")).Label(u.T("backend.url"))
-					ui.TextInput(c, &u.AddBackendSecret).Placeholder(u.T("backend.secret")).Label(u.T("backend.secret"))
-				}
-				if isCompact {
-					ui.Column(c).FillWidth().Gap(8).Children(renderInputs)
-				} else {
-					ui.Row(c).FillWidth().Gap(8).Children(func() {
-						ui.Box(c).Width(160).Children(func() {
-							ui.TextInput(c, &u.AddBackendName).Placeholder(u.T("backend.name")).Label(u.T("backend.name"))
-						})
-						ui.Box(c).Grow(1).Children(func() {
-							ui.TextInput(c, &u.AddBackendURL).Placeholder(u.T("backend.url_placeholder")).Label(u.T("backend.url"))
-						})
-						ui.Box(c).Width(160).Children(func() {
-							ui.TextInput(c, &u.AddBackendSecret).Placeholder(u.T("backend.secret")).Label(u.T("backend.secret"))
+	ui.Scroll(c).Fill().TrackScroll(&u.MainScroll).Padding(pad, 24).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(820).Gap(16).Children(func() {
+				flatSection(c, u.T("backend.title"), "", func() {
+					ui.Row(c).FillWidth().Padding(10, 14).AlignItems(ui.Center).Children(func() {
+						sectionTitleRow(c, u.T("backend.title"), func() {
+							lbl := u.T("backend.add_btn")
+							icon := IconPlus
+							if u.AddBackendOpen {
+								lbl = u.T("common.cancel")
+								icon = IconClose
+							}
+							if flatBtn(c, icon, lbl, u.AddBackendOpen, false).Clicked() {
+								u.AddBackendOpen = !u.AddBackendOpen
+							}
 						})
 					})
-				}
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					if ui.PrimaryButton(c, u.T("common.add")).Clicked() {
-						name := strings.TrimSpace(u.AddBackendName)
-						rawURL := strings.TrimSpace(u.AddBackendURL)
-						sec := strings.TrimSpace(u.AddBackendSecret)
-						go func() {
-							if _, err := u.App.Store.CreateBackend(name, rawURL, sec, true); err != nil {
-								u.App.NotifyErr(err.Error())
+
+					if u.AddBackendOpen {
+						ui.Divider(c)
+						ui.Column(c).FillWidth().Background(t.Surface).Padding(12, 14).Gap(8).Children(func() {
+							renderInputs := func() {
+								ui.TextInput(c, &u.AddBackendName).Placeholder(u.T("backend.name")).Label(u.T("backend.name"))
+								ui.TextInput(c, &u.AddBackendURL).Placeholder(u.T("backend.url_placeholder")).Label(u.T("backend.url"))
+								ui.TextInput(c, &u.AddBackendSecret).Placeholder(u.T("backend.secret")).Label(u.T("backend.secret"))
+							}
+							if isCompact {
+								ui.Column(c).FillWidth().Gap(8).Children(renderInputs)
 							} else {
-								_ = u.App.Collector.ReloadBackends()
-								u.App.NotifyOK(u.T("toast.added_backend"))
-								u.RefreshBackendsAsync()
-								if win := u.Window(); win != nil && !win.IsDestroyed() {
-									win.Update(func() {
-										u.AddBackendName = ""
-										u.AddBackendURL = ""
-										u.AddBackendSecret = ""
-										u.AddBackendOpen = false
+								ui.Row(c).FillWidth().Gap(8).Children(func() {
+									ui.Box(c).Width(160).Shrink(0).Children(func() {
+										ui.TextInput(c, &u.AddBackendName).Placeholder(u.T("backend.name")).Label(u.T("backend.name"))
+									})
+									ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+										ui.TextInput(c, &u.AddBackendURL).Placeholder(u.T("backend.url_placeholder")).Label(u.T("backend.url"))
+									})
+									ui.Box(c).Width(160).Shrink(0).Children(func() {
+										ui.TextInput(c, &u.AddBackendSecret).Placeholder(u.T("backend.secret")).Label(u.T("backend.secret"))
+									})
+								})
+							}
+							ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+								if ui.PrimaryButton(c, u.T("common.add")).Cursor(ui.CursorPointer).Clicked() {
+									name := strings.TrimSpace(u.AddBackendName)
+									rawURL := strings.TrimSpace(u.AddBackendURL)
+									sec := strings.TrimSpace(u.AddBackendSecret)
+									go func() {
+										if _, err := u.App.Store.CreateBackend(name, rawURL, sec, true); err != nil {
+											u.App.NotifyErr(err.Error())
+										} else {
+											_ = u.App.Collector.ReloadBackends()
+											u.App.NotifyOK(u.T("toast.added_backend"))
+											u.RefreshBackendsAsync()
+											if win := u.Window(); win != nil && !win.IsDestroyed() {
+												win.Update(func() {
+													u.AddBackendName = ""
+													u.AddBackendURL = ""
+													u.AddBackendSecret = ""
+													u.AddBackendOpen = false
+												})
+											}
+										}
+										u.Invalidate()
+									}()
+								}
+							})
+						})
+					}
+
+					ui.Divider(c)
+
+					if len(u.BackendsCache) == 0 {
+						emptyState(c, IconServer, u.T("backend.title"), u.T("common.empty_hint"))
+						return
+					}
+
+					ui.Column(c).FillWidth().Children(func() {
+						for i, b := range u.BackendsCache {
+							if i > 0 {
+								ui.Divider(c)
+							}
+							rec := b
+							idx, hasSt := statusByID[rec.ID]
+							connected := hasSt && u.BackendStatuses[idx].Connected
+							dotCol := pal.TextDim
+							if connected {
+								dotCol = t.Success
+							}
+							sub := rec.URL
+							if hasSt && u.BackendStatuses[idx].MihomoVersion != "" {
+								sub += " · " + u.BackendStatuses[idx].MihomoVersion
+							}
+							isSelected := u.SelectedBackendID != nil && *u.SelectedBackendID == rec.ID
+
+							ui.Row(c).FillWidth().Padding(10, 14).Gap(10).AlignItems(ui.Center).Children(func() {
+								statusDot(c, dotCol)
+								ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, rec.Name).FontSize(13).FontWeight(600).TextColor(t.Text).SingleLine().Ellipsis("...")
+										if rec.IsManaged {
+											inlineTag(c, u.T("common.managed_core_badge"), t.Success, t.Success.Alpha(0.14))
+										}
+										if connected {
+											tr := strings.ToUpper(u.BackendStatuses[idx].Transport)
+											inlineTag(c, tr, t.TextMuted, t.Surface)
+										}
+									})
+									ui.Text(c, sub).FontSize(11).TextColor(t.TextMuted).SingleLine().Ellipsis("...")
+								})
+
+								if !isCompact && connected {
+									st := u.BackendStatuses[idx]
+									ui.Column(c).AlignItems(ui.End).Gap(1).Shrink(0).Children(func() {
+										ui.Text(c, "↓ "+format.FormatSpeed(st.DownloadSpeed)+" ↑ "+format.FormatSpeed(st.UploadSpeed)).
+											FontSize(11).FontFeatures("tnum").TextColor(t.Text).NoWrap()
+										ui.Text(c, fmt.Sprintf("%d %s", st.ActiveConnections, u.T("overview.kpi_active_connections"))).
+											FontSize(10.5).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
 									})
 								}
-							}
-							u.Invalidate()
-						}()
-					}
-				})
-			})
-		}
 
-		if len(u.BackendsCache) == 0 {
-			emptyState(c, pal, IconServer, u.T("backend.title"), u.T("common.empty_hint"))
-			return
-		}
-
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
-			for i, b := range u.BackendsCache {
-				rec := b
-				idx, hasSt := statusByID[rec.ID]
-				connected := hasSt && u.BackendStatuses[idx].Connected
-				dotCol := pal.UI.TextMuted
-				if connected {
-					dotCol = pal.Success
-				}
-				sub := rec.URL
-				if hasSt && u.BackendStatuses[idx].MihomoVersion != "" {
-					sub += " · " + u.BackendStatuses[idx].MihomoVersion
-				}
-				isSelected := u.SelectedBackendID != nil && *u.SelectedBackendID == rec.ID
-
-				cardBox(c, pal, 10).FillWidth().Background(pal.UI.Surface).Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Size(8, 8).Radius(4).Background(dotCol)
-						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, rec.Name).FontSize(13).FontWeight(600).TextColor(pal.UI.Text)
-								if rec.IsManaged {
-									statusTag(c, u.T("common.managed_core_badge"), pal.Success, pal.Success.Alpha(0.14))
+								chipLbl := u.T("backend.switch_view")
+								if isSelected {
+									chipLbl = u.T("backend.active_view")
 								}
-								if connected {
-									tr := strings.ToUpper(u.BackendStatuses[idx].Transport)
-									statusTag(c, tr, pal.Info, pal.Info.Alpha(0.14))
+								if flatBtn(c, nil, chipLbl, isSelected, false).Clicked() {
+									if isSelected {
+										u.SelectedBackendID = nil
+									} else {
+										cp := rec.ID
+										u.SelectedBackendID = &cp
+									}
+									u.TriggerOverviewQuery(true, isCompact)
 								}
-							})
-							ui.Text(c, sub).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap().Ellipsis("...")
-						})
 
-						if !isCompact && connected {
-							st := u.BackendStatuses[idx]
-							ui.Column(c).AlignItems(ui.End).Gap(1).Children(func() {
-								ui.Text(c, "↓ "+format.FormatSpeed(st.DownloadSpeed)+" ↑ "+format.FormatSpeed(st.UploadSpeed)).FontSize(11).TextColor(pal.UI.Text)
-								ui.Text(c, fmt.Sprintf("%d %s", st.ActiveConnections, u.T("overview.kpi_active_connections"))).FontSize(10).TextColor(pal.UI.TextMuted)
-							})
-						}
-
-						chipLbl := u.T("backend.switch_view")
-						if isSelected {
-							chipLbl = u.T("backend.active_view")
-						}
-						if filterChip(c, pal, chipLbl, isSelected).Clicked() {
-							if isSelected {
-								u.SelectedBackendID = nil
-							} else {
-								cp := rec.ID
-								u.SelectedBackendID = &cp
-							}
-							u.TriggerOverviewQuery(true, isCompact)
-						}
-
-						if !rec.IsManaged {
-							if iconToggleButton(c, pal, IconTrash, false, pal.Danger, u.T("common.delete")).Clicked() {
-								id := rec.ID
-								go func() {
-									_ = u.App.Store.DeleteBackend(id)
-									_ = u.App.Collector.ReloadBackends()
-									u.RefreshBackendsAsync()
-									u.Invalidate()
-								}()
-							}
+								if !rec.IsManaged {
+									if iconBtn(c, IconTrash, 28, false, t.Danger, u.T("common.delete")).Clicked() {
+										id := rec.ID
+										go func() {
+											_ = u.App.Store.DeleteBackend(id)
+											_ = u.App.Collector.ReloadBackends()
+											u.RefreshBackendsAsync()
+											u.Invalidate()
+										}()
+									}
+								}
+							}).Key(i)
 						}
 					})
-				}).Key(i)
-			}
+				})
+			})
 		})
 	})
 }

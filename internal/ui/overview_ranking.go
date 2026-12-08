@@ -30,182 +30,195 @@ func (u *AppUI) dimLabel(d storage.Dimension) string {
 	}
 }
 
-func (u *AppUI) dimIndex(d storage.Dimension) int {
-	switch d {
-	case storage.DimProcess:
-		return 0
-	case storage.DimHost:
-		return 1
-	case storage.DimOutbound:
-		return 2
-	case storage.DimRule:
-		return 3
-	case storage.DimSourceIP:
-		return 4
-	case storage.DimDNSMode:
-		return 5
-	default:
-		return 0
-	}
-}
-
-func (u *AppUI) renderOverviewRanking(c *ui.Context, pal theme.Palette, contentW float32, isNarrow, isCompact bool) {
-	if u.AnalyticsMode == 1 {
-		u.renderFlowMode(c, pal, isCompact)
-		return
-	}
-	u.renderRankingMode(c, pal, contentW, isNarrow, isCompact)
-}
-
-func (u *AppUI) renderFlowMode(c *ui.Context, pal theme.Palette, isCompact bool) {
+func (u *AppUI) renderFlowPage(c *ui.Context, pal theme.Palette, winW, winH float32, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
+	ov := u.AnalyticsSnap.Overview
 	showGrouping := u.FlowKindIdx == 2 || u.FlowKindIdx == 3
+	sankeyH := winH - 150
+	if sankeyH < 360 {
+		sankeyH = 360
+	} else if sankeyH > 620 {
+		sankeyH = 620
+	}
 
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		if ui.Segmented(c, &u.FlowKindIdx,
-			u.T("flow.proc_outbound"),
-			u.T("flow.rule_outbound"),
-			u.T("flow.proc_host"),
-			u.T("flow.outbound_host"),
-		).Label(u.T("explorer.view_flow")).Changed() {
-			u.TriggerOverviewQuery(true, isCompact)
-		}
-		ui.Spacer(c)
-		if showGrouping {
-			grp := cfg.Monitor.DomainGroupingEnabled
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				if ui.Switch(c, &grp).Label(u.T("overview.toggle_domain_grouping_short")).Changed() {
-					next := cfg
-					next.Monitor.DomainGroupingEnabled = grp
-					_ = u.App.Core.SaveConfig(next)
+	ui.Column(c).Fill().Children(func() {
+		// Top flat toolbar strip
+		ui.Row(c).
+			FillWidth().
+			Padding(10, 20).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(t.Border).
+			Gap(10).
+			AlignItems(ui.Center).
+			Wrap().
+			Shrink(0).
+			Children(func() {
+				if flatSegmented(c, pal, &u.FlowKindIdx,
+					u.T("flow.proc_outbound"),
+					u.T("flow.rule_outbound"),
+					u.T("flow.proc_host"),
+					u.T("flow.outbound_host"),
+				) {
 					u.TriggerOverviewQuery(true, isCompact)
 				}
-				ui.Text(c, u.T("overview.toggle_domain_grouping_short")).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap()
+				ui.Spacer(c)
+				if showGrouping {
+					grp := cfg.Monitor.DomainGroupingEnabled
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						if ui.Switch(c, &grp).Label(u.T("overview.toggle_domain_grouping_short")).Changed() {
+							next := cfg
+							next.Monitor.DomainGroupingEnabled = grp
+							_ = u.App.Core.SaveConfig(next)
+							u.TriggerOverviewQuery(true, isCompact)
+						}
+						ui.Text(c, u.T("overview.toggle_domain_grouping_short")).FontSize(12).TextColor(t.TextMuted).NoWrap()
+					})
+				}
+				ui.Text(c, u.T("common.total")+" "+format.FormatBytes(ov.TotalBytes)).
+					FontSize(12).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
 			})
-		}
-		if ui.Segmented(c, &u.AnalyticsMode, u.T("explorer.view_ranking"), u.T("explorer.view_flow")).Changed() {
-			u.TriggerOverviewQuery(true, isCompact)
-		}
-	})
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Children(func() {
-		renderFlowSankey(c, pal, u, u.AnalyticsSnap.FlowEdges, 440)
+		ui.Scroll(c).Grow(1).FillWidth().TrackScroll(&u.MainScroll).Padding(20, 24).Children(func() {
+			renderFlowSankey(c, pal, u, u.AnalyticsSnap.FlowEdges, sankeyH)
+		})
 	})
 }
 
-func (u *AppUI) renderRankingMode(c *ui.Context, pal theme.Palette, contentW float32, isNarrow, isCompact bool) {
+func (u *AppUI) renderExplorerPage(c *ui.Context, pal theme.Palette, winW, winH float32, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 	snap := u.AnalyticsSnap
 	curDim := u.analyticsDimension()
 
-	// Row 1: Dimension tabs + Mode switch
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		if ui.Tabs(c, &u.AnalyticsDimIdx,
-			u.T("explorer.dim_process"),
-			u.T("explorer.dim_host"),
-			u.T("explorer.dim_outbound"),
-			u.T("explorer.dim_rule"),
-			u.T("explorer.dim_source_ip"),
-			u.T("explorer.dim_dns_mode"),
-		).Changed() {
-			u.SelectedEntity = ""
-			u.TriggerOverviewQuery(true, isCompact)
-		}
-		ui.Spacer(c)
-		if ui.Segmented(c, &u.AnalyticsMode, u.T("explorer.view_ranking"), u.T("explorer.view_flow")).Changed() {
-			u.TriggerOverviewQuery(true, isCompact)
-		}
-	})
+	wsW := u.workspaceWidth(winW, isCompact)
+	isNarrow := isCompact || wsW < 740
 
-	// Row 2: Search + Metric + Scale + eTLD+1
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		sw := float32(200)
-		if isCompact {
-			sw = 145
-		}
-		if ui.TextInput(c, &u.SearchQuery).Width(sw).Placeholder(u.T("explorer.search_placeholder")).Label(u.T("explorer.search_placeholder")).Changed() {
-			u.RankingListState.ScrollTo(0, ui.Start)
-		}
+	listH := winH - 220
+	if listH < 320 {
+		listH = 320
+	}
 
-		if ui.Segmented(c, &u.RankingMetric,
-			u.T("overview.metric_both"),
-			u.T("overview.metric_download"),
-			u.T("overview.metric_upload"),
-		).Label(u.T("overview.metric_both")).Changed() {
-			switch u.RankingMetric {
-			case 1:
-				u.SortBy = storage.SortDownload
-			case 2:
-				u.SortBy = storage.SortUpload
-			default:
-				u.SortBy = storage.SortTotal
-			}
-			u.TriggerOverviewQuery(true, isCompact)
-		}
+	ui.Column(c).Fill().Children(func() {
+		// Sub-header bar: Dimensions + Search + Metric + Scale
+		ui.Column(c).
+			FillWidth().
+			Padding(4, 20, 8, 20).
+			BorderWidth(0, 0, 1, 0).
+			BorderColor(t.Border).
+			Gap(8).
+			Shrink(0).
+			Children(func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+						if flatTabs(c, &u.AnalyticsDimIdx,
+							u.T("explorer.dim_process"),
+							u.T("explorer.dim_host"),
+							u.T("explorer.dim_outbound"),
+							u.T("explorer.dim_rule"),
+							u.T("explorer.dim_source_ip"),
+							u.T("explorer.dim_dns_mode"),
+						) {
+							u.SelectedEntity = ""
+							u.TriggerOverviewQuery(true, isCompact)
+						}
+					})
+					if curDim == storage.DimHost {
+						grp := cfg.Monitor.DomainGroupingEnabled
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if ui.Switch(c, &grp).Label(u.T("overview.toggle_domain_grouping_short")).Changed() {
+								next := cfg
+								next.Monitor.DomainGroupingEnabled = grp
+								_ = u.App.Core.SaveConfig(next)
+								u.TriggerOverviewQuery(true, isCompact)
+							}
+							ui.Text(c, u.T("overview.toggle_domain_grouping_short")).FontSize(11.5).TextColor(t.TextMuted).NoWrap()
+						})
+					}
+				})
 
-		ui.Spacer(c)
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+					sw := float32(210)
+					if isCompact {
+						sw = 150
+					}
+					if ui.TextInput(c, &u.SearchQuery).Width(sw).Placeholder(u.T("explorer.search_placeholder")).Label(u.T("explorer.search_placeholder")).Changed() {
+						u.RankingListState.ScrollTo(0, ui.Start)
+					}
 
-		scaleIdx := 0
-		if u.ScaleBalanced {
-			scaleIdx = 1
-		}
-		if ui.Segmented(c, &scaleIdx, u.T("explorer.scale_linear"), u.T("explorer.scale_sqrt")).
-			Tooltip(u.T("explorer.scale_tooltip")).Changed() {
-			u.ScaleBalanced = scaleIdx == 1
-		}
+					if flatSegmented(c, pal, &u.RankingMetric,
+						u.T("overview.metric_both"),
+						u.T("overview.metric_download"),
+						u.T("overview.metric_upload"),
+					) {
+						switch u.RankingMetric {
+						case 1:
+							u.SortBy = storage.SortDownload
+						case 2:
+							u.SortBy = storage.SortUpload
+						default:
+							u.SortBy = storage.SortTotal
+						}
+						u.TriggerOverviewQuery(true, isCompact)
+					}
 
-		if curDim == storage.DimHost {
-			grp := cfg.Monitor.DomainGroupingEnabled
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				if ui.Switch(c, &grp).Label(u.T("overview.toggle_domain_grouping_short")).Changed() {
-					next := cfg
-					next.Monitor.DomainGroupingEnabled = grp
-					_ = u.App.Core.SaveConfig(next)
-					u.TriggerOverviewQuery(true, isCompact)
-				}
-				ui.Text(c, u.T("overview.toggle_domain_grouping_short")).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap()
+					ui.Spacer(c)
+
+					scaleIdx := 0
+					if u.ScaleBalanced {
+						scaleIdx = 1
+					}
+					ui.Box(c).Tooltip(u.T("explorer.scale_tooltip")).Children(func() {
+						if flatSegmented(c, pal, &scaleIdx, u.T("explorer.scale_linear"), u.T("explorer.scale_sqrt")) {
+							u.ScaleBalanced = scaleIdx == 1
+						}
+					})
+				})
 			})
-		}
-	})
 
-	// Client-side search filter
-	q := strings.ToLower(strings.TrimSpace(u.SearchQuery))
-	filtered := snap.Rows
-	if q != "" {
-		filtered = make([]storage.AggregatedRow, 0, len(snap.Rows))
-		for _, r := range snap.Rows {
-			if strings.Contains(strings.ToLower(r.Label), q) {
-				filtered = append(filtered, r)
+		q := strings.ToLower(strings.TrimSpace(u.SearchQuery))
+		filtered := snap.Rows
+		if q != "" {
+			filtered = make([]storage.AggregatedRow, 0, len(snap.Rows))
+			for _, r := range snap.Rows {
+				if strings.Contains(strings.ToLower(r.Label), q) {
+					filtered = append(filtered, r)
+				}
 			}
 		}
-	}
 
-	if isCompact || isNarrow {
-		if u.SelectedEntity != "" {
-			u.renderDrilldownCard(c, pal, snap, curDim, true, isCompact)
-		} else {
-			u.renderRankingTableCard(c, pal, filtered, isCompact)
+		if isNarrow {
+			ui.Scroll(c).Grow(1).FillWidth().TrackScroll(&u.MainScroll).Children(func() {
+				if u.SelectedEntity != "" {
+					u.renderInspectorSection(c, pal, snap, curDim, true, isCompact, listH)
+				} else {
+					u.renderRankingSection(c, pal, filtered, isCompact, listH)
+				}
+			})
+			return
 		}
-		return
-	}
 
-	inspW := contentW * 0.38
-	if inspW < 330 {
-		inspW = 330
-	} else if inspW > 460 {
-		inspW = 460
-	}
-	ui.Row(c).FillWidth().Gap(pal.Metrics.SectionGap).AlignItems(ui.Stretch).Children(func() {
-		ui.Box(c).Grow(1).Children(func() {
-			u.renderRankingTableCard(c, pal, filtered, isCompact)
-		})
-		ui.Box(c).Width(inspW).Children(func() {
-			u.renderDrilldownCard(c, pal, snap, curDim, false, isCompact)
+		inspectorW := wsW * 0.36
+		if inspectorW < 310 {
+			inspectorW = 310
+		} else if inspectorW > 410 {
+			inspectorW = 410
+		}
+
+		ui.Row(c).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
+			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				u.renderRankingSection(c, pal, filtered, isCompact, listH)
+			})
+			ui.Divider(c)
+			ui.Scroll(c).Width(inspectorW).Shrink(0).TrackScroll(&u.DrillScroll).Children(func() {
+				u.renderInspectorSection(c, pal, snap, curDim, false, isCompact, listH)
+			})
 		})
 	})
 }
 
-func (u *AppUI) renderRankingTableCard(c *ui.Context, pal theme.Palette, rows []storage.AggregatedRow, isCompact bool) {
+func (u *AppUI) renderRankingSection(c *ui.Context, pal theme.Palette, rows []storage.AggregatedRow, isCompact bool, listH float32) {
+	t := c.Theme()
 	var grand, top3 int64
 	var maxVal int64 = 1
 	for i, r := range rows {
@@ -228,29 +241,27 @@ func (u *AppUI) renderRankingTableCard(c *ui.Context, pal theme.Palette, rows []
 		top3Share = float64(top3) * 100 / float64(grand)
 	}
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Gap(8).Children(func() {
-		// Embedded composition strip + concentration summary
-		renderCompositionBar(c, pal, u, rows, u.SelectedEntity, 6)
+	ui.Column(c).FillWidth().Padding(14, 20).Gap(8).Children(func() {
+		renderCompositionBar(c, pal, u, rows, u.SelectedEntity, 4)
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("explorer.top3_concentration")+": "+format.FormatShare(top3Share)).FontSize(11).TextColor(pal.UI.TextMuted)
+			ui.Text(c, u.T("explorer.top3_concentration")+": "+format.FormatShare(top3Share)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).FontSize(11).TextColor(pal.UI.TextMuted)
+			ui.Text(c, u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 		})
 
 		if len(rows) == 0 {
-			emptyState(c, pal, IconTrophy, u.T("common.no_data"), u.T("common.empty_hint"))
+			emptyState(c, IconTrophy, u.T("common.no_data"), u.T("common.empty_hint"))
 			return
 		}
 
-		// Sortable header
 		sortBtn := func(label string, target storage.SortBy, w float32) {
 			active := u.SortBy == target
-			fg := pal.UI.TextMuted
+			fg := t.TextMuted
 			if active {
-				fg = pal.UI.Accent
+				fg = t.Accent
 				label = "↓ " + label
 			}
-			b := ui.ButtonBase(c).Width(w).Padding(3, 4).Children(func() {
+			b := ui.ButtonBase(c).Width(w).Height(22).Padding(0, 4).Shrink(0).Cursor(ui.CursorPointer).Children(func() {
 				ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(fg).TextAlign(ui.End).NoWrap()
 			})
 			if b.Clicked() {
@@ -267,21 +278,20 @@ func (u *AppUI) renderRankingTableCard(c *ui.Context, pal theme.Palette, rows []
 			}
 		}
 
-		ui.Row(c).FillWidth().Padding(4, 6).BorderWidth(0, 0, 1, 0).BorderColor(pal.UI.Border).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "#").FontSize(11).FontWeight(600).TextColor(pal.UI.TextMuted).Width(24)
-			ui.Text(c, u.T("explorer.col_name")).FontSize(11).FontWeight(600).TextColor(pal.UI.TextMuted).Grow(1)
+		ui.Row(c).FillWidth().Padding(4, 10).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "#").FontSize(11).FontWeight(600).TextColor(t.TextMuted).Width(22).Shrink(0)
+			ui.Text(c, u.T("explorer.col_name")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			if !isCompact {
-				sortBtn(u.T("common.download"), storage.SortDownload, 76)
-				sortBtn(u.T("common.upload"), storage.SortUpload, 76)
+				sortBtn(u.T("common.download"), storage.SortDownload, 72)
+				sortBtn(u.T("common.upload"), storage.SortUpload, 72)
 			}
-			sortBtn(u.T("common.total"), storage.SortTotal, 80)
+			sortBtn(u.T("common.total"), storage.SortTotal, 76)
 			if !isCompact {
-				sortBtn(u.T("explorer.col_hits"), storage.SortHits, 54)
+				sortBtn(u.T("explorer.col_hits"), storage.SortHits, 50)
 			}
-			ui.Text(c, u.T("explorer.col_share")).FontSize(11).FontWeight(600).TextColor(pal.UI.TextMuted).Width(48).TextAlign(ui.End)
+			ui.Text(c, u.T("explorer.col_share")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Width(44).TextAlign(ui.End).Shrink(0)
 		})
 
-		rowH := pal.Metrics.RankRowHeight
 		u.RankingListState.KeepOffset = true
 		u.RankingListState.Key = func(i int) any {
 			if i >= 0 && i < len(rows) {
@@ -303,20 +313,10 @@ func (u *AppUI) renderRankingTableCard(c *ui.Context, pal theme.Palette, rows []
 			if u.ScaleBalanced {
 				ratio = math.Sqrt(ratio)
 			}
-			barPct := float32(ratio * 100)
-			if barPct < 0 {
-				barPct = 0
-			} else if barPct > 100 {
-				barPct = 100
-			}
-
-			alpha := float32(0.13)
-			bg := ui.Transparent
-			border := ui.Transparent
-			if selected {
-				alpha = 0.22
-				bg = pal.ListActive
-				border = pal.ListActiveBorder
+			if ratio < 0 {
+				ratio = 0
+			} else if ratio > 1 {
+				ratio = 1
 			}
 
 			share := float64(0)
@@ -326,66 +326,83 @@ func (u *AppUI) renderRankingTableCard(c *ui.Context, pal theme.Palette, rows []
 
 			btn := ui.ButtonBase(c).
 				FillWidth().
-				Height(rowH).
-				MarginBottom(3).
-				Background(bg).
-				Border(1, border).
-				Radius(pal.RadiusBase).
-				Clip().
-				Children(func() {
-					ui.Box(c).Fill().Children(func() {
-						// Proportional background fill bar
-						if barPct > 0 {
-							ui.Row(c).WidthPercent(barPct).FillHeight().Children(func() {
-								if u.RankingMetric == 0 && r.Total > 0 {
-									dPct := float32(r.Download) * 100 / float32(r.Total)
-									if dPct > 0 {
-										ui.Box(c).WidthPercent(dPct).FillHeight().Background(pal.Chart[0].Alpha(alpha))
-									}
-									if dPct < 100 {
-										ui.Box(c).Grow(1).FillHeight().Background(pal.Chart[1].Alpha(alpha))
-									}
-								} else if u.RankingMetric == 2 {
-									ui.Box(c).Fill().Background(pal.Chart[1].Alpha(alpha))
-								} else {
-									ui.Box(c).Fill().Background(pal.Chart[0].Alpha(alpha))
-								}
-							})
-						}
+				Height(32).
+				MarginBottom(2).
+				Radius(6).
+				Cursor(ui.CursorPointer)
 
-						ui.Row(c).Fill().Padding(0, 6).Gap(6).AlignItems(ui.Center).Children(func() {
-							rankCol := pal.UI.TextMuted
-							if i < 3 {
-								rankCol = pal.Warning
+			btn.Draw(func(painter *ui.Painter, rect ui.Rect) {
+				if selected {
+					painter.Fill(rect, t.Accent.Alpha(0.12), 6)
+				} else if btn.Pressed() {
+					painter.Fill(rect, t.SurfacePressed, 6)
+				} else if btn.Hovered() {
+					painter.Fill(rect, t.SurfaceHover, 6)
+				}
+
+				fillW := rect.W * float32(ratio)
+				if fillW > 2 {
+					alpha := float32(0.09)
+					if selected {
+						alpha = 0.16
+					}
+					painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, 6, func() {
+						if u.RankingMetric == 0 && r.Total > 0 {
+							dFrac := float32(r.Download) / float32(r.Total)
+							dw := fillW * dFrac
+							if dw > 0 {
+								painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: dw, H: rect.H}, pal.Down.Alpha(alpha), 0)
 							}
-							ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(11).Bold().TextColor(rankCol).Width(24)
-							ui.Text(c, r.Label).FontSize(12).TextColor(pal.UI.Text).Grow(1).NoWrap().Ellipsis("...")
-							if !isCompact {
-								ui.Text(c, format.FormatBytes(r.Download)).FontSize(11).TextColor(pal.UI.TextMuted).Width(76).TextAlign(ui.End).NoWrap()
-								ui.Text(c, format.FormatBytes(r.Upload)).FontSize(11).TextColor(pal.UI.TextMuted).Width(76).TextAlign(ui.End).NoWrap()
+							if dw < fillW {
+								painter.Fill(ui.Rect{X: rect.X + dw, Y: rect.Y, W: fillW - dw, H: rect.H}, pal.Up.Alpha(alpha), 0)
 							}
-							ui.Text(c, format.FormatBytes(r.Total)).FontSize(12).FontWeight(600).TextColor(pal.UI.Text).Width(80).TextAlign(ui.End).NoWrap()
-							if !isCompact {
-								ui.Text(c, format.FormatCount(r.Count)).FontSize(11).TextColor(pal.UI.TextMuted).Width(54).TextAlign(ui.End).NoWrap()
-							}
-							ui.Text(c, format.FormatShare(share)).FontSize(11).TextColor(pal.UI.TextMuted).Width(48).TextAlign(ui.End).NoWrap()
-							ui.Icon(c, IconChevronRight).Size(12, 12).TextColor(pal.UI.TextMuted)
-						})
+						} else if u.RankingMetric == 2 {
+							painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Up.Alpha(alpha), 0)
+						} else {
+							painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Down.Alpha(alpha), 0)
+						}
 					})
+				}
+
+				if selected {
+					painter.Fill(ui.Rect{X: rect.X + 2, Y: rect.Y + 6, W: 2.5, H: rect.H - 12}, t.Accent, 1)
+				}
+			})
+
+			btn.Children(func() {
+				ui.Row(c).Fill().Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(22).Shrink(0)
+					lbl := ui.Text(c, r.Label).FontSize(12.5).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
+					if selected {
+						lbl.FontWeight(600).TextColor(t.Accent)
+					} else {
+						lbl.TextColor(t.Text)
+					}
+					if !isCompact {
+						ui.Text(c, format.FormatBytes(r.Download)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(72).TextAlign(ui.End).NoWrap().Shrink(0)
+						ui.Text(c, format.FormatBytes(r.Upload)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(72).TextAlign(ui.End).NoWrap().Shrink(0)
+					}
+					ui.Text(c, format.FormatBytes(r.Total)).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(t.Text).Width(76).TextAlign(ui.End).NoWrap().Shrink(0)
+					if !isCompact {
+						ui.Text(c, format.FormatCount(r.Count)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(50).TextAlign(ui.End).NoWrap().Shrink(0)
+					}
+					ui.Text(c, format.FormatShare(share)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(44).TextAlign(ui.End).NoWrap().Shrink(0)
 				})
+			})
 			if btn.Clicked() {
 				u.SelectedEntity = r.Label
 				u.EntityHoverIdx = -1
 				u.TriggerOverviewQuery(true, isCompact)
 			}
-		}).FillWidth().Height(420)
+		}).FillWidth().Height(listH)
 	})
 }
 
-func (u *AppUI) renderDrilldownCard(c *ui.Context, pal theme.Palette, snap storage.OverviewAnalyticsSnapshot, parentDim storage.Dimension, showBack bool, isCompact bool) {
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Gap(10).Children(func() {
+func (u *AppUI) renderInspectorSection(c *ui.Context, pal theme.Palette, snap storage.OverviewAnalyticsSnapshot, parentDim storage.Dimension, showBack bool, isCompact bool, panelH float32) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Padding(16, 20).Gap(10).Children(func() {
 		if u.SelectedEntity == "" {
-			emptyState(c, pal, IconCompass, u.T("explorer.substats_title"), u.T("explorer.select_item_hint"))
+			emptyState(c, IconCompass, u.T("explorer.substats_title"), u.T("explorer.select_item_hint"))
 			return
 		}
 
@@ -398,41 +415,40 @@ func (u *AppUI) renderDrilldownCard(c *ui.Context, pal theme.Palette, snap stora
 			}
 		}
 
-		// Header
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			if showBack {
-				backBtn := ghostIconButton(c, pal, IconArrowLeft, u.T("explorer.back_to_list"), false)
-				if backBtn.Clicked() {
+				if flatBtn(c, IconArrowLeft, u.T("explorer.back_to_list"), false, false).Clicked() {
 					u.SelectedEntity = ""
 					u.TriggerOverviewQuery(true, isCompact)
 					return
 				}
 			}
-			statusTag(c, u.dimLabel(parentDim), pal.UI.TextMuted, pal.UI.Surface)
-			statusTag(c, fmt.Sprintf("%d %s", len(snap.Substats), u.T("explorer.items_suffix")), pal.UI.TextMuted, pal.UI.Surface)
+			inlineTag(c, u.dimLabel(parentDim), t.TextMuted, t.Surface)
+			inlineTag(c, fmt.Sprintf("%d %s", len(snap.Substats), u.T("explorer.items_suffix")), t.TextMuted, t.Surface)
 			ui.Spacer(c)
 			if selRow != nil && grand > 0 {
 				share := float64(selRow.Total) * 100 / float64(grand)
-				statusTag(c, format.FormatShare(share), pal.UI.Accent, pal.UI.Accent.Alpha(0.14))
+				inlineTag(c, format.FormatShare(share), t.Accent, t.Accent.Alpha(0.12))
 			}
 			if !showBack {
-				if iconToggleButton(c, pal, IconClose, false, pal.UI.TextMuted, u.T("common.cancel")).Clicked() {
+				if iconBtn(c, IconClose, 24, false, t.TextMuted, u.T("common.cancel")).Clicked() {
 					u.SelectedEntity = ""
 					u.TriggerOverviewQuery(true, isCompact)
 				}
 			}
 		})
 
-		ui.Text(c, u.SelectedEntity).FontSize(14).Bold().TextColor(pal.UI.Text).NoWrap().Ellipsis("...")
+		ui.Text(c, u.SelectedEntity).FontSize(14).FontWeight(600).TextColor(t.Text).SingleLine().Ellipsis("...")
 
 		if selRow != nil {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Column(c).FillWidth().Gap(5).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Text(c, format.FormatBytes(selRow.Total)).FontSize(13).Bold().TextColor(pal.UI.Text)
+					ui.Text(c, format.FormatBytes(selRow.Total)).FontSize(13).FontWeight(600).FontFeatures("tnum").TextColor(t.Text)
 					ui.Spacer(c)
-					ui.Text(c, "↓ "+format.FormatBytes(selRow.Download)+" · ↑ "+format.FormatBytes(selRow.Upload)).FontSize(11).TextColor(pal.UI.TextMuted)
+					ui.Text(c, "↓ "+format.FormatBytes(selRow.Download)+" · ↑ "+format.FormatBytes(selRow.Upload)).
+						FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 				})
-				ratioBar(c, pal, selRow.Download, selRow.Upload, 4)
+				ratioBar(c, pal, selRow.Download, selRow.Upload, 3.5)
 			})
 		}
 
@@ -449,69 +465,70 @@ func (u *AppUI) renderDrilldownCard(c *ui.Context, pal theme.Palette, snap stora
 				tss[i] = pt.Timestamp
 			}
 			daily := n >= 2 && snap.EntityTrend[1].Timestamp-snap.EntityTrend[0].Timestamp >= storage.DailyBucketMs
-			ui.Column(c).FillWidth().Gap(4).Padding(8).Background(pal.UI.Surface).Radius(pal.RadiusBase).Children(func() {
-				ui.Text(c, u.T("explorer.entity_trend")).FontSize(11).FontWeight(600).TextColor(pal.UI.TextMuted)
-				renderSparkline(c, pal, u, xs, downs, ups, tss, daily, 72, true, &u.EntityHoverIdx)
+			ui.Column(c).FillWidth().Gap(4).Padding(10).Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
+				ui.Text(c, u.T("explorer.entity_trend")).FontSize(11).FontWeight(600).TextColor(t.TextMuted)
+				renderSparklineSeries(c, pal, u, xs, downs, ups, tss, daily, 64, true, &u.EntityHoverIdx)
 			})
 		}
 
 		ui.Divider(c)
 
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Text(c, u.T("explorer.substats_title")).FontSize(12).Bold().TextColor(pal.UI.Text)
+			ui.Text(c, u.T("explorer.substats_title")).FontSize(12).FontWeight(600).TextColor(t.Text)
 			ui.Spacer(c)
-			for _, d := range snap.AvailableDrillDims {
-				lbl := u.dimLabel(d)
-				if parentDim == storage.DimHost && d == storage.DimHost {
-					lbl = u.T("explorer.subdomains")
+			if len(snap.AvailableDrillDims) > 0 {
+				dimLabels := make([]string, len(snap.AvailableDrillDims))
+				curIdx := 0
+				for idx, d := range snap.AvailableDrillDims {
+					lbl := u.dimLabel(d)
+					if parentDim == storage.DimHost && d == storage.DimHost {
+						lbl = u.T("explorer.subdomains")
+					}
+					dimLabels[idx] = lbl
+					if snap.ActiveDrillDim == d {
+						curIdx = idx
+					}
 				}
-				chip := filterChip(c, pal, lbl, snap.ActiveDrillDim == d)
-				if chip.Clicked() {
-					u.DrillDim = d
+				if flatSegmented(c, pal, &curIdx, dimLabels...) && curIdx >= 0 && curIdx < len(snap.AvailableDrillDims) {
+					u.DrillDim = snap.AvailableDrillDims[curIdx]
 					u.TriggerOverviewQuery(true, isCompact)
 				}
 			}
 		})
 
-		renderCompositionBar(c, pal, u, snap.Substats, "", 5)
+		renderCompositionBar(c, pal, u, snap.Substats, "", 4)
 
 		if len(snap.Substats) == 0 {
-			emptyState(c, pal, IconLayers, u.T("common.no_data"), "")
+			emptyState(c, IconLayers, u.T("common.no_data"), "")
 			return
 		}
 
+		var maxSub int64 = 1
 		var subTotal int64
 		for _, s := range snap.Substats {
 			subTotal += s.Total
+			if s.Total > maxSub {
+				maxSub = s.Total
+			}
 		}
 		if subTotal <= 0 {
 			subTotal = 1
 		}
 
-		ui.Scroll(c).FillWidth().MaxHeight(240).TrackScroll(&u.DrillScroll).Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				for i, r := range snap.Substats {
-					share := format.FormatShare(float64(r.Total) * 100 / float64(subTotal))
-					canPivot := snap.ActiveDrillDim != parentDim
-					lbl := r.Label
-					btn := ui.ButtonBase(c).FillWidth().Padding(5, 8).Radius(pal.RadiusBase).Background(pal.UI.Surface).Children(func() {
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, lbl).FontSize(12).TextColor(pal.UI.Text).Grow(1).NoWrap().Ellipsis("...")
-							ui.Text(c, format.FormatBytes(r.Total)).FontSize(11).FontWeight(600).TextColor(pal.UI.Text).NoWrap()
-							ui.Text(c, share).FontSize(11).TextColor(pal.UI.TextMuted).Width(42).TextAlign(ui.End).NoWrap()
-							if canPivot {
-								ui.Icon(c, IconArrowRight).Size(12, 12).TextColor(pal.UI.Accent)
-							}
-						})
-					}).Key(i)
-					if btn.Clicked() && canPivot {
-						u.AnalyticsDimIdx = u.dimIndex(snap.ActiveDrillDim)
-						u.SelectedEntity = lbl
-						u.EntityHoverIdx = -1
-						u.TriggerOverviewQuery(true, isCompact)
-					}
-				}
-			})
+		ui.Column(c).FillWidth().Gap(3).Children(func() {
+			for i, sub := range snap.Substats {
+				pct := float64(sub.Total) * 100 / float64(subTotal)
+				proportionalRow(
+					c,
+					i+1,
+					sub.Label,
+					format.FormatBytes(sub.Total),
+					format.FormatShare(pct),
+					float32(sub.Total)/float32(maxSub),
+					pal.Down,
+					false,
+				).Key(i)
+			}
 		})
 	})
 }

@@ -73,6 +73,7 @@ func main() {
 		tunOn := snap.TunEnabled != nil && *snap.TunEnabled
 		return tray.RenderState{
 			Locale:              loc,
+			UiConfig:            c.Ui,
 			CoreRunning:         snap.Running,
 			ProxyEnabled:        snap.ProxyEnabled,
 			TunEnabled:          tunOn,
@@ -106,13 +107,16 @@ func main() {
 		}
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:         config.AppName,
-			Width:         1180,
-			Height:        760,
-			MinWidth:      390,
-			MinHeight:     580,
-			TitleBarStyle: mygo.TitleBarHidden,
-			Content:       ui.View(uiState.Render),
+			Title:          config.AppName,
+			Width:          1200,
+			Height:         780,
+			MinWidth:       460,
+			MinHeight:      580,
+			TitleBarStyle:  mygo.TitleBarHidden,
+			TitleBarHeight: 44,
+			Transparent:    true,
+			Vibrancy:       mygo.VibrancyMica,
+			Content:        ui.View(uiState.Render),
 		})
 		if runtime.GOOS != "darwin" {
 			if icon := tray.LogoPNG(64); len(icon) > 0 {
@@ -153,6 +157,9 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
+		mygo.App.SetLanguages("zh-Hans", "en")
+		uiState.SyncMyGoLocale()
+
 		attempts := 1
 		if mode == launchAutostart {
 			attempts = 6

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/assets"
+	"github.com/tom2almighty/mipulse/internal/config"
 	"github.com/tom2almighty/mipulse/internal/format"
 	"github.com/tom2almighty/mipulse/internal/i18n"
 )
@@ -26,6 +27,7 @@ const (
 
 type RenderState struct {
 	Locale              string
+	UiConfig            config.UiConfig
 	CoreRunning         bool
 	ProxyEnabled        bool
 	TunEnabled          bool
@@ -86,11 +88,15 @@ type Controller struct {
 	icons    map[IconState][]byte
 
 	mu         sync.Mutex
+	curState   RenderState
 	curIcon    IconState
 	hasIcon    bool
 	curTooltip string
 	curMenuKey *menuKey
 	curMenu    *mygo.Menu
+	flyout     *mygo.Window
+	subFlyout  *mygo.Window
+	subKind    string
 }
 
 func rasterizeSVGToPNG(svgBytes []byte, size int) []byte {
@@ -123,6 +129,7 @@ func New(initial RenderState, h Handlers) (*Controller, error) {
 	c := &Controller{
 		handlers: h,
 		icons:    icons,
+		curState: initial,
 	}
 	initMenu := c.buildMenu(initial)
 	c.curMenu = initMenu
@@ -148,25 +155,20 @@ func New(initial RenderState, h Handlers) (*Controller, error) {
 
 	if runtime.GOOS != "linux" {
 		t.OnClick(func() {
+			c.closeFlyout()
 			if c.handlers.OnOpenWindow != nil {
 				c.handlers.OnOpenWindow()
 			}
 		})
 		t.OnRightClick(func() {
-			c.mu.Lock()
-			m := c.curMenu
-			c.mu.Unlock()
-			if m != nil {
-				t.SetMenu(m)
-				t.PopUpMenu()
-				t.SetMenu(nil)
-			}
+			c.toggleFlyout()
 		})
 	}
 	return c, nil
 }
 
 func (c *Controller) Destroy() {
+	c.closeFlyout()
 	if c.tray != nil {
 		c.tray.Destroy()
 	}
@@ -197,8 +199,12 @@ func (c *Controller) Update(s RenderState) {
 
 	var updateIcon, updateTip, updateMenu bool
 	var rebuiltMenu *mygo.Menu
+	var flyout, subFlyout *mygo.Window
 
 	c.mu.Lock()
+	c.curState = s
+	flyout = c.flyout
+	subFlyout = c.subFlyout
 	if !c.hasIcon || c.curIcon != nextIcon {
 		c.curIcon = nextIcon
 		c.hasIcon = true
@@ -210,9 +216,11 @@ func (c *Controller) Update(s RenderState) {
 	}
 	if c.curMenuKey == nil || !reflect.DeepEqual(*c.curMenuKey, nextKey) {
 		c.curMenuKey = &nextKey
-		rebuiltMenu = c.buildMenu(s)
-		c.curMenu = rebuiltMenu
-		updateMenu = true
+		if runtime.GOOS == "linux" {
+			rebuiltMenu = c.buildMenu(s)
+			c.curMenu = rebuiltMenu
+			updateMenu = true
+		}
 	}
 	c.mu.Unlock()
 
@@ -226,6 +234,12 @@ func (c *Controller) Update(s RenderState) {
 	}
 	if updateMenu && runtime.GOOS == "linux" {
 		c.tray.SetMenu(rebuiltMenu)
+	}
+	if flyout != nil && !flyout.IsDestroyed() {
+		flyout.Invalidate()
+	}
+	if subFlyout != nil && !subFlyout.IsDestroyed() {
+		subFlyout.Invalidate()
 	}
 }
 

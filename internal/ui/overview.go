@@ -5,56 +5,42 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/format"
-	"github.com/tom2almighty/mipulse/internal/storage"
 	"github.com/tom2almighty/mipulse/internal/theme"
 )
 
-func (u *AppUI) renderOverviewPage(c *ui.Context, pal theme.Palette, winW, winH float32, isCompact bool) {
-	pad := pal.Metrics.PagePad
-	contentW := winW - pad*2
-	isNarrow := isCompact || contentW < 740
-
-	ui.Scroll(c).Fill().TrackScroll(&u.MainScroll).Padding(pad).Children(func() {
-		ui.Column(c).FillWidth().Gap(pal.Metrics.SectionGap).Children(func() {
-			u.renderOverviewHeader(c, pal, isCompact)
-			u.renderOverviewFilterBar(c, pal, isCompact)
-			u.renderHeroKPIStrip(c, pal, isCompact)
-
-			if u.OverviewSubTab == 0 {
-				u.renderOverviewTrends(c, pal, contentW, winH, isNarrow, isCompact)
-			} else {
-				u.renderOverviewRanking(c, pal, contentW, isNarrow, isCompact)
-			}
-		})
-	})
-}
-
-func (u *AppUI) renderOverviewHeader(c *ui.Context, pal theme.Palette, isCompact bool) {
-	scopeLabel := u.T("common.all_backends")
-	if u.SelectedBackendID != nil {
-		for _, st := range u.BackendStatuses {
-			if st.BackendID == *u.SelectedBackendID {
-				scopeLabel = st.Name
-				break
-			}
-		}
+func (u *AppUI) workspaceWidth(winW float32, isCompact bool) float32 {
+	var side float32 = 205
+	if u.SidebarCollapsed || isCompact {
+		side = 53
 	}
-
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, u.T("nav.overview")).FontSize(pal.Metrics.PageTitleSize).Bold().TextColor(pal.UI.Text)
-			statusTag(c, scopeLabel, pal.UI.TextMuted, pal.UI.Surface)
-		})
-		ui.Spacer(c)
-
-		if ui.Segmented(c, &u.OverviewSubTab, u.T("overview.tab_trend"), u.T("overview.tab_analytics")).
-			Label(u.T("nav.overview")).Changed() {
-			u.TriggerOverviewQuery(true, isCompact)
-		}
-	})
+	w := winW - side
+	if w < 280 {
+		return 280
+	}
+	return w
 }
 
-func (u *AppUI) renderOverviewFilterBar(c *ui.Context, pal theme.Palette, isCompact bool) {
+func (u *AppUI) renderMonitorSubToolbar(c *ui.Context, pal theme.Palette, wsW float32, isCompact bool) {
+	t := c.Theme()
+	ui.Row(c).
+		FillWidth().
+		Padding(6, 16).
+		Background(t.Background).
+		AlignItems(ui.Center).
+		Gap(8).
+		Wrap().
+		Shrink(0).
+		Children(func() {
+			u.renderMonitorFilterControls(c, pal, wsW, false, isCompact)
+		})
+}
+
+func (u *AppUI) renderMonitorHeaderFilters(c *ui.Context, pal theme.Palette, wsW float32, isCompact bool) {
+	u.renderMonitorFilterControls(c, pal, wsW, true, isCompact)
+}
+
+func (u *AppUI) renderMonitorFilterControls(c *ui.Context, pal theme.Palette, wsW float32, showRefresh bool, isCompact bool) {
+	t := c.Theme()
 	cfg := u.App.Core.Config()
 
 	rangeTabs := []struct {
@@ -67,7 +53,6 @@ func (u *AppUI) renderOverviewFilterBar(c *ui.Context, pal theme.Palette, isComp
 		{Range30D, "range.d30"},
 		{RangeAll, "range.all"},
 	}
-
 	rangeIdx := -1
 	if u.Range != RangeCustom {
 		for i, rt := range rangeTabs {
@@ -78,40 +63,49 @@ func (u *AppUI) renderOverviewFilterBar(c *ui.Context, pal theme.Palette, isComp
 		}
 	}
 
-	dnsLabels := []string{
-		u.T("dns.all"),
-		u.T("dns.fakeip"),
-		u.T("dns.unresolved"),
-		u.T("dns.normal"),
-	}
-	dnsValues := []string{"", "fake-ip", "fake-ip-unresolved", "normal"}
-	curDNSLabel := dnsLabels[0]
-	for i, v := range dnsValues {
-		if v == u.DNSFilter {
-			curDNSLabel = dnsLabels[i]
-			break
-		}
-	}
-
-	rangeLabel := u.T("range.custom_placeholder")
-	if u.Range == RangeCustom && (u.CustomStartStr != "" || u.CustomEndStr != "") {
-		rangeLabel = u.CustomStartStr + " → " + u.CustomEndStr
-	}
-
-	renderLeft := func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Row(c).Background(pal.UI.Surface).Border(1, pal.UI.Border).Radius(pal.RadiusBase).Padding(2).Gap(2).Children(func() {
+	ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Shrink(0).Children(func() {
+		// Compact range switcher
+		ui.Row(c).
+			Height(28).
+			Background(t.Surface).
+			Border(1, t.Border.Alpha(0.75)).
+			Radius(7).
+			Padding(2.5).
+			Gap(2).
+			AlignItems(ui.Center).
+			Children(func() {
 				for i, rt := range rangeTabs {
 					active := rangeIdx == i
-					bg := ui.Transparent
-					fg := pal.UI.TextMuted
+					btn := ui.ButtonBase(c).
+						Height(23).
+						Radius(5).
+						Padding(0, 9).
+						Center().
+						Cursor(ui.CursorPointer).
+						Key(i)
+
 					if active {
-						bg = pal.UI.Accent
-						fg = pal.UI.AccentText
+						btn.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.12))
 					}
-					btn := ui.ButtonBase(c).Background(bg).Radius(pal.RadiusBase-1).Padding(3, 9).Children(func() {
-						ui.Text(c, u.T(rt.key)).FontSize(12).FontWeight(600).TextColor(fg).NoWrap()
-					}).Key(i)
+					btn.Draw(func(painter *ui.Painter, r ui.Rect) {
+						if active {
+							painter.Fill(r, pal.SegmentThumb, 5)
+						} else if btn.Hovered() {
+							painter.Fill(r, t.SurfaceHover.Alpha(0.7), 5)
+						}
+					})
+
+					fg := t.TextMuted
+					fw := 500
+					if active {
+						fg = t.Text
+						fw = 600
+					} else if btn.Hovered() {
+						fg = t.Text
+					}
+					btn.Children(func() {
+						ui.Text(c, u.T(rt.key)).FontSize(11.5).FontWeight(fw).TextColor(fg).NoWrap()
+					})
 					if btn.Clicked() {
 						u.Range = rt.r
 						u.CustomStartStr = ""
@@ -122,183 +116,233 @@ func (u *AppUI) renderOverviewFilterBar(c *ui.Context, pal theme.Palette, isComp
 				}
 			})
 
-			dateBtn := ghostIconButton(c, pal, IconCalendar, rangeLabel, false)
-			if dateBtn.Clicked() {
-				u.CustomRangeOpen = !u.CustomRangeOpen
+		var dateBtn ui.Element
+		if u.Range == RangeCustom && (u.CustomStartStr != "" || u.CustomEndStr != "") {
+			lbl := fmt.Sprintf("%s → %s", u.CustomStartDate.Format("01-02"), u.CustomEndDate.Format("01-02"))
+			dateBtn = flatBtn(c, IconCalendar, lbl, true, false)
+		} else {
+			dateBtn = iconBtn(c, IconCalendar, 28, false, t.Accent, u.T("range.custom_placeholder"))
+		}
+		if dateBtn.Clicked() {
+			u.CustomRangeOpen = !u.CustomRangeOpen
+			if u.CustomRangeOpen {
+				u.CustomDateStep = 0
 			}
-			ui.Popover(c, dateBtn, &u.CustomRangeOpen, func() {
-				ui.Column(c).Width(240).Padding(10).Gap(8).Children(func() {
-					ui.Text(c, u.T("range.custom_placeholder")).FontSize(12).Bold().TextColor(pal.UI.Text)
-					ui.TextInput(c, &u.CustomStartStr).Placeholder("YYYY-MM-DD").Label("Start")
-					ui.TextInput(c, &u.CustomEndStr).Placeholder("YYYY-MM-DD").Label("End")
-					ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Children(func() {
-						if ui.Button(c, u.T("common.cancel")).Clicked() {
-							u.CustomStartStr = ""
-							u.CustomEndStr = ""
-							if u.Range == RangeCustom {
-								u.Range = Range24H
-							}
-							u.CustomRangeOpen = false
-							u.TriggerOverviewQuery(true, isCompact)
+		}
+		ui.Popover(c, dateBtn, &u.CustomRangeOpen, func() {
+			ui.Column(c).Padding(10).Gap(10).Children(func() {
+				renderSlot := func(title, val string, step int) {
+					activeSlot := u.CustomDateStep == step
+					borderCol := t.Border
+					bgCol := t.Surface
+					if activeSlot {
+						borderCol = t.Accent
+						bgCol = t.Accent.Alpha(0.08)
+					}
+					slot := ui.ButtonBase(c).
+						Grow(1).
+						Padding(5, 8).
+						Background(bgCol).
+						Border(1, borderCol).
+						Radius(6).
+						Cursor(ui.CursorPointer).
+						Children(func() {
+							ui.Column(c).Gap(1).Children(func() {
+								ui.Text(c, title).FontSize(10).TextColor(t.TextMuted).NoWrap()
+								ui.Text(c, val).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(t.Text).NoWrap()
+							})
+						})
+					if slot.Clicked() {
+						u.CustomDateStep = step
+					}
+				}
+
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					renderSlot(u.T("range.start_date"), u.CustomStartDate.Format("2006-01-02"), 0)
+					ui.Text(c, "→").FontSize(11).TextColor(t.TextMuted)
+					renderSlot(u.T("range.end_date"), u.CustomEndDate.Format("2006-01-02"), 1)
+				})
+
+				activePtr := &u.CustomStartDate
+				if u.CustomDateStep == 1 {
+					activePtr = &u.CustomEndDate
+				}
+				if ui.Calendar(c, activePtr).Browse().Changed() {
+					if u.CustomDateStep == 0 {
+						if u.CustomStartDate.After(u.CustomEndDate) {
+							u.CustomEndDate = u.CustomStartDate
 						}
-						if ui.PrimaryButton(c, u.T("common.apply")).Clicked() {
-							if _, _, err := storage.ParseDateRangeMs(u.CustomStartStr, u.CustomEndStr); err != nil {
-								u.App.NotifyErr(err.Error())
-							} else if u.CustomStartStr != "" || u.CustomEndStr != "" {
-								u.Range = RangeCustom
-								u.CustomRangeOpen = false
-								u.TriggerOverviewQuery(true, isCompact)
-							}
+						u.CustomDateStep = 1
+					} else if u.CustomEndDate.Before(u.CustomStartDate) {
+						u.CustomStartDate = u.CustomEndDate
+					}
+				}
+
+				ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Children(func() {
+					if ui.Button(c, u.T("common.cancel")).Cursor(ui.CursorPointer).Clicked() {
+						u.CustomStartStr = ""
+						u.CustomEndStr = ""
+						if u.Range == RangeCustom {
+							u.Range = Range24H
 						}
-					})
+						u.CustomRangeOpen = false
+						u.TriggerOverviewQuery(true, isCompact)
+					}
+					if ui.PrimaryButton(c, u.T("common.apply")).Cursor(ui.CursorPointer).Clicked() {
+						u.CustomStartStr = u.CustomStartDate.Format("2006-01-02")
+						u.CustomEndStr = u.CustomEndDate.Format("2006-01-02")
+						u.Range = RangeCustom
+						u.CustomRangeOpen = false
+						u.TriggerOverviewQuery(true, isCompact)
+					}
 				})
 			})
 		})
-	}
 
-	renderRight := func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			w := float32(126)
-			if isCompact {
-				w = 112
+		dnsLabels := []string{
+			u.T("dns.all"),
+			u.T("dns.fakeip"),
+			u.T("dns.unresolved"),
+			u.T("dns.normal"),
+		}
+		dnsValues := []string{"", "fake-ip", "fake-ip-unresolved", "normal"}
+		curDNSLabel := dnsLabels[0]
+		for i, v := range dnsValues {
+			if v == u.DNSFilter {
+				curDNSLabel = dnsLabels[i]
+				break
 			}
-			sel := ui.Select(c, &curDNSLabel, dnsLabels).Width(w).Label(u.T("dns.all"))
-			if sel.Changed() {
-				for i, lbl := range dnsLabels {
-					if lbl == curDNSLabel {
-						u.DNSFilter = dnsValues[i]
-						break
-					}
+		}
+		sel := ui.Select(c, &curDNSLabel, dnsLabels).Width(104).Label(u.T("dns.all"))
+		if sel.Changed() {
+			for i, lbl := range dnsLabels {
+				if lbl == curDNSLabel {
+					u.DNSFilter = dnsValues[i]
+					break
 				}
+			}
+			u.TriggerOverviewQuery(true, isCompact)
+		}
+
+		// Native Switch for Hide DIRECT
+		hideDirect := cfg.Monitor.FilterDirectTraffic
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Tooltip(u.T("overview.filter_hide_direct")).Children(func() {
+			if ui.Switch(c, &hideDirect).Label(u.T("overview.filter_hide_direct")).Changed() {
+				next := cfg
+				next.Monitor.FilterDirectTraffic = hideDirect
+				_ = u.App.Core.SaveConfig(next)
 				u.TriggerOverviewQuery(true, isCompact)
 			}
+			ui.Text(c, u.T("overview.filter_hide_direct")).FontSize(12).TextColor(t.TextMuted).NoWrap()
+		})
 
-			hideDirect := cfg.Monitor.FilterDirectTraffic
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				if ui.Switch(c, &hideDirect).Label(u.T("overview.filter_hide_direct")).Changed() {
-					next := cfg
-					next.Monitor.FilterDirectTraffic = hideDirect
-					_ = u.App.Core.SaveConfig(next)
-					u.TriggerOverviewQuery(true, isCompact)
-				}
-				ui.Text(c, u.T("overview.filter_hide_direct")).FontSize(12).TextColor(pal.UI.TextMuted).NoWrap()
-			})
-		})
-	}
-
-	if isCompact {
-		ui.Column(c).FillWidth().Gap(8).Children(func() {
-			renderLeft()
-			renderRight()
-		})
-	} else {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			renderLeft()
-			ui.Spacer(c)
-			renderRight()
-		})
-	}
+		if showRefresh {
+			if iconBtn(c, IconRotateCw, 28, false, t.Accent, u.T("common.refresh")).Clicked() {
+				u.TriggerOverviewQuery(true, isCompact)
+			}
+		}
+	})
 }
 
-func (u *AppUI) renderHeroKPIStrip(c *ui.Context, pal theme.Palette, isCompact bool) {
+func (u *AppUI) renderMetricRibbon(c *ui.Context, pal theme.Palette, isCompact bool) {
+	t := c.Theme()
 	ov := u.TrendSnap.Overview
-	if u.OverviewSubTab == 1 {
+	if u.ActivePage == PageExplorer || u.ActivePage == PageFlow {
 		ov = u.AnalyticsSnap.Overview
 	}
 	agg := u.AggStatus
 
-	renderSpeedKPI := func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IconGauge).Size(14, 14).TextColor(pal.Chart[0])
-				ui.Text(c, u.T("overview.kpi_realtime_speed")).FontSize(12).TextColor(pal.UI.TextMuted).NoWrap()
-			})
-			ui.Text(c, "↓ "+format.FormatSpeed(agg.DownloadSpeed)).FontSize(pal.Metrics.HeroValueSize).Bold().TextColor(pal.UI.Text).NoWrap()
-			ui.Text(c, "↑ "+format.FormatSpeed(agg.UploadSpeed)).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap()
-			if len(u.SpeedHistory) >= 2 {
-				n := len(u.SpeedHistory)
-				xs := make([]float32, n)
-				downs := make([]int64, n)
-				ups := make([]int64, n)
-				tss := make([]int64, n)
-				for i, sp := range u.SpeedHistory {
-					xs[i] = float32(i) / float32(n-1)
-					downs[i] = sp.DownloadSpeed
-					ups[i] = sp.UploadSpeed
-					tss[i] = sp.TimestampMs
-				}
-				renderSparkline(c, pal, u, xs, downs, ups, tss, false, 20, false, nil)
+	renderCell := func(label, mainVal, subVal string, subColor ui.Color, footer func()) {
+		ui.Column(c).Grow(1).MinWidth(0).Padding(16, 20).Gap(4).Children(func() {
+			ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(t.TextMuted).SingleLine().Ellipsis("...")
+			ui.Text(c, mainVal).FontSize(20).FontWeight(600).FontFeatures("tnum").TextColor(t.Text).SingleLine()
+			if subVal != "" {
+				ui.Text(c, subVal).FontSize(11.5).FontFeatures("tnum").TextColor(subColor).SingleLine().Ellipsis("...")
+			}
+			if footer != nil {
+				footer()
 			}
 		})
 	}
 
-	renderTotalKPI := func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IconZap).Size(14, 14).TextColor(pal.Chart[1])
-				ui.Text(c, u.T("overview.kpi_total_traffic")).FontSize(12).TextColor(pal.UI.TextMuted).NoWrap()
-			})
-			ui.Text(c, format.FormatBytes(ov.TotalBytes)).FontSize(pal.Metrics.HeroValueSize).Bold().TextColor(pal.UI.Text).NoWrap()
-			ui.Text(c, "↓ "+format.FormatBytes(ov.TotalDownload)+" · ↑ "+format.FormatBytes(ov.TotalUpload)).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap()
-			ratioBar(c, pal, ov.TotalDownload, ov.TotalUpload, 3.5)
-		})
+	renderSpeed := func() {
+		renderCell(
+			u.T("overview.kpi_realtime_speed"),
+			"↓ "+format.FormatSpeed(agg.DownloadSpeed),
+			"↑ "+format.FormatSpeed(agg.UploadSpeed),
+			t.TextMuted,
+			func() {
+				u.renderInlineSparkline(c, pal, 20)
+			},
+		)
 	}
 
-	renderFakeIPKPI := func() {
+	renderTotal := func() {
+		renderCell(
+			u.T("overview.kpi_total_traffic"),
+			format.FormatBytes(ov.TotalBytes),
+			"↓ "+format.FormatBytes(ov.TotalDownload)+" · ↑ "+format.FormatBytes(ov.TotalUpload),
+			t.TextMuted,
+			func() {
+				ui.Box(c).Padding(4, 0, 0, 0).FillWidth().Children(func() {
+					ratioBar(c, pal, ov.TotalDownload, ov.TotalUpload, 3.5)
+				})
+			},
+		)
+	}
+
+	renderFakeIP := func() {
 		sub := format.FormatBytes(ov.FakeIPBytes)
 		if ov.UnresolvedFakeIPBytes > 0 {
 			sub += " · " + u.T("dns.unresolved") + " " + format.FormatBytes(ov.UnresolvedFakeIPBytes)
 		}
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IconRadio).Size(14, 14).TextColor(pal.Warning)
-				ui.Text(c, u.T("overview.kpi_fakeip_ratio")).FontSize(12).TextColor(pal.UI.TextMuted).NoWrap()
-			})
-			ui.Text(c, format.FormatPercent(ov.FakeIPRatio)).FontSize(pal.Metrics.HeroValueSize).Bold().TextColor(pal.UI.Text).NoWrap()
-			ui.Text(c, sub).FontSize(11).TextColor(pal.UI.TextMuted).NoWrap().Ellipsis("...")
-		})
+		renderCell(
+			u.T("overview.kpi_fakeip_ratio"),
+			format.FormatPercent(ov.FakeIPRatio),
+			sub,
+			t.TextMuted,
+			nil,
+		)
 	}
 
-	renderConnsKPI := func() {
-		sub := fmt.Sprintf("%s %s · %s %s · %s ↗",
+	renderConns := func() {
+		sub := fmt.Sprintf("%s %s · %s %s",
 			format.FormatCount(ov.ProcessCount), u.T("explorer.dim_process"),
 			format.FormatCount(ov.HostCount), u.T("explorer.dim_host"),
-			u.T("common.open_webui_short"),
 		)
-		btn := ui.ButtonBase(c).FillWidth().Tooltip(u.T("overview.open_webui_hint")).Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, IconNetwork).Size(14, 14).TextColor(pal.UI.Accent)
-					ui.Text(c, u.T("overview.kpi_active_connections")).FontSize(12).TextColor(pal.UI.TextMuted).NoWrap()
-				})
-				ui.Text(c, format.FormatCount(int64(agg.ActiveConnections))).FontSize(pal.Metrics.HeroValueSize).Bold().TextColor(pal.UI.Text).NoWrap()
-				ui.Text(c, sub).FontSize(11).TextColor(pal.UI.Accent).NoWrap().Ellipsis("...")
-			})
-		})
-		if btn.Clicked() {
-			u.OpenExternalWebUI()
-		}
+		renderCell(
+			u.T("overview.kpi_active_connections"),
+			format.FormatCount(int64(agg.ActiveConnections)),
+			sub,
+			t.TextMuted,
+			nil,
+		)
 	}
 
 	if isCompact {
-		ui.Grid(c).FillWidth().Columns(2).Gap(8).Children(func() {
-			cardBox(c, pal, pal.Metrics.CardPad).Children(renderSpeedKPI)
-			cardBox(c, pal, pal.Metrics.CardPad).Children(renderTotalKPI)
-			cardBox(c, pal, pal.Metrics.CardPad).Children(renderFakeIPKPI)
-			cardBox(c, pal, pal.Metrics.CardPad).Children(renderConnsKPI)
+		ui.Column(c).FillWidth().Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+				renderSpeed()
+				ui.Divider(c)
+				renderTotal()
+			})
+			ui.Divider(c)
+			ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+				renderFakeIP()
+				ui.Divider(c)
+				renderConns()
+			})
 		})
 		return
 	}
 
-	cardBox(c, pal, pal.Metrics.CardPad).FillWidth().Children(func() {
-		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Start).Children(func() {
-			ui.Box(c).Grow(1).Children(renderSpeedKPI)
-			ui.Box(c).Width(1).Height(56).Background(pal.UI.Border)
-			ui.Box(c).Grow(1).Children(renderTotalKPI)
-			ui.Box(c).Width(1).Height(56).Background(pal.UI.Border)
-			ui.Box(c).Grow(1).Children(renderFakeIPKPI)
-			ui.Box(c).Width(1).Height(56).Background(pal.UI.Border)
-			ui.Box(c).Grow(1).Children(renderConnsKPI)
-		})
+	ui.Row(c).FillWidth().AlignItems(ui.Stretch).Children(func() {
+		renderSpeed()
+		ui.Divider(c)
+		renderTotal()
+		ui.Divider(c)
+		renderFakeIP()
+		ui.Divider(c)
+		renderConns()
 	})
 }

@@ -8,6 +8,14 @@ nav:
   overview: "Overview"
   core: "Core"
   settings: "Settings"
+  section_monitor: "Monitor"
+  section_engine: "Engine"
+  section_system: "System"
+  trends: "Live Trends"
+  explorer: "Traffic Explorer"
+  flow: "Flow Map"
+  local_core: "Local Core"
+  backends: "Backends"
 
 common:
   backend_select_title: "Select Backend"
@@ -43,6 +51,8 @@ range:
   d30: "30D"
   all: "All"
   custom_placeholder: "Custom range"
+  start_date: "Start Date"
+  end_date: "End Date"
 
 overview:
   tab_trend: "Trends"
@@ -65,7 +75,7 @@ overview:
   traffic_breakdown_title: "Top Traffic Breakdown"
   view_full_ranking: "Full Ranking"
   filter_hide_direct: "Hide DIRECT"
-  toggle_domain_grouping_short: "eTLD+1"
+  toggle_domain_grouping_short: "Merge Subdomains"
   chart_peak: "Peak"
   chart_avg: "Avg"
   chart_bucket_rate: "Bucket Rate"
@@ -207,7 +217,7 @@ settings:
   theme_light: "Light"
   theme_dark: "Dark"
   filter_direct: "Filter out DIRECT traffic"
-  domain_grouping: "Group subdomains by eTLD+1"
+  domain_grouping: "Merge subdomains by root domain"
   autostart_to_tray: "Start in system tray on login"
   autostart_to_tray_desc: "Launch quietly into the tray on login; manual launches still open the window"
   autostart_to_tray_close_warn: "Starts in the tray on login; closing the window after opening will quit while close-to-tray is off"

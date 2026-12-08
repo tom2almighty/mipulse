@@ -47,7 +47,7 @@ func renderTrendChart(
 	contentW float32,
 ) {
 	if len(points) == 0 {
-		emptyState(c, p, IconChartArea, u.T("common.no_data"), u.T("common.empty_hint"))
+		emptyState(c, IconChartArea, u.T("common.no_data"), u.T("common.empty_hint"))
 		return
 	}
 
@@ -137,9 +137,9 @@ func renderTrendChart(
 		}
 	}
 
-	barColor := p.Chart[0]
+	barColor := p.Down
 	if metric == 2 {
-		barColor = p.Chart[1]
+		barColor = p.Up
 	}
 
 	chart.Plot(c, chart.Axes{Left: yTicks, Bottom: bottomTicks}, func(area ui.Element) {
@@ -161,30 +161,38 @@ func renderTrendChart(
 				if metric == 0 || metric == 1 {
 					painter.FillPathGradient(
 						chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
-						ui.LinearGradient{From: p.Chart[0].Alpha(0.28), To: p.Chart[0].Alpha(0.02), Angle: 180},
+						ui.LinearGradient{From: p.Down.Alpha(0.20), To: p.Down.Alpha(0.01), Angle: 180},
 					)
-					painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.6, p.Chart[0])
+					painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.6, p.Down)
 				}
 				if metric == 0 || metric == 2 {
 					painter.FillPathGradient(
 						chart.Area(r, xs, nil, ysUp, chart.CurveMonotone),
-						ui.LinearGradient{From: p.Chart[1].Alpha(0.30), To: p.Chart[1].Alpha(0.03), Angle: 180},
+						ui.LinearGradient{From: p.Up.Alpha(0.20), To: p.Up.Alpha(0.01), Angle: 180},
 					)
-					painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.6, p.Chart[1])
+					painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.6, p.Up)
 				}
 			}
 		})
 
 		if chartType == 0 || n < 2 {
+			plotW := max(contentW-64, float32(160))
+			const maxBarW = float32(36)
 			for i := 0; i < n; i++ {
 				if vals[i] <= 0 {
 					continue
 				}
 				cCol := barColor
 				if u.TrendHoverIdx >= 0 && u.TrendHoverIdx != i {
-					cCol = barColor.Alpha(0.45)
+					cCol = barColor.Alpha(0.38)
 				}
-				chart.Rect(c, xBand.Band(i), y.Span(0, vals[i])).Radius(3).Background(cCol)
+				span := xBand.Band(i)
+				if (span.Hi-span.Lo)*plotW > maxBarW {
+					mid := (span.Lo + span.Hi) / 2
+					half := (maxBarW / plotW) / 2
+					span = chart.Span{Lo: mid - half, Hi: mid + half}
+				}
+				chart.Rect(c, span, y.Span(0, vals[i])).Radius(3).Background(cCol)
 			}
 		}
 
@@ -198,14 +206,15 @@ func renderTrendChart(
 		chart.Select(c, area, &u.TrendHoverIdx, xs, describe)
 
 		if idx := u.TrendHoverIdx; idx >= 0 && idx < n {
+			t := c.Theme()
 			pt := points[idx]
-			chart.RuleX(c, xs[idx], 1).Background(p.UI.TextMuted.Alpha(0.55))
+			chart.RuleX(c, xs[idx], 1).Background(t.TextMuted.Alpha(0.55))
 			if chartType == 1 && n >= 2 {
 				if metric == 0 || metric == 1 {
-					chart.Point(c, xs[idx], ysDown[idx], 8, 8).Radius(4).Background(p.Chart[0])
+					chart.Point(c, xs[idx], ysDown[idx], 7, 7).Radius(3.5).Background(p.Down)
 				}
 				if metric == 0 || metric == 2 {
-					chart.Point(c, xs[idx], ysUp[idx], 8, 8).Radius(4).Background(p.Chart[1])
+					chart.Point(c, xs[idx], ysUp[idx], 7, 7).Radius(3.5).Background(p.Up)
 				}
 			}
 			hAlign := ui.Center
@@ -221,32 +230,76 @@ func renderTrendChart(
 			bucketRate := (pt.Download + pt.Upload) / sec
 			chart.Anchor(c, xs[idx], 1, hAlign, ui.Start, func() {
 				ui.Column(c).
-					Background(p.CardElevated).
-					Border(1, p.UI.Border).
-					Radius(p.RadiusBase).
+					Background(t.Surface).
+					Border(1, t.Border).
+					Radius(6).
 					Padding(6, 10).
 					Gap(3).
-					Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.22)).
+					Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.18)).
 					Children(func() {
-						ui.Text(c, format.FormatTimestampTooltip(pt.Timestamp, daily)).FontSize(11).Bold().TextColor(p.UI.Text).NoWrap()
+						ui.Text(c, format.FormatTimestampTooltip(pt.Timestamp, daily)).FontSize(11).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(7, 7).Radius(4).Background(p.Chart[0])
-							ui.Text(c, u.T("common.download")+": "+format.FormatBytes(pt.Download)).FontSize(11).TextColor(p.UI.Text).NoWrap()
+							ui.Box(c).Size(7, 7).Radius(4).Background(p.Down)
+							ui.Text(c, u.T("common.download")+": "+format.FormatBytes(pt.Download)).FontSize(11).FontFeatures("tnum").TextColor(t.Text).NoWrap()
 						})
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(7, 7).Radius(4).Background(p.Chart[1])
-							ui.Text(c, u.T("common.upload")+": "+format.FormatBytes(pt.Upload)).FontSize(11).TextColor(p.UI.Text).NoWrap()
+							ui.Box(c).Size(7, 7).Radius(4).Background(p.Up)
+							ui.Text(c, u.T("common.upload")+": "+format.FormatBytes(pt.Upload)).FontSize(11).FontFeatures("tnum").TextColor(t.Text).NoWrap()
 						})
-						ui.Text(c, u.T("overview.chart_bucket_rate")+": "+format.FormatSpeed(bucketRate)).FontSize(10).TextColor(p.UI.TextMuted).NoWrap()
+						ui.Text(c, u.T("overview.chart_bucket_rate")+": "+format.FormatSpeed(bucketRate)).FontSize(10).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
 						ui.Divider(c)
-						ui.Text(c, u.T("common.total")+": "+format.FormatBytes(pt.Download+pt.Upload)).FontSize(11).Bold().TextColor(p.UI.Text).NoWrap()
+						ui.Text(c, u.T("common.total")+": "+format.FormatBytes(pt.Download+pt.Upload)).FontSize(11).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
 					})
 			})
 		}
 	}).Height(height).Gap(6).Label(u.T("overview.chart_traffic_trend"))
 }
 
-func renderSparkline(
+func (u *AppUI) renderInlineSparkline(c *ui.Context, p theme.Palette, height float32) {
+	t := c.Theme()
+	n := len(u.SpeedHistory)
+	if n < 2 {
+		ui.Box(c).FillWidth().Height(height).Draw(func(painter *ui.Painter, r ui.Rect) {
+			painter.Line(r.X, r.Y+r.H-1, r.X+r.W, r.Y+r.H-1, 1, t.Border.Alpha(0.6))
+		})
+		return
+	}
+	xs := make([]float32, n)
+	ysDown := make([]float32, n)
+	ysUp := make([]float32, n)
+	maxVal := 1.0
+	for _, sp := range u.SpeedHistory {
+		if float64(sp.DownloadSpeed) > maxVal {
+			maxVal = float64(sp.DownloadSpeed)
+		}
+		if float64(sp.UploadSpeed) > maxVal {
+			maxVal = float64(sp.UploadSpeed)
+		}
+	}
+	y := chart.NewLinear(0, maxVal*1.1)
+	for i, sp := range u.SpeedHistory {
+		xs[i] = float32(i) / float32(n-1)
+		ysDown[i] = y.At(float64(sp.DownloadSpeed))
+		ysUp[i] = y.At(float64(sp.UploadSpeed))
+	}
+
+	chart.Plot(c, chart.Axes{}, func(area ui.Element) {
+		area.Draw(func(painter *ui.Painter, r ui.Rect) {
+			painter.FillPathGradient(
+				chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
+				ui.LinearGradient{From: p.Down.Alpha(0.18), To: p.Down.Alpha(0), Angle: 180},
+			)
+			painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.3, p.Down)
+			painter.FillPathGradient(
+				chart.Area(r, xs, nil, ysUp, chart.CurveMonotone),
+				ui.LinearGradient{From: p.Up.Alpha(0.16), To: p.Up.Alpha(0), Angle: 180},
+			)
+			painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.2, p.Up)
+		})
+	}).FillWidth().Height(height)
+}
+
+func renderSparklineSeries(
 	c *ui.Context,
 	p theme.Palette,
 	u *AppUI,
@@ -258,6 +311,7 @@ func renderSparkline(
 	interactive bool,
 	hoverIdx *int,
 ) {
+	t := c.Theme()
 	n := len(xs)
 	if n < 2 {
 		ui.Box(c).FillWidth().Height(height)
@@ -284,14 +338,14 @@ func renderSparkline(
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
 			painter.FillPathGradient(
 				chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
-				ui.LinearGradient{From: p.Chart[0].Alpha(0.28), To: p.Chart[0].Alpha(0.02), Angle: 180},
+				ui.LinearGradient{From: p.Down.Alpha(0.28), To: p.Down.Alpha(0.02), Angle: 180},
 			)
-			painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.4, p.Chart[0])
+			painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.4, p.Down)
 			painter.FillPathGradient(
 				chart.Area(r, xs, nil, ysUp, chart.CurveMonotone),
-				ui.LinearGradient{From: p.Chart[1].Alpha(0.32), To: p.Chart[1].Alpha(0.02), Angle: 180},
+				ui.LinearGradient{From: p.Up.Alpha(0.32), To: p.Up.Alpha(0.02), Angle: 180},
 			)
-			painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.4, p.Chart[1])
+			painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.4, p.Up)
 		})
 
 		if interactive && hoverIdx != nil {
@@ -303,9 +357,9 @@ func renderSparkline(
 			}
 			chart.Select(c, area, hoverIdx, xs, describe)
 			if idx := *hoverIdx; idx >= 0 && idx < n {
-				chart.RuleX(c, xs[idx], 1).Background(p.UI.TextMuted.Alpha(0.5))
-				chart.Point(c, xs[idx], ysDown[idx], 6, 6).Radius(3).Background(p.Chart[0])
-				chart.Point(c, xs[idx], ysUp[idx], 6, 6).Radius(3).Background(p.Chart[1])
+				chart.RuleX(c, xs[idx], 1).Background(t.TextMuted.Alpha(0.5))
+				chart.Point(c, xs[idx], ysDown[idx], 6, 6).Radius(3).Background(p.Down)
+				chart.Point(c, xs[idx], ysUp[idx], 6, 6).Radius(3).Background(p.Up)
 				hAlign := ui.Center
 				if xs[idx] < 0.25 {
 					hAlign = ui.Start
@@ -314,14 +368,14 @@ func renderSparkline(
 				}
 				chart.Anchor(c, xs[idx], 1, hAlign, ui.Start, func() {
 					ui.Column(c).
-						Background(p.CardElevated).
-						Border(1, p.UI.Border).
-						Radius(p.RadiusBase).
+						Background(t.Surface).
+						Border(1, t.Border).
+						Radius(t.Radius).
 						Padding(4, 8).
 						Gap(2).
 						Children(func() {
-							ui.Text(c, format.FormatTimestampTooltip(timestamps[idx], daily)).FontSize(10).Bold().TextColor(p.UI.Text).NoWrap()
-							ui.Text(c, "↓ "+format.FormatBytes(downVals[idx])+" · ↑ "+format.FormatBytes(upVals[idx])).FontSize(10).TextColor(p.UI.TextMuted).NoWrap()
+							ui.Text(c, format.FormatTimestampTooltip(timestamps[idx], daily)).FontSize(10).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
+							ui.Text(c, "↓ "+format.FormatBytes(downVals[idx])+" · ↑ "+format.FormatBytes(upVals[idx])).FontSize(10).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
 						})
 				})
 			}
@@ -330,8 +384,9 @@ func renderSparkline(
 }
 
 func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.AggregatedRow, fakeRatio float64, size float32) {
+	t := c.Theme()
 	if len(dnsRows) == 0 {
-		emptyState(c, p, IconChartPie, u.T("common.no_data"), "")
+		emptyState(c, IconChartPie, u.T("common.no_data"), "")
 		return
 	}
 
@@ -366,7 +421,7 @@ func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.
 		totalBytes += r.Total
 	}
 	if len(segs) == 0 || totalBytes <= 0 {
-		emptyState(c, p, IconChartPie, u.T("common.no_data"), "")
+		emptyState(c, IconChartPie, u.T("common.no_data"), "")
 		return
 	}
 
@@ -375,7 +430,7 @@ func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.
 	innerR := outerR * 0.62
 
 	ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
-		ring := ui.Box(c).Size(size, size).Center()
+		ring := ui.Box(c).Size(size, size).Center().Shrink(0)
 		if px, py, over := ring.PointerPosition(); over {
 			if idx, ok := chart.SliceAt(slices, px-outerR, py-outerR, innerR, outerR); ok {
 				u.DonutHoverIdx = idx
@@ -390,14 +445,14 @@ func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.
 			for i, sl := range slices {
 				col := segs[i].color
 				if u.DonutHoverIdx >= 0 && u.DonutHoverIdx != i {
-					col = col.Alpha(0.45)
+					col = col.Alpha(0.40)
 				}
 				painter.FillPath(chart.Sector(cx, cy, innerR, outerR, sl), col)
 			}
 		}).Children(func() {
 			ui.Column(c).Center().Gap(1).Children(func() {
-				ui.Text(c, format.FormatPercent(fakeRatio)).FontSize(14).Bold().TextColor(p.UI.Text).NoWrap()
-				ui.Text(c, u.T("dns.fakeip_short")).FontSize(10).TextColor(p.UI.TextMuted).NoWrap()
+				ui.Text(c, format.FormatPercent(fakeRatio)).FontSize(14).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
+				ui.Text(c, u.T("dns.fakeip_short")).FontSize(10).TextColor(t.TextMuted).NoWrap()
 			})
 		})
 		if u.DonutHoverIdx >= 0 && u.DonutHoverIdx < len(segs) {
@@ -406,14 +461,14 @@ func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.
 			ring.Tooltip(fmt.Sprintf("%s: %s (%s)", sg.label, format.FormatBytes(sg.bytes), format.FormatShare(pct)))
 		}
 
-		ui.Column(c).Grow(1).Gap(6).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
 			for i, sg := range segs {
 				pct := float64(sg.bytes) * 100 / float64(totalBytes)
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(8, 8).Radius(4).Background(sg.color)
-					ui.Text(c, sg.label).FontSize(12).TextColor(p.UI.Text).Grow(1).NoWrap().Ellipsis("...")
-					ui.Text(c, format.FormatShare(pct)).FontSize(11).TextColor(p.UI.TextMuted).NoWrap()
-					ui.Text(c, format.FormatBytes(sg.bytes)).FontSize(11).FontWeight(600).TextColor(p.UI.Text).NoWrap()
+					ui.Box(c).Size(8, 8).Radius(4).Background(sg.color).Shrink(0)
+					ui.Text(c, sg.label).FontSize(12).TextColor(t.Text).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
+					ui.Text(c, format.FormatShare(pct)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap().Shrink(0)
+					ui.Text(c, format.FormatBytes(sg.bytes)).FontSize(11).FontWeight(600).FontFeatures("tnum").TextColor(t.Text).NoWrap().Shrink(0)
 				}).Key(i)
 			}
 		})
@@ -471,7 +526,7 @@ func renderCompositionBar(c *ui.Context, p theme.Palette, u *AppUI, rows []stora
 
 func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.FlowEdge, height float32) {
 	if len(edges) == 0 {
-		emptyState(c, p, IconGitFork, u.T("common.no_data"), u.T("common.empty_hint"))
+		emptyState(c, IconGitFork, u.T("common.no_data"), u.T("common.empty_hint"))
 		return
 	}
 
