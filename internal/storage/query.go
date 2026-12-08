@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -194,7 +195,11 @@ func matchesEntryCommon(e TrafficBucketEntry, opts QueryOpts) bool {
 }
 
 func appendSQLCommonFilters(q *strings.Builder, args *[]any, backendID *int64, startCol, endCol string, startMs, endMs int64, excludeDirect bool, isDaily bool, dnsFilter string) {
-	q.WriteString(" AND " + endCol + " > ? AND " + startCol + " <= ?")
+	q.WriteString(" AND ")
+	q.WriteString(endCol)
+	q.WriteString(" > ? AND ")
+	q.WriteString(startCol)
+	q.WriteString(" <= ?")
 	*args = append(*args, startMs, endMs)
 	if backendID != nil && *backendID > 0 {
 		q.WriteString(" AND backend_id = ?")
@@ -292,10 +297,13 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		sumDim, sumCol := dim.SummaryParts()
 		var q strings.Builder
 		var args []any
-		q.WriteString("SELECT " + sumCol + ", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ?")
+		q.WriteString("SELECT ")
+		q.WriteString(sumCol)
+		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ?")
 		args = append(args, sumDim)
 		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
-		q.WriteString(" GROUP BY " + sumCol)
+		q.WriteString(" GROUP BY ")
+		q.WriteString(sumCol)
 
 		rows, err := s.db.Query(q.String(), args...)
 		if err != nil {
@@ -326,9 +334,12 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		col := dim.DetailCol()
 		var q strings.Builder
 		var args []any
-		q.WriteString("SELECT " + col + ", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE 1=1")
+		q.WriteString("SELECT ")
+		q.WriteString(col)
+		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE 1=1")
 		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
-		q.WriteString(" GROUP BY " + col)
+		q.WriteString(" GROUP BY ")
+		q.WriteString(col)
 
 		rows, err := s.db.Query(q.String(), args...)
 		if err != nil {
@@ -418,10 +429,8 @@ func AvailableDrillDims(dim Dimension, useSummary bool, primaryLabel string, dom
 
 func effectiveDrillDim(dim Dimension, targetDim Dimension, useSummary bool, primaryLabel string, domainGrouping bool) Dimension {
 	avail := AvailableDrillDims(dim, useSummary, primaryLabel, domainGrouping)
-	for _, d := range avail {
-		if d == targetDim {
-			return targetDim
-		}
+	if slices.Contains(avail, targetDim) {
+		return targetDim
 	}
 	if len(avail) > 0 {
 		return avail[0]
@@ -475,11 +484,15 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 
 		var q strings.Builder
 		var args []any
-		q.WriteString("SELECT " + selectCol + ", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ? AND " + whereClause)
+		q.WriteString("SELECT ")
+		q.WriteString(selectCol)
+		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ? AND ")
+		q.WriteString(whereClause)
 		args = append(args, sumDim)
 		args = append(args, extraArgs...)
 		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
-		q.WriteString(" GROUP BY " + selectCol)
+		q.WriteString(" GROUP BY ")
+		q.WriteString(selectCol)
 
 		rows, err := s.db.Query(q.String(), args...)
 		if err != nil {
@@ -512,14 +525,21 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 		var q strings.Builder
 		var args []any
 		if groupedHost {
-			q.WriteString("SELECT " + tCol + ", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE (host = ? OR host LIKE ?)")
+			q.WriteString("SELECT ")
+			q.WriteString(tCol)
+			q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE (host = ? OR host LIKE ?)")
 			args = append(args, primaryLabel, "%."+primaryLabel)
 		} else {
-			q.WriteString("SELECT " + tCol + ", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE " + pCol + " = ?")
+			q.WriteString("SELECT ")
+			q.WriteString(tCol)
+			q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE ")
+			q.WriteString(pCol)
+			q.WriteString(" = ?")
 			args = append(args, primaryLabel)
 		}
 		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
-		q.WriteString(" GROUP BY " + tCol)
+		q.WriteString(" GROUP BY ")
+		q.WriteString(tCol)
 
 		rows, err := s.db.Query(q.String(), args...)
 		if err != nil {
@@ -805,10 +825,16 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 		var q strings.Builder
 		var args []any
 		if groupedHost {
-			q.WriteString("SELECT (day_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ? AND (" + sumCol + " = ? OR " + sumCol + " LIKE ?)")
+			q.WriteString("SELECT (day_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ? AND (")
+			q.WriteString(sumCol)
+			q.WriteString(" = ? OR ")
+			q.WriteString(sumCol)
+			q.WriteString(" LIKE ?)")
 			args = append(args, effBucket, effBucket, sumDim, label, "%."+label)
 		} else {
-			q.WriteString("SELECT (day_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ? AND " + sumCol + " = ?")
+			q.WriteString("SELECT (day_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ? AND ")
+			q.WriteString(sumCol)
+			q.WriteString(" = ?")
 			args = append(args, effBucket, effBucket, sumDim, label)
 		}
 		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, true, subOpts.DNSFilter)
@@ -847,7 +873,9 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 			q.WriteString("SELECT (bucket_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_buckets WHERE (host = ? OR host LIKE ?)")
 			args = append(args, effBucket, effBucket, label, "%."+label)
 		} else {
-			q.WriteString("SELECT (bucket_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_buckets WHERE " + col + " = ?")
+			q.WriteString("SELECT (bucket_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_buckets WHERE ")
+			q.WriteString(col)
+			q.WriteString(" = ?")
 			args = append(args, effBucket, effBucket, label)
 		}
 		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, false, subOpts.DNSFilter)
@@ -961,9 +989,16 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 	if detailStart <= opts.EndMs {
 		var q strings.Builder
 		var args []any
-		q.WriteString("SELECT " + srcCol + ", " + dstCol + ", SUM(upload), SUM(download) FROM traffic_buckets WHERE 1=1")
+		q.WriteString("SELECT ")
+		q.WriteString(srcCol)
+		q.WriteString(", ")
+		q.WriteString(dstCol)
+		q.WriteString(", SUM(upload), SUM(download) FROM traffic_buckets WHERE 1=1")
 		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
-		q.WriteString(" GROUP BY " + srcCol + ", " + dstCol)
+		q.WriteString(" GROUP BY ")
+		q.WriteString(srcCol)
+		q.WriteString(", ")
+		q.WriteString(dstCol)
 
 		rows, err := s.db.Query(q.String(), args...)
 		if err != nil {
