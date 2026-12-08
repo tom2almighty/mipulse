@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/mygo]
     paths-ignore:
       - "**/*.md"
       - "LICENSE"
@@ -10,7 +10,7 @@ on:
       - ".gitignore"
       - ".gitattributes"
   pull_request:
-    branches: [main]
+    branches: [main, feat/mygo]
     paths-ignore:
       - "**/*.md"
       - "LICENSE"
@@ -30,39 +30,37 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            build_tags: -tags=mygo_nowebview
           - os: macos-latest
+            build_tags: ""
           - os: ubuntu-latest
+            build_tags: ""
 
     runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux desktop dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake pkg-config libfontconfig1-dev libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libx11-dev libvulkan-dev libasound2-dev libdbus-1-dev
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v7
         with:
-          components: rustfmt, clippy
-
-      - name: Configure lld-link on Windows
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-
-      - uses: Swatinem/rust-cache@v2
+          go-version-file: go.mod
 
       - name: Check formatting
-        run: cargo fmt --check
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ${{ matrix.build_tags }} ./...
 
       - name: Run unit tests
-        run: cargo test
+        run: go test ${{ matrix.build_tags }} ./...
 
-      - name: Run clippy
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Build binary
+        run: go build ${{ matrix.build_tags }} ./...

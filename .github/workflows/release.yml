@@ -20,23 +20,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin: target/release/mipulse.exe
+          - target_os: windows
+            target_arch: amd64
+            build_tags: -tags=mygo_nowebview
+            extra_ldflags: -H=windowsgui
+            bin: dist/mipulse.exe
             archive: mipulse-windows-x86_64.zip
             pack: zip
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin: target/release/mipulse
+          - target_os: darwin
+            target_arch: arm64
+            build_tags: ""
+            extra_ldflags: ""
+            bin: dist/mipulse
             archive: mipulse-macos-arm64.tar.gz
             pack: targz
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bin: target/release/mipulse
+          - target_os: linux
+            target_arch: amd64
+            build_tags: ""
+            extra_ldflags: ""
+            bin: dist/mipulse
             archive: mipulse-linux-x86_64.tar.gz
             pack: targz
 
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -46,42 +52,33 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+            VER="1.7.1"
           fi
           echo "MIPULSE_VERSION=${VER}" >> "$GITHUB_ENV"
           echo "Building mipulse v${VER}"
 
-      - name: Install Linux desktop dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            cmake pkg-config libfontconfig1-dev libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libx11-dev libvulkan-dev libasound2-dev libdbus-1-dev
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Configure lld-link on Windows
-        if: matrix.os == 'windows-latest'
+      - name: Cross-compile release binary
         shell: bash
-        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build release binary
-        run: cargo build --release --locked
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.target_os }}
+          GOARCH: ${{ matrix.target_arch }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/tom2almighty/mipulse/internal/config.AppVersion=${MIPULSE_VERSION} ${{ matrix.extra_ldflags }}"
+          go build ${{ matrix.build_tags }} -ldflags="${LDFLAGS}" -o "${{ matrix.bin }}" .
 
       - name: Package release artifact
         shell: bash
         run: |
-          mkdir -p dist
           STAGE="$(mktemp -d)"
           if [[ "${{ matrix.pack }}" == "zip" ]]; then
             cp "${{ matrix.bin }}" "${STAGE}/mipulse.exe"
-            DEST_ZIP="$(cygpath -w "${GITHUB_WORKSPACE}/dist/${{ matrix.archive }}")"
-            (cd "${STAGE}" && powershell -NoProfile -Command "Compress-Archive -Path 'mipulse.exe' -DestinationPath '${DEST_ZIP}' -Force")
+            (cd "${STAGE}" && zip -q "${GITHUB_WORKSPACE}/dist/${{ matrix.archive }}" mipulse.exe)
           else
             cp "${{ matrix.bin }}" "${STAGE}/mipulse"
             chmod +x "${STAGE}/mipulse"
@@ -90,7 +87,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: binary-${{ matrix.target }}
+          name: binary-${{ matrix.target_os }}-${{ matrix.target_arch }}
           path: dist/${{ matrix.archive }}
 
   publish-release:

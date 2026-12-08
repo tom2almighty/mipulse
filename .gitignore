@@ -5,10 +5,10 @@ data/
 *.db-shm
 *.db-wal
 *.exe
+*.old
 /mipulse
-mipulse-*
+/mipulse-*
 dist/
-target/
 refer/
 .codex
 __debug*

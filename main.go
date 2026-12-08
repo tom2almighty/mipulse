@@ -1,0 +1,315 @@
+package main
+
+import (
+	"log"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/tom2almighty/mipulse/internal/appstate"
+	"github.com/tom2almighty/mipulse/internal/config"
+	"github.com/tom2almighty/mipulse/internal/i18n"
+	"github.com/tom2almighty/mipulse/internal/platform"
+	"github.com/tom2almighty/mipulse/internal/theme"
+	"github.com/tom2almighty/mipulse/internal/tray"
+	appUI "github.com/tom2almighty/mipulse/internal/ui"
+)
+
+type launchMode uint8
+
+const (
+	launchNormal launchMode = iota
+	launchAutostart
+	launchTray
+)
+
+func parseLaunchMode(args []string) launchMode {
+	mode := launchNormal
+	for _, a := range args {
+		if a == "--minimized" || a == "--tray" {
+			return launchTray
+		}
+		if a == platform.AutostartArg {
+			mode = launchAutostart
+		}
+	}
+	return mode
+}
+
+func main() {
+	debug.SetMemoryLimit(64 << 20)
+
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+
+	app, err := appstate.Bootstrap()
+	if err != nil {
+		log.Fatalf("mipulse bootstrap failed: %v", err)
+	}
+	defer app.Store.Close()
+
+	mode := parseLaunchMode(os.Args[1:])
+	cfg := app.Core.Config()
+	theme.SyncSource(cfg.Ui.Theme)
+
+	mygo.App.SetName(config.AppName)
+	mygo.App.SetVersion(config.AppVersion)
+	mygo.App.OnWindowAllClosed(func() {})
+
+	uiState := appUI.NewAppUI(app)
+	var trayCtrl *tray.Controller
+	var quitOnce sync.Once
+
+	buildTrayState := func() tray.RenderState {
+		c := app.Core.Config()
+		snap := app.Core.Snapshot()
+		agg := app.Collector.AggregatedStatus(nil)
+		loc := i18n.ResolveLocale(string(c.Ui.Language))
+		tunOn := snap.TunEnabled != nil && *snap.TunEnabled
+		return tray.RenderState{
+			Locale:              loc,
+			CoreRunning:         snap.Running,
+			ProxyEnabled:        snap.ProxyEnabled,
+			TunEnabled:          tunOn,
+			SupportsSystemProxy: snap.Capabilities.SupportsSystemProxy,
+			ActiveProfile:       c.Core.ActiveProfile,
+			Profiles:            c.SortedProfileNames(),
+			HasWebUI:            uiState.HasWebUI(),
+			DownloadSpeed:       agg.DownloadSpeed,
+			UploadSpeed:         agg.UploadSpeed,
+		}
+	}
+
+	enterTrayIdle := func() {
+		app.Store.ShrinkMemory()
+		debug.FreeOSMemory()
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			app.Platform.TrimWorkingSet()
+		}()
+	}
+
+	var openMainWindow func()
+	openMainWindow = func() {
+		if existing := uiState.Window(); existing != nil && !existing.IsDestroyed() {
+			if existing.IsMinimized() {
+				existing.Restore()
+			}
+			existing.Show()
+			existing.Focus()
+			return
+		}
+
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:         config.AppName,
+			Width:         1180,
+			Height:        760,
+			MinWidth:      390,
+			MinHeight:     580,
+			TitleBarStyle: mygo.TitleBarHidden,
+			Content:       ui.View(uiState.Render),
+		})
+		if runtime.GOOS != "darwin" {
+			if icon := tray.LogoPNG(64); len(icon) > 0 {
+				_ = win.SetIcon(icon)
+			}
+		}
+		uiState.SetWindow(win)
+		win.OnClosed(func() {
+			uiState.SetWindow(nil)
+			c := app.Core.Config()
+			if c.Ui.CloseToTray && app.TrayAvailable.Load() {
+				enterTrayIdle()
+			} else {
+				mygo.App.Quit()
+			}
+		})
+		win.Show()
+		win.Focus()
+	}
+
+	shutdownApp := func() {
+		quitOnce.Do(func() {
+			_ = app.Core.StopCore(true)
+			app.Collector.ShutdownAndFlush()
+			if trayCtrl != nil {
+				trayCtrl.Destroy()
+			}
+			mygo.App.Quit()
+		})
+	}
+
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		app.Collector.ShutdownAndFlush()
+	})
+
+	mygo.App.OnSecondInstance(func([]string, string) {
+		mygo.RunOnMain(openMainWindow)
+	})
+
+	mygo.App.WhenReady(func() {
+		attempts := 1
+		if mode == launchAutostart {
+			attempts = 6
+		}
+		handlers := tray.Handlers{
+			OnOpenWindow: func() {
+				mygo.RunOnMain(openMainWindow)
+			},
+			OnStartCore: func() {
+				go func() {
+					if err := app.Core.StartCore(); err != nil {
+						app.NotifyErr(err.Error())
+					} else {
+						app.NotifyOK(uiState.T("toast.core_started"))
+					}
+					uiState.Invalidate()
+				}()
+			},
+			OnRestartCore: func() {
+				go func() {
+					if err := app.Core.RestartCore(); err != nil {
+						app.NotifyErr(err.Error())
+					} else {
+						app.NotifyOK(uiState.T("toast.core_restarted"))
+					}
+					uiState.Invalidate()
+				}()
+			},
+			OnStopCore: func() {
+				go func() {
+					if err := app.Core.StopCore(true); err != nil {
+						app.NotifyErr(err.Error())
+					} else {
+						app.NotifyOK(uiState.T("toast.core_stopped"))
+					}
+					uiState.Invalidate()
+				}()
+			},
+			OnToggleSystemProxy: func() {
+				go func() {
+					on, err := app.Core.ToggleSystemProxy()
+					if err != nil {
+						app.NotifyErr(err.Error())
+					} else if on {
+						app.NotifyOK(uiState.T("toast.proxy_enabled"))
+					} else {
+						app.NotifyOK(uiState.T("toast.proxy_disabled"))
+					}
+					uiState.Invalidate()
+				}()
+			},
+			OnToggleTun: func() {
+				go func() {
+					on, err := app.Core.ToggleTun()
+					if err != nil {
+						app.NotifyErr(err.Error())
+					} else if on {
+						app.NotifyOK(uiState.T("toast.tun_enabled"))
+					} else {
+						app.NotifyOK(uiState.T("toast.tun_disabled"))
+					}
+					uiState.Invalidate()
+				}()
+			},
+			OnSwitchProfile: func(name string) {
+				go func() {
+					if err := app.Core.SwitchProfile(name); err != nil {
+						app.NotifyErr(err.Error())
+					} else {
+						app.NotifyOK(uiState.T("toast.switched_profile", "name", name))
+					}
+					uiState.Invalidate()
+				}()
+			},
+			OnCopyProxyEnv: func(shell string) {
+				host, port := app.Core.EffectiveProxyHostPort()
+				snippet := platform.ProxyEnvSnippet(shell, host, port)
+				mygo.Clipboard.WriteText(snippet)
+				app.NotifyOK(uiState.T("toast.copied_proxy_env", "shell", shell))
+				uiState.Invalidate()
+			},
+			OnOpenYAML: func() {
+				uiState.OpenActiveYAML()
+			},
+			OnOpenWebUI: func() {
+				uiState.OpenExternalWebUI()
+			},
+			OnQuit: func() {
+				go shutdownApp()
+			},
+		}
+
+		for i := 0; i < attempts; i++ {
+			tc, err := tray.New(buildTrayState(), handlers)
+			if err == nil {
+				trayCtrl = tc
+				app.TrayAvailable.Store(true)
+				break
+			}
+			if i+1 < attempts {
+				time.Sleep(400 * time.Millisecond)
+			}
+		}
+
+		// Background Core boot & 5s status refresh
+		go func() {
+			app.Core.Boot()
+			uiState.Invalidate()
+			t := time.NewTicker(5 * time.Second)
+			defer t.Stop()
+			for range t.C {
+				app.Core.RefreshLiveStatus()
+			}
+		}()
+
+		// Optional startup update check
+		if cfg.Ui.AutoCheckUpdates {
+			go func() {
+				time.Sleep(4 * time.Second)
+				_, avail, _ := app.Updater.CheckForUpdates(true)
+				if avail {
+					uiState.Invalidate()
+				}
+			}()
+		}
+
+		// 1s UI + 2s Tray refresh loop
+		go func() {
+			t := time.NewTicker(1 * time.Second)
+			defer t.Stop()
+			tick := 0
+			for range t.C {
+				tick++
+				if w := uiState.Window(); w != nil && !w.IsDestroyed() {
+					mygo.RunOnMain(func() {
+						if cur := uiState.Window(); cur != nil && !cur.IsDestroyed() {
+							cur.Invalidate()
+						}
+					})
+				}
+				if tick%2 == 0 && trayCtrl != nil {
+					mygo.RunOnMain(func() {
+						trayCtrl.Update(buildTrayState())
+					})
+				}
+			}
+		}()
+
+		startInTray := app.TrayAvailable.Load() && (mode == launchTray || (mode == launchAutostart && cfg.Ui.AutostartToTray))
+		if startInTray {
+			enterTrayIdle()
+		} else {
+			openMainWindow()
+		}
+	})
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

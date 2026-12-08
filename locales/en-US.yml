@@ -243,7 +243,7 @@ storage:
 
 about:
   title: "About mipulse"
-  description: "Native cross-platform Mihomo desktop controller & deep traffic monitor built with Rust, GPUI Kit, and embedded SQLite — zero WebView, minimal tray footprint."
+  description: "Native cross-platform Mihomo desktop controller & deep traffic monitor built with Go, MyGo native GPU UI, and embedded SQLite — zero WebView, minimal tray footprint."
   version: "Version"
   license: "License"
   tech_stack: "Tech Stack"
