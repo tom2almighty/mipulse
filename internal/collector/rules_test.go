@@ -188,6 +188,31 @@ func TestCollectorIdleSkipAndManualForceSync(t *testing.T) {
 	if len(buf) != 1 || buf[0].HitCount != 4 {
 		t.Fatalf("expected delta hit=4 after manual sync, got %+v", buf)
 	}
+
+	// Add a stale rule entry in ruleBuffer and verify ClearRemovedRuleBuffer removes only inactive rules.
+	svc.mu.Lock()
+	svc.ruleBuffer[RuleBucketKey{
+		BackendID:   b.ID,
+		BucketStart: buf[0].BucketStart,
+		RuleType:    "DomainSuffix",
+		Payload:     "removed.com",
+		Proxy:       "Proxy",
+	}] = storage.RuleHitBucketEntry{
+		BackendID:   b.ID,
+		BucketStart: buf[0].BucketStart,
+		BucketEnd:   buf[0].BucketEnd,
+		RuleType:    "DomainSuffix",
+		Payload:     "removed.com",
+		Proxy:       "Proxy",
+		HitCount:    2,
+	}
+	svc.mu.Unlock()
+
+	svc.ClearRemovedRuleBuffer(&b.ID)
+	after := svc.RuleBufferSnapshot()
+	if len(after) != 1 || after[0].Payload != "example.com" {
+		t.Fatalf("expected only active rule kept in buffer, got %+v", after)
+	}
 }
 
 func itoa64(v int64) string {

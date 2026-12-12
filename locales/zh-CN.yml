@@ -286,6 +286,7 @@ storage:
   older_7d: "清理 7 天前"
   older_30d: "清理 30 天前"
   older_90d: "清理 90 天前"
+  clear_removed_rules: "清理已移除规则"
   db_path: "数据文件"
   time_span: "数据跨度"
   retention_title: "分钟明细自动保留"
@@ -296,6 +297,8 @@ storage:
   confirm_clear_all_desc: "此操作将永久删除 SQLite 中所有分钟明细与日级汇总数据且无法恢复。"
   confirm_clear_range_title: "清理选定日期范围的数据？"
   confirm_clear_range_desc: "将永久删除所选日期区间内的分钟明细与日级汇总流量记录："
+  confirm_clear_removed_rules_title: "清理已移除规则数据？"
+  confirm_clear_removed_rules_desc: "将删除已从配置中移除的规则目录及对应命中记录，不影响当前生效规则与流量数据。"
 
 about:
   title: "关于 mipulse"
@@ -360,6 +363,8 @@ toast:
   cleared_all_traffic: "已清空全部流量历史数据"
   deleted_range_rows: "已删除 %{detail} 条分钟明细与 %{daily} 条日级汇总"
   deleted_older_rows: "已清理 %{days} 天前的 %{detail} 条分钟明细与 %{daily} 条日级汇总"
+  deleted_removed_rules: "已清理 %{catalog} 条已移除规则（%{detail} 条明细，%{daily} 条汇总）"
+  no_removed_rules_data: "无已移除规则数据可清理"
   autostart_updated: "开机自启已设为「%{level}」（延迟 %{delay}s）"
   autostart_off: "已关闭开机自启"
   saved_sys_proxy: "已保存系统代理配置"

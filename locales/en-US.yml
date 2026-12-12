@@ -286,6 +286,7 @@ storage:
   older_7d: "Older than 7d"
   older_30d: "Older than 30d"
   older_90d: "Older than 90d"
+  clear_removed_rules: "Clear Removed Rules"
   db_path: "Database File"
   time_span: "Time Span"
   retention_title: "Minute Detail Retention"
@@ -296,6 +297,8 @@ storage:
   confirm_clear_all_desc: "This permanently deletes all minute details and daily summaries from SQLite and cannot be undone."
   confirm_clear_range_title: "Clear traffic in selected date range?"
   confirm_clear_range_desc: "This permanently deletes minute details and daily summaries within the selected range:"
+  confirm_clear_removed_rules_title: "Clear removed rule data?"
+  confirm_clear_removed_rules_desc: "Deletes catalog entries and hit history for rules no longer in config. Active rules and traffic data are kept."
 
 about:
   title: "About mipulse"
@@ -360,6 +363,8 @@ toast:
   cleared_all_traffic: "Cleared all recorded traffic data"
   deleted_range_rows: "Deleted %{detail} detail rows & %{daily} daily rows"
   deleted_older_rows: "Deleted %{detail} detail rows & %{daily} daily rows older than %{days}d"
+  deleted_removed_rules: "Cleared %{catalog} removed rules (%{detail} detail, %{daily} daily)"
+  no_removed_rules_data: "No removed rule data to clear"
   autostart_updated: "Autostart set to %{level} (%{delay}s delay)"
   autostart_off: "Launch at login disabled"
   saved_sys_proxy: "Saved system proxy settings"

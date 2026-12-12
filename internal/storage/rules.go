@@ -803,6 +803,82 @@ func (s *Storage) queryRuleTrendLocked(opts RuleQueryOpts, bucketMs int64, ruleT
 	return finalizeRuleTrendPoints(buckets, effStart, subOpts.EndMs, effBucket), nil
 }
 
+type RemovedRuleCleanupResult struct {
+	CatalogDeleted int64
+	DetailDeleted  int64
+	DailyDeleted   int64
+}
+
+// ClearRemovedRuleData deletes hit buckets, daily summaries, and inactive catalog rows
+// for rules that are no longer active in rule_catalog (only affecting backends that have
+// at least one synced catalog entry).
+func (s *Storage) ClearRemovedRuleData(backendID *int64) (RemovedRuleCleanupResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return RemovedRuleCleanupResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	buildCleanup := func(table string) (string, []any) {
+		var q strings.Builder
+		var args []any
+		q.WriteString("DELETE FROM ")
+		q.WriteString(table)
+		q.WriteString(" WHERE EXISTS (SELECT 1 FROM rule_catalog rc_any WHERE rc_any.backend_id = ")
+		q.WriteString(table)
+		q.WriteString(".backend_id) AND NOT EXISTS (SELECT 1 FROM rule_catalog rc WHERE rc.backend_id = ")
+		q.WriteString(table)
+		q.WriteString(".backend_id AND rc.rule_type = ")
+		q.WriteString(table)
+		q.WriteString(".rule_type AND rc.payload = ")
+		q.WriteString(table)
+		q.WriteString(".payload AND rc.proxy = ")
+		q.WriteString(table)
+		q.WriteString(".proxy AND rc.active = 1)")
+		if backendID != nil && *backendID > 0 {
+			q.WriteString(" AND backend_id = ?")
+			args = append(args, *backendID)
+		}
+		return q.String(), args
+	}
+
+	var out RemovedRuleCleanupResult
+
+	q1, a1 := buildCleanup("rule_hit_buckets")
+	r1, err := tx.Exec(q1, a1...)
+	if err != nil {
+		return RemovedRuleCleanupResult{}, err
+	}
+	out.DetailDeleted, _ = r1.RowsAffected()
+
+	q2, a2 := buildCleanup("rule_hit_daily")
+	r2, err := tx.Exec(q2, a2...)
+	if err != nil {
+		return RemovedRuleCleanupResult{}, err
+	}
+	out.DailyDeleted, _ = r2.RowsAffected()
+
+	var r3 sql.Result
+	if backendID != nil && *backendID > 0 {
+		r3, err = tx.Exec(`DELETE FROM rule_catalog WHERE active = 0 AND backend_id = ?`, *backendID)
+	} else {
+		r3, err = tx.Exec(`DELETE FROM rule_catalog WHERE active = 0`)
+	}
+	if err != nil {
+		return RemovedRuleCleanupResult{}, err
+	}
+	out.CatalogDeleted, _ = r3.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return RemovedRuleCleanupResult{}, err
+	}
+	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	return out, nil
+}
+
 func finalizeRuleTrendPoints(buckets map[int64][2]int64, startMs, endMs, bucketMs int64) []RuleTrendPoint {
 	if bucketMs <= 0 || startMs > endMs {
 		return nil

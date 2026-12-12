@@ -485,6 +485,10 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 							u.ConfirmModalOpen = true
 						}
 					}
+					if ui.Button(c, u.T("storage.clear_removed_rules")).Cursor(ui.CursorPointer).Clicked() {
+						u.ConfirmKind = "removed_rules"
+						u.ConfirmModalOpen = true
+					}
 					ui.Spacer(c)
 					if flatBtn(c, IconTrash, u.T("storage.clear_all"), false, true).Clicked() {
 						u.ConfirmKind = "all"
@@ -535,6 +539,9 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 		} else if u.ConfirmKind == "older" {
 			title = u.T("storage.confirm_clear_range_title")
 			desc = fmt.Sprintf("%s (%s, > %dd)", u.T("storage.confirm_clear_range_desc"), scopeName, u.ConfirmDays)
+		} else if u.ConfirmKind == "removed_rules" {
+			title = u.T("storage.confirm_clear_removed_rules_title")
+			desc = u.T("storage.confirm_clear_removed_rules_desc") + " (" + scopeName + ")"
 		}
 
 		ui.Column(c).Width(360).Gap(12).Children(func() {
@@ -571,6 +578,20 @@ func (u *AppUI) renderSettingsStorage(c *ui.Context, pal theme.Palette, isCompac
 								u.App.NotifyErr(err.Error())
 							} else {
 								u.App.NotifyOK(u.T("toast.deleted_older_rows", "days", fmt.Sprint(days), "detail", fmt.Sprint(det), "daily", fmt.Sprint(day)))
+							}
+						case "removed_rules":
+							u.App.Collector.ClearRemovedRuleBuffer(scopePtr)
+							res, err := u.App.Store.ClearRemovedRuleData(scopePtr)
+							if err != nil {
+								u.App.NotifyErr(err.Error())
+							} else if res.CatalogDeleted == 0 && res.DetailDeleted == 0 && res.DailyDeleted == 0 {
+								u.App.NotifyOK(u.T("toast.no_removed_rules_data"))
+							} else {
+								u.App.NotifyOK(u.T("toast.deleted_removed_rules",
+									"catalog", fmt.Sprint(res.CatalogDeleted),
+									"detail", fmt.Sprint(res.DetailDeleted),
+									"daily", fmt.Sprint(res.DailyDeleted),
+								))
 							}
 						case "range":
 							sMs, eMs, err := storage.ParseDateRangeMs(sStr, eStr)

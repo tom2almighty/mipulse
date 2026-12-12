@@ -765,6 +765,56 @@ func (c *CollectorService) ClearBuffer(backendID *int64) {
 	c.BumpDataVersion()
 }
 
+func (c *CollectorService) ClearRemovedRuleBuffer(backendID *int64) {
+	c.mu.RLock()
+	var targets []*backendRuntime
+	if backendID == nil || *backendID <= 0 {
+		for _, rt := range c.runtimes {
+			targets = append(targets, rt)
+		}
+	} else if rt, ok := c.runtimes[*backendID]; ok {
+		targets = append(targets, rt)
+	}
+	c.mu.RUnlock()
+
+	activeByBackend := make(map[int64]map[RuleKey]struct{}, len(targets))
+	for _, rt := range targets {
+		if !rt.hasCompletedInitialPoll.Load() {
+			continue
+		}
+		rt.rulesMu.Lock()
+		set := make(map[RuleKey]struct{}, len(rt.lastRules))
+		for k := range rt.lastRules {
+			set[k] = struct{}{}
+		}
+		rt.rulesMu.Unlock()
+		activeByBackend[rt.record.ID] = set
+	}
+
+	if len(activeByBackend) == 0 {
+		return
+	}
+
+	removed := false
+	c.mu.Lock()
+	for bk := range c.ruleBuffer {
+		activeSet, synced := activeByBackend[bk.BackendID]
+		if !synced {
+			continue
+		}
+		rk := RuleKey{RuleType: bk.RuleType, Payload: bk.Payload, Proxy: bk.Proxy}
+		if _, ok := activeSet[rk]; !ok {
+			delete(c.ruleBuffer, bk)
+			removed = true
+		}
+	}
+	c.mu.Unlock()
+
+	if removed {
+		c.BumpDataVersion()
+	}
+}
+
 func (c *CollectorService) ClearBufferRange(backendID *int64, startMs, endMs *int64) {
 	c.mu.Lock()
 	for k, e := range c.buffer {

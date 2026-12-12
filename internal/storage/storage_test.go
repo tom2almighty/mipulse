@@ -220,3 +220,90 @@ func TestRuleHitPersistenceAndRangeQueries(t *testing.T) {
 		t.Fatalf("expected catalog raw baseline preserved and last_hit_at reset after ClearTraffic, got: %+v", cat)
 	}
 }
+
+func TestClearRemovedRuleData(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "mipulse-removed-rules.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b1, err := st.UpsertManagedBackend("Local", "http://127.0.0.1:9090", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := st.CreateBackend("Remote", "http://10.0.0.2:9090", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	day1 := int64(20_000) * DailyBucketMs
+	day2 := day1 + DailyBucketMs
+
+	// b1 starts with 2 rules, then rule2 is removed in the next SyncRuleCatalog.
+	if err := st.SyncRuleCatalog(b1.ID, []RuleCatalogEntry{
+		{BackendID: b1.ID, RuleType: "DomainSuffix", Payload: "keep.com", Proxy: "Proxy", RuleIndex: 0, Size: -1, RawHit: 10, UpdatedAt: day1},
+		{BackendID: b1.ID, RuleType: "DomainSuffix", Payload: "old.com", Proxy: "Proxy", RuleIndex: 1, Size: -1, RawHit: 20, UpdatedAt: day1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FlushRuleHitBuckets([]RuleHitBucketEntry{
+		{BackendID: b1.ID, BucketStart: day1 + 60_000, BucketEnd: day1 + 120_000, RuleType: "DomainSuffix", Payload: "keep.com", Proxy: "Proxy", HitCount: 5, MissCount: 10},
+		{BackendID: b1.ID, BucketStart: day1 + 60_000, BucketEnd: day1 + 120_000, RuleType: "DomainSuffix", Payload: "old.com", Proxy: "Proxy", HitCount: 9, MissCount: 15},
+		// b2 has no synced rule_catalog yet; its data must not be touched by ClearRemovedRuleData(nil).
+		{BackendID: b2.ID, BucketStart: day1 + 60_000, BucketEnd: day1 + 120_000, RuleType: "DomainSuffix", Payload: "unsynced.com", Proxy: "Proxy", HitCount: 3, MissCount: 4},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BackfillDailySummary(day2); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FlushRuleHitBuckets([]RuleHitBucketEntry{
+		{BackendID: b1.ID, BucketStart: day2 + 60_000, BucketEnd: day2 + 120_000, RuleType: "DomainSuffix", Payload: "old.com", Proxy: "Proxy", HitCount: 2, MissCount: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove old.com from b1 active rules.
+	if err := st.SyncRuleCatalog(b1.ID, []RuleCatalogEntry{
+		{BackendID: b1.ID, RuleType: "DomainSuffix", Payload: "keep.com", Proxy: "Proxy", RuleIndex: 0, Size: -1, RawHit: 12, UpdatedAt: day2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := st.ClearRemovedRuleData(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CatalogDeleted != 1 || res.DetailDeleted != 2 || res.DailyDeleted != 1 {
+		t.Fatalf("unexpected cleanup result: %+v", res)
+	}
+
+	// Verify keep.com on b1 and unsynced.com on b2 remain intact, while old.com is gone.
+	snap1, err := st.QueryRuleAnalyticsSnapshot(RuleQueryOpts{
+		BackendID:  &b1.ID,
+		StartMs:    day1,
+		EndMs:      day2 + DailyBucketMs,
+		UseSummary: true,
+	}, DailyBucketMs, RuleFilterAll, RuleSortHits, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap1.Rows) != 1 || snap1.Rows[0].Payload != "keep.com" || snap1.Rows[0].HitCount != 5 {
+		t.Fatalf("unexpected b1 rows after cleanup: %+v", snap1.Rows)
+	}
+
+	snap2, err := st.QueryRuleAnalyticsSnapshot(RuleQueryOpts{
+		BackendID:  &b2.ID,
+		StartMs:    day1,
+		EndMs:      day2 + DailyBucketMs,
+		UseSummary: true,
+	}, DailyBucketMs, RuleFilterAll, RuleSortHits, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap2.Rows) != 1 || snap2.Rows[0].Payload != "unsynced.com" || snap2.Rows[0].HitCount != 3 {
+		t.Fatalf("expected unsynced backend data preserved, got: %+v", snap2.Rows)
+	}
+}
