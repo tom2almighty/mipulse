@@ -23,7 +23,7 @@ const (
 )
 
 // AppVersion can be overridden at build time via -ldflags "-X github.com/tom2almighty/mipulse/internal/config.AppVersion=..."
-var AppVersion = "2.1.0"
+var AppVersion = "2.1.1"
 
 type UiDensity string
 
