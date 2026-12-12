@@ -175,6 +175,53 @@ func (s *Storage) initSchema() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_daily_dim_time ON traffic_daily (dimension, day_start, day_end);`,
 		`CREATE INDEX IF NOT EXISTS idx_daily_backend_dim_time ON traffic_daily (backend_id, dimension, day_start, day_end);`,
+		`CREATE TABLE IF NOT EXISTS rule_catalog (
+			backend_id INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+			rule_type TEXT NOT NULL,
+			payload TEXT NOT NULL,
+			proxy TEXT NOT NULL,
+			rule_index INTEGER NOT NULL DEFAULT 0,
+			size INTEGER NOT NULL DEFAULT -1,
+			disabled INTEGER NOT NULL DEFAULT 0,
+			active INTEGER NOT NULL DEFAULT 1,
+			raw_hit INTEGER NOT NULL DEFAULT 0,
+			raw_miss INTEGER NOT NULL DEFAULT 0,
+			last_hit_at INTEGER NOT NULL DEFAULT 0,
+			last_miss_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (backend_id, rule_type, payload, proxy)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_rule_catalog_backend_active ON rule_catalog (backend_id, active);`,
+		`CREATE TABLE IF NOT EXISTS rule_hit_buckets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			backend_id INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+			bucket_start INTEGER NOT NULL,
+			bucket_end INTEGER NOT NULL,
+			rule_type TEXT NOT NULL,
+			payload TEXT NOT NULL,
+			proxy TEXT NOT NULL,
+			hit_count INTEGER NOT NULL DEFAULT 0,
+			miss_count INTEGER NOT NULL DEFAULT 0,
+			last_hit_at INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(backend_id, bucket_start, bucket_end, rule_type, payload, proxy)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_rule_buckets_time ON rule_hit_buckets (bucket_start, bucket_end);`,
+		`CREATE INDEX IF NOT EXISTS idx_rule_buckets_backend_time ON rule_hit_buckets (backend_id, bucket_start, bucket_end);`,
+		`CREATE TABLE IF NOT EXISTS rule_hit_daily (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			backend_id INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+			day_start INTEGER NOT NULL,
+			day_end INTEGER NOT NULL,
+			rule_type TEXT NOT NULL,
+			payload TEXT NOT NULL,
+			proxy TEXT NOT NULL,
+			hit_count INTEGER NOT NULL DEFAULT 0,
+			miss_count INTEGER NOT NULL DEFAULT 0,
+			last_hit_at INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(backend_id, day_start, day_end, rule_type, payload, proxy)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_rule_daily_time ON rule_hit_daily (day_start, day_end);`,
+		`CREATE INDEX IF NOT EXISTS idx_rule_daily_backend_time ON rule_hit_daily (backend_id, day_start, day_end);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

@@ -1,6 +1,11 @@
 package mihomo
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestReadYAMLConnection(t *testing.T) {
 	yml := `
@@ -79,5 +84,60 @@ func TestFakeIPAndNormalizeHost(t *testing.T) {
 		if got := NormalizeHost(in); got != want {
 			t.Errorf("NormalizeHost(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestClientRules(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rules" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"rules": [
+				{
+					"index": 0,
+					"type": "DomainSuffix",
+					"payload": "github.com",
+					"proxy": "Proxy",
+					"size": -1,
+					"extra": {
+						"disabled": false,
+						"hitCount": 42,
+						"hitAt": "2026-12-12T08:00:00Z",
+						"missCount": 100,
+						"missAt": "2026-12-12T08:01:00Z"
+					}
+				},
+				{
+					"index": 1,
+					"type": "Match",
+					"payload": "",
+					"proxy": "DIRECT",
+					"size": -1
+				}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient()
+	resp, err := c.Rules(context.Background(), ControllerSettings{URL: srv.URL, Secret: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Rules) != 2 {
+		t.Fatalf("got %d rules, want 2", len(resp.Rules))
+	}
+	if resp.Rules[0].Extra == nil || resp.Rules[0].Extra.HitCount != 42 || resp.Rules[0].Extra.MissCount != 100 {
+		t.Fatalf("unexpected rule[0] extra: %+v", resp.Rules[0].Extra)
+	}
+	if resp.Rules[1].Extra != nil || resp.Rules[1].Type != "Match" {
+		t.Fatalf("unexpected rule[1]: %+v", resp.Rules[1])
 	}
 }

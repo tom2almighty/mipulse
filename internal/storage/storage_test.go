@@ -122,3 +122,101 @@ func TestStorageLifecycleAndHybridQueries(t *testing.T) {
 		t.Fatalf("unexpected storage stats: %+v, err=%v", stats, err)
 	}
 }
+
+func TestRuleHitPersistenceAndRangeQueries(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "mipulse-rules.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b, err := st.UpsertManagedBackend("Local", "http://127.0.0.1:9090", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	day1 := int64(20_000) * DailyBucketMs
+	day2 := day1 + DailyBucketMs
+
+	// Sync catalog: 3 active rules (one matched, one zero-hit, one DIRECT).
+	if err := st.SyncRuleCatalog(b.ID, []RuleCatalogEntry{
+		{BackendID: b.ID, RuleType: "DomainSuffix", Payload: "github.com", Proxy: "Proxy", RuleIndex: 0, Size: -1, RawHit: 100, RawMiss: 500, LastHitAt: day2 + 120_000, UpdatedAt: day2},
+		{BackendID: b.ID, RuleType: "RuleSet", Payload: "unused-set", Proxy: "Proxy", RuleIndex: 1, Size: 50, RawHit: 0, RawMiss: 500, UpdatedAt: day2},
+		{BackendID: b.ID, RuleType: "GeoIP", Payload: "CN", Proxy: "DIRECT", RuleIndex: 2, Size: 1000, RawHit: 80, RawMiss: 20, LastHitAt: day1 + 60_000, UpdatedAt: day2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day1 bucket -> backfill into rule_hit_daily.
+	if err := st.FlushRuleHitBuckets([]RuleHitBucketEntry{
+		{BackendID: b.ID, BucketStart: day1 + 60_000, BucketEnd: day1 + 120_000, RuleType: "DomainSuffix", Payload: "github.com", Proxy: "Proxy", HitCount: 10, MissCount: 40, LastHitAt: day1 + 90_000},
+		{BackendID: b.ID, BucketStart: day1 + 60_000, BucketEnd: day1 + 120_000, RuleType: "GeoIP", Payload: "CN", Proxy: "DIRECT", HitCount: 5, MissCount: 5, LastHitAt: day1 + 95_000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BackfillDailySummary(day2); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day2 bucket + in-memory buffer.
+	if err := st.FlushRuleHitBuckets([]RuleHitBucketEntry{
+		{BackendID: b.ID, BucketStart: day2 + 60_000, BucketEnd: day2 + 120_000, RuleType: "DomainSuffix", Payload: "github.com", Proxy: "Proxy", HitCount: 7, MissCount: 20, LastHitAt: day2 + 100_000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	buf := []RuleHitBucketEntry{
+		{BackendID: b.ID, BucketStart: day2 + 180_000, BucketEnd: day2 + 240_000, RuleType: "DomainSuffix", Payload: "github.com", Proxy: "Proxy", HitCount: 3, MissCount: 10, LastHitAt: day2 + 200_000},
+	}
+
+	selKey := RuleRowKey("DomainSuffix", "github.com", "Proxy")
+	snap, err := st.QueryRuleAnalyticsSnapshot(RuleQueryOpts{
+		BackendID:     &b.ID,
+		StartMs:       day1,
+		EndMs:         day2 + DailyBucketMs - 1,
+		UseSummary:    true,
+		ExcludeDirect: true,
+		Buffer:        buf,
+	}, DailyBucketMs, RuleFilterAll, RuleSortHits, selKey, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if snap.Overview.TotalRules != 2 || snap.Overview.MatchedRules != 1 || snap.Overview.ZeroHitRules != 1 || snap.Overview.TotalHits != 20 || snap.Overview.TotalMisses != 70 {
+		t.Fatalf("unexpected rule overview: %+v", snap.Overview)
+	}
+	if len(snap.Rows) != 2 || snap.Rows[0].Payload != "github.com" || snap.Rows[0].HitCount != 20 || snap.Rows[1].Payload != "unused-set" || snap.Rows[1].HitCount != 0 {
+		t.Fatalf("unexpected rule rows: %+v", snap.Rows)
+	}
+	if snap.SelectedRow == nil || len(snap.SelectedTrend) != 2 || snap.SelectedTrend[0].HitCount != 10 || snap.SelectedTrend[1].HitCount != 10 {
+		t.Fatalf("unexpected selected rule trend: row=%+v trend=%+v", snap.SelectedRow, snap.SelectedTrend)
+	}
+
+	// Zero-hit filter should isolate unused-set.
+	zeroSnap, err := st.QueryRuleAnalyticsSnapshot(RuleQueryOpts{
+		BackendID:     &b.ID,
+		StartMs:       day1,
+		EndMs:         day2 + DailyBucketMs - 1,
+		UseSummary:    true,
+		ExcludeDirect: true,
+		Buffer:        buf,
+	}, DailyBucketMs, RuleFilterZeroHit, RuleSortHits, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zeroSnap.Rows) != 1 || zeroSnap.Rows[0].Payload != "unused-set" {
+		t.Fatalf("unexpected zero-hit filter rows: %+v", zeroSnap.Rows)
+	}
+
+	// ClearTraffic must wipe hit buckets/daily while preserving active catalog raw_hit baselines.
+	if err := st.ClearTraffic(&b.ID); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := st.LoadRuleCatalog(b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cat) != 3 || cat[0].RawHit != 100 || cat[0].LastHitAt != 0 {
+		t.Fatalf("expected catalog raw baseline preserved and last_hit_at reset after ClearTraffic, got: %+v", cat)
+	}
+}

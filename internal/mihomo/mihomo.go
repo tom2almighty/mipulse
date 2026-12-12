@@ -251,6 +251,27 @@ type ConnectionsSnapshot struct {
 	Memory        int64           `json:"memory"`
 }
 
+type RuleExtra struct {
+	Disabled  bool      `json:"disabled"`
+	HitCount  uint64    `json:"hitCount"`
+	HitAt     time.Time `json:"hitAt"`
+	MissCount uint64    `json:"missCount"`
+	MissAt    time.Time `json:"missAt"`
+}
+
+type RawRule struct {
+	Index   int        `json:"index"`
+	Type    string     `json:"type"`
+	Payload string     `json:"payload"`
+	Proxy   string     `json:"proxy"`
+	Size    int        `json:"size"`
+	Extra   *RuleExtra `json:"extra,omitempty"`
+}
+
+type RulesResponse struct {
+	Rules []RawRule `json:"rules"`
+}
+
 type ResolvedConnection struct {
 	SourceIP      string
 	Host          string
@@ -534,6 +555,12 @@ func (c *Client) SetTun(ctx context.Context, ctrl ControllerSettings, enable boo
 func (c *Client) Connections(ctx context.Context, ctrl ControllerSettings) (ConnectionsSnapshot, error) {
 	var out ConnectionsSnapshot
 	err := c.doJSON(ctx, http.MethodGet, ctrl, "/connections", nil, &out)
+	return out, err
+}
+
+func (c *Client) Rules(ctx context.Context, ctrl ControllerSettings) (RulesResponse, error) {
+	var out RulesResponse
+	err := c.doJSON(ctx, http.MethodGet, ctrl, "/rules", nil, &out)
 	return out, err
 }
 

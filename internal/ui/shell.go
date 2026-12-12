@@ -75,6 +75,8 @@ func (u *AppUI) Render(c *ui.Context) {
 					u.renderExplorerPage(c, pal, w, h, isCompact)
 				case PageFlow:
 					u.renderFlowPage(c, pal, w, h, isCompact)
+				case PageRules:
+					u.renderRulesPage(c, pal, w, h, isCompact)
 				case PageCore:
 					u.renderCorePage(c, pal, isCompact)
 				case PageBackends:
@@ -136,6 +138,7 @@ func (u *AppUI) renderMiniIconRail(c *ui.Context, pal theme.Palette, width float
 			u.railMiniItem(c, pal, PageTrends, IconActivity, u.T("nav.trends"), false, ui.Color{})
 			u.railMiniItem(c, pal, PageExplorer, IconTrophy, u.T("nav.explorer"), false, ui.Color{})
 			u.railMiniItem(c, pal, PageFlow, IconGitFork, u.T("nav.flow"), false, ui.Color{})
+			u.railMiniItem(c, pal, PageRules, IconListChecks, u.T("nav.rules"), false, ui.Color{})
 
 			ui.Box(c).Width(20).Height(1).Background(t.Border).Margin(4, 0)
 
@@ -340,6 +343,7 @@ func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float3
 			u.sidebarNavRow(c, pal, PageTrends, IconActivity, u.T("nav.trends"), "", false)
 			u.sidebarNavRow(c, pal, PageExplorer, IconTrophy, u.T("nav.explorer"), "", false)
 			u.sidebarNavRow(c, pal, PageFlow, IconGitFork, u.T("nav.flow"), "", false)
+			u.sidebarNavRow(c, pal, PageRules, IconListChecks, u.T("nav.rules"), "", false)
 
 			ui.Box(c).Height(10)
 
@@ -663,6 +667,8 @@ func (u *AppUI) pageTitle() string {
 		return u.T("nav.explorer")
 	case PageFlow:
 		return u.T("nav.flow")
+	case PageRules:
+		return u.T("nav.rules")
 	case PageCore:
 		return u.T("nav.local_core")
 	case PageBackends:
@@ -729,7 +735,11 @@ func (u *AppUI) renderHeaderContextualActions(c *ui.Context, pal theme.Palette, 
 			u.renderMonitorHeaderFilters(c, pal, wsW, isCompact)
 		} else {
 			if iconBtn(c, IconRotateCw, 28, false, t.Accent, u.T("common.refresh")).Clicked() {
-				u.TriggerOverviewQuery(true, isCompact)
+				if u.ActivePage == PageRules {
+					u.syncRulesManual(isCompact)
+				} else {
+					u.TriggerOverviewQuery(true, isCompact)
+				}
 			}
 		}
 	case u.ActivePage == PageCore:

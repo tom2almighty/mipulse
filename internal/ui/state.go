@@ -22,6 +22,7 @@ const (
 	PageTrends   = "trends"
 	PageExplorer = "explorer"
 	PageFlow     = "flow"
+	PageRules    = "rules"
 	PageCore     = "core"
 	PageBackends = "backends"
 	PageSettings = "settings"
@@ -44,13 +45,15 @@ type AppUI struct {
 	winMu sync.Mutex
 	win   *mygo.Window
 
-	ActivePage       string
-	SidebarCollapsed bool
-	SettingsSubTab   int // 0: General, 1: Appearance, 2: Storage, 3: About
-	MainScroll       ui.ScrollState
-	BreakdownScroll  ui.ScrollState
-	DrillScroll      ui.ScrollState
-	RankingListState ui.ListState
+	ActivePage           string
+	SidebarCollapsed     bool
+	SettingsSubTab       int // 0: General, 1: Appearance, 2: Storage, 3: About
+	MainScroll           ui.ScrollState
+	BreakdownScroll      ui.ScrollState
+	DrillScroll          ui.ScrollState
+	RankingListState     ui.ListState
+	RulesListState       ui.ListState
+	RulesInspectorScroll ui.ScrollState
 
 	// Shared Monitor Filters
 	Range              TimeRange
@@ -83,6 +86,14 @@ type AppUI struct {
 	FlowKindIdx     int // 0: Proc->Out, 1: Rule->Out, 2: Host->Out, 3: Proc->Host
 	SankeyHoverSide int // -1 none, 0 src, 1 dst
 	SankeyHoverIdx  int
+
+	// Rules analytics state
+	RuleFilterIdx     int // 0: All, 1: Hit, 2: ZeroHit, 3: Disabled
+	RuleSortBy        storage.RuleSortBy
+	RuleSearchQuery   string
+	SelectedRuleKey   string
+	RuleTrendHoverIdx int
+	RuleSyncing       atomic.Bool
 
 	// Core & Backends form states
 	CoreSettingsOpen    bool
@@ -128,6 +139,7 @@ type AppUI struct {
 	BackendsCache   []storage.BackendRecord
 	TrendSnap       storage.OverviewTrendSnapshot
 	AnalyticsSnap   storage.OverviewAnalyticsSnapshot
+	RuleSnap        storage.RuleAnalyticsSnapshot
 	StorageStats    storage.StorageStats
 	UpdateState     updater.State
 
@@ -145,26 +157,28 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 	cfg := app.Core.Config()
 	now := time.Now()
 	u := &AppUI{
-		App:              app,
-		ActivePage:       PageTrends,
-		SidebarCollapsed: cfg.Ui.SidebarCollapsed,
-		Range:            Range24H,
-		CustomStartDate:  now.AddDate(0, 0, -7),
-		CustomEndDate:    now,
-		CleanupStartDate: now.AddDate(0, 0, -30),
-		CleanupEndDate:   now,
-		SortBy:           storage.SortTotal,
-		DrillDim:         storage.DimHost,
-		TrendHoverIdx:    -1,
-		DonutHoverIdx:    -1,
-		EntityHoverIdx:   -1,
-		SankeyHoverSide:  -1,
-		SankeyHoverIdx:   -1,
-		CorePathInput:    cfg.Core.Path,
-		CoreSettingsOpen: cfg.Core.Path == "",
-		SysProxyHost:     cfg.SystemProxy.Host,
-		SysProxyBypass:   cfg.SystemProxy.Bypass,
-		AutostartDelay:   15,
+		App:               app,
+		ActivePage:        PageTrends,
+		SidebarCollapsed:  cfg.Ui.SidebarCollapsed,
+		Range:             Range24H,
+		CustomStartDate:   now.AddDate(0, 0, -7),
+		CustomEndDate:     now,
+		CleanupStartDate:  now.AddDate(0, 0, -30),
+		CleanupEndDate:    now,
+		SortBy:            storage.SortTotal,
+		DrillDim:          storage.DimHost,
+		RuleSortBy:        storage.RuleSortHits,
+		TrendHoverIdx:     -1,
+		DonutHoverIdx:     -1,
+		EntityHoverIdx:    -1,
+		SankeyHoverSide:   -1,
+		SankeyHoverIdx:    -1,
+		RuleTrendHoverIdx: -1,
+		CorePathInput:     cfg.Core.Path,
+		CoreSettingsOpen:  cfg.Core.Path == "",
+		SysProxyHost:      cfg.SystemProxy.Host,
+		SysProxyBypass:    cfg.SystemProxy.Bypass,
+		AutostartDelay:    15,
 	}
 	if cfg.SystemProxy.UseCustom {
 		u.SysProxyUseCustom = 1
@@ -205,7 +219,7 @@ func (u *AppUI) T(key string, kv ...string) string {
 }
 
 func (u *AppUI) isMonitorPage() bool {
-	return u.ActivePage == PageTrends || u.ActivePage == PageExplorer || u.ActivePage == PageFlow || u.ActivePage == ""
+	return u.ActivePage == PageTrends || u.ActivePage == PageExplorer || u.ActivePage == PageFlow || u.ActivePage == PageRules || u.ActivePage == ""
 }
 
 func (u *AppUI) navigateTo(page string) {
@@ -346,6 +360,19 @@ func (u *AppUI) flowKind() storage.FlowKind {
 	}
 }
 
+func (u *AppUI) ruleFilter() storage.RuleFilter {
+	switch u.RuleFilterIdx {
+	case 1:
+		return storage.RuleFilterHit
+	case 2:
+		return storage.RuleFilterZeroHit
+	case 3:
+		return storage.RuleFilterDisabled
+	default:
+		return storage.RuleFilterAll
+	}
+}
+
 func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 	if !u.isMonitorPage() {
 		return
@@ -359,11 +386,12 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 	if u.SelectedBackendID != nil {
 		bidVal = *u.SelectedBackendID
 	}
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%v",
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%d|%s|%s|%v",
 		page, u.Range, u.CustomStartStr, u.CustomEndStr, u.DNSFilter,
 		bidVal, cfg.Monitor.FilterDirectTraffic, cfg.Monitor.DomainGroupingEnabled,
 		u.BreakdownTab, u.AnalyticsDimIdx, u.FlowKindIdx,
-		u.SortBy, u.SelectedEntity, u.DrillDim, isCompact,
+		u.SortBy, u.SelectedEntity, u.DrillDim,
+		u.RuleFilterIdx, u.RuleSortBy, u.SelectedRuleKey, isCompact,
 	)
 
 	ver := u.App.Collector.DataVersion()
@@ -387,6 +415,36 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 
 	seq := u.querySeq.Add(1)
 	startMs, endMs, bucketMs, useSummary := u.resolveQueryWindow()
+
+	if page == PageRules {
+		ruleOpts := storage.RuleQueryOpts{
+			BackendID:     u.SelectedBackendID,
+			StartMs:       startMs,
+			EndMs:         endMs,
+			UseSummary:    useSummary,
+			ExcludeDirect: cfg.Monitor.FilterDirectTraffic,
+			Buffer:        u.App.Collector.RuleBufferSnapshot(),
+		}
+		rFilter := u.ruleFilter()
+		rSort := u.RuleSortBy
+		rSel := u.SelectedRuleKey
+		rSupport := u.App.Collector.RulesSupported(u.SelectedBackendID)
+
+		go func() {
+			snap, err := u.App.Store.QueryRuleAnalyticsSnapshot(ruleOpts, bucketMs, rFilter, rSort, rSel, rSupport)
+			if err != nil || seq != u.querySeq.Load() {
+				return
+			}
+			if w := u.Window(); w != nil && !w.IsDestroyed() {
+				w.Update(func() {
+					u.RuleSnap = snap
+					u.SelectedRuleKey = snap.SelectedKey
+				})
+			}
+		}()
+		return
+	}
+
 	opts := storage.QueryOpts{
 		BackendID:      u.SelectedBackendID,
 		StartMs:        startMs,

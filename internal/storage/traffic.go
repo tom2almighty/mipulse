@@ -54,6 +54,13 @@ func (s *Storage) BackfillDailySummary(beforeMs int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.backfillTrafficDailyLocked(beforeMs); err != nil {
+		return err
+	}
+	return s.backfillRuleDailyLocked(beforeMs)
+}
+
+func (s *Storage) backfillTrafficDailyLocked(beforeMs int64) error {
 	var startMs int64
 	if err := s.db.QueryRow(`SELECT COALESCE(MAX(day_end), 0) FROM traffic_daily`).Scan(&startMs); err != nil {
 		return err
@@ -136,6 +143,11 @@ func (s *Storage) CleanupExpiredDetails(nowMs int64, retentionDays uint32) (int6
 		return 0, err
 	}
 	affected, _ := res.RowsAffected()
+	if res2, err := s.db.Exec(`DELETE FROM rule_hit_buckets WHERE bucket_end < ?`, cutoff); err == nil {
+		if a2, err := res2.RowsAffected(); err == nil {
+			affected += a2
+		}
+	}
 	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
 	return affected, nil
 }
@@ -192,11 +204,35 @@ func (s *Storage) ClearTraffic(backendID *int64) error {
 		if _, err := tx.Exec(`DELETE FROM traffic_daily WHERE backend_id = ?`, *backendID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM rule_hit_buckets WHERE backend_id = ?`, *backendID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM rule_hit_daily WHERE backend_id = ?`, *backendID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM rule_catalog WHERE backend_id = ? AND active = 0`, *backendID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE rule_catalog SET last_hit_at = 0, last_miss_at = 0 WHERE backend_id = ?`, *backendID); err != nil {
+			return err
+		}
 	} else {
 		if _, err := tx.Exec(`DELETE FROM traffic_buckets`); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM traffic_daily`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM rule_hit_buckets`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM rule_hit_daily`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM rule_catalog WHERE active = 0`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE rule_catalog SET last_hit_at = 0, last_miss_at = 0`); err != nil {
 			return err
 		}
 	}
@@ -256,6 +292,24 @@ func (s *Storage) ClearTrafficRange(backendID *int64, startMs, endMs *int64) (de
 	}
 	dailyDeleted, _ = r2.RowsAffected()
 
+	q3, a3 := buildDelete("rule_hit_buckets", "bucket_start", "bucket_end")
+	r3, err := tx.Exec(q3, a3...)
+	if err != nil {
+		return 0, 0, err
+	}
+	if n, _ := r3.RowsAffected(); n > 0 {
+		detailDeleted += n
+	}
+
+	q4, a4 := buildDelete("rule_hit_daily", "day_start", "day_end")
+	r4, err := tx.Exec(q4, a4...)
+	if err != nil {
+		return 0, 0, err
+	}
+	if n, _ := r4.RowsAffected(); n > 0 {
+		dailyDeleted += n
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
 	}
@@ -273,34 +327,47 @@ func (s *Storage) StorageStats() (StorageStats, error) {
 		WALSizeBytes: walSize,
 	}
 
+	var ruleDetailRows, ruleDailyRows int64
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_buckets`).Scan(&stats.DetailRowCount)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_daily`).Scan(&stats.SummaryRowCount)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_buckets`).Scan(&ruleDetailRows)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_daily`).Scan(&ruleDailyRows)
+	stats.DetailRowCount += ruleDetailRows
+	stats.SummaryRowCount += ruleDailyRows
 
 	var od, osum, nd, nsum sql.NullInt64
+	var rod, rosum, rnd, rnsum sql.NullInt64
 	_ = s.db.QueryRow(`SELECT MIN(bucket_start), MAX(bucket_end) FROM traffic_buckets`).Scan(&od, &nd)
 	_ = s.db.QueryRow(`SELECT MIN(day_start), MAX(day_end) FROM traffic_daily`).Scan(&osum, &nsum)
+	_ = s.db.QueryRow(`SELECT MIN(bucket_start), MAX(bucket_end) FROM rule_hit_buckets`).Scan(&rod, &rnd)
+	_ = s.db.QueryRow(`SELECT MIN(day_start), MAX(day_end) FROM rule_hit_daily`).Scan(&rosum, &rnsum)
 
-	if od.Valid {
-		v := od.Int64
-		stats.OldestDetailTs = &v
-	}
-	if osum.Valid {
-		v := osum.Int64
-		stats.OldestSummaryTs = &v
-	}
-	if nd.Valid && nsum.Valid {
-		v := nd.Int64
-		if nsum.Int64 > v {
-			v = nsum.Int64
+	pickMin := func(a, b sql.NullInt64) *int64 {
+		var best *int64
+		if a.Valid {
+			v := a.Int64
+			best = &v
 		}
-		stats.NewestTs = &v
-	} else if nd.Valid {
-		v := nd.Int64
-		stats.NewestTs = &v
-	} else if nsum.Valid {
-		v := nsum.Int64
-		stats.NewestTs = &v
+		if b.Valid && (best == nil || b.Int64 < *best) {
+			v := b.Int64
+			best = &v
+		}
+		return best
 	}
+	pickMax := func(vals ...sql.NullInt64) *int64 {
+		var best *int64
+		for _, item := range vals {
+			if item.Valid && (best == nil || item.Int64 > *best) {
+				v := item.Int64
+				best = &v
+			}
+		}
+		return best
+	}
+
+	stats.OldestDetailTs = pickMin(od, rod)
+	stats.OldestSummaryTs = pickMin(osum, rosum)
+	stats.NewestTs = pickMax(nd, nsum, rnd, rnsum)
 	return stats, nil
 }
 

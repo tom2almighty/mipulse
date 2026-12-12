@@ -54,8 +54,40 @@ type BackendStatus struct {
 	ActiveConnections       int
 	ActiveFakeIPConnections int
 	UnresolvedFakeIPConns   int
+	RulesSupported          bool
+	LastRulesSyncMs         int64
 	LastError               string
 	LastUpdatedMs           int64
+}
+
+const (
+	rulesPollInterval      = 5 * time.Minute
+	rulesManualMinInterval = 2 * time.Second
+)
+
+type RuleKey struct {
+	RuleType string
+	Payload  string
+	Proxy    string
+}
+
+type RuleBucketKey struct {
+	BackendID   int64
+	BucketStart int64
+	RuleType    string
+	Payload     string
+	Proxy       string
+}
+
+type ruleBaseline struct {
+	rawHit     int64
+	rawMiss    int64
+	lastHitAt  int64
+	lastMissAt int64
+	ruleIndex  int
+	size       int
+	disabled   bool
+	active     bool
 }
 
 type connTraffic struct {
@@ -67,6 +99,8 @@ type backendRuntime struct {
 	record        storage.BackendRecord
 	cancel        context.CancelFunc
 	done          chan struct{}
+	rulesDone     chan struct{}
+	rulesTrigger  chan struct{}
 	status        BackendStatus
 	speedHistory  []SpeedPoint
 	lastSpeedAtMs int64
@@ -76,6 +110,14 @@ type backendRuntime struct {
 	hasSample     bool
 	lastConns     map[string]connTraffic
 	detector      mihomo.FakeIPDetector
+
+	rulesMu                 sync.Mutex
+	lastRules               map[RuleKey]ruleBaseline
+	rulesCatalogLoaded      bool
+	lastRulesPollAt         time.Time
+	hasActivitySincePoll    atomic.Bool
+	hasCompletedInitialPoll atomic.Bool
+	rulesForceTrigger       chan struct{}
 }
 
 type CollectorService struct {
@@ -84,9 +126,10 @@ type CollectorService struct {
 	monitorCfg  atomic.Value // config.MonitorConfig
 	dataVersion atomic.Uint64
 
-	mu       sync.RWMutex
-	runtimes map[int64]*backendRuntime
-	buffer   map[BucketKey]storage.TrafficBucketEntry
+	mu         sync.RWMutex
+	runtimes   map[int64]*backendRuntime
+	buffer     map[BucketKey]storage.TrafficBucketEntry
+	ruleBuffer map[RuleBucketKey]storage.RuleHitBucketEntry
 
 	maintCancel context.CancelFunc
 	maintDone   chan struct{}
@@ -94,10 +137,11 @@ type CollectorService struct {
 
 func NewService(store *storage.Storage, client *mihomo.Client, cfg config.MonitorConfig) *CollectorService {
 	c := &CollectorService{
-		store:    store,
-		client:   client,
-		runtimes: make(map[int64]*backendRuntime),
-		buffer:   make(map[BucketKey]storage.TrafficBucketEntry),
+		store:      store,
+		client:     client,
+		runtimes:   make(map[int64]*backendRuntime),
+		buffer:     make(map[BucketKey]storage.TrafficBucketEntry),
+		ruleBuffer: make(map[RuleBucketKey]storage.RuleHitBucketEntry),
 	}
 	c.monitorCfg.Store(cfg)
 	return c
@@ -166,11 +210,15 @@ func (c *CollectorService) ReloadBackends() error {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		rt := &backendRuntime{
-			record:    rec,
-			cancel:    cancel,
-			done:      make(chan struct{}),
-			lastConns: make(map[string]connTraffic),
-			detector:  mihomo.NewFakeIPDetector(nil),
+			record:            rec,
+			cancel:            cancel,
+			done:              make(chan struct{}),
+			rulesDone:         make(chan struct{}),
+			rulesTrigger:      make(chan struct{}, 1),
+			rulesForceTrigger: make(chan struct{}, 1),
+			lastConns:         make(map[string]connTraffic),
+			lastRules:         make(map[RuleKey]ruleBaseline),
+			detector:          mihomo.NewFakeIPDetector(nil),
 			status: BackendStatus{
 				BackendID: rec.ID,
 				Name:      rec.Name,
@@ -181,6 +229,7 @@ func (c *CollectorService) ReloadBackends() error {
 		}
 		c.runtimes[rec.ID] = rt
 		go c.runBackendLoop(ctx, rec.ID, rt)
+		go c.runRulesPollLoop(ctx, rec.ID, rt)
 	}
 	c.mu.Unlock()
 
@@ -209,7 +258,10 @@ func (c *CollectorService) runBackendLoop(ctx context.Context, backendID int64, 
 
 		var wsConnected bool
 		wsErr := c.client.StreamConnections(ctx, ctrl, func(snap mihomo.ConnectionsSnapshot) {
-			wsConnected = true
+			if !wsConnected {
+				wsConnected = true
+				triggerRulePoll(rt)
+			}
 			backoff = 2 * time.Second
 			c.processSnapshot(backendID, "ws", snap)
 		})
@@ -333,6 +385,10 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 		return
 	}
 
+	prevUpload := rt.lastUpload
+	prevDownload := rt.lastDownload
+	prevHasSample := rt.hasSample
+
 	counterReset := rt.hasSample && (snap.UploadTotal < rt.lastUpload || snap.DownloadTotal < rt.lastDownload)
 	if counterReset {
 		rt.lastConns = make(map[string]connTraffic)
@@ -364,6 +420,7 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 	nextConns := make(map[string]connTraffic, len(snap.Connections))
 	var activeFake, unresolvedFake int
 	var hasTrafficDelta bool
+	hasNewConn := false
 
 	for _, conn := range snap.Connections {
 		nextConns[conn.ID] = connTraffic{upload: conn.Upload, download: conn.Download}
@@ -380,6 +437,7 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 				dd = conn.Download
 			}
 		} else {
+			hasNewConn = true
 			du = conn.Upload
 			dd = conn.Download
 		}
@@ -430,6 +488,10 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 			cur.HitCount++
 			c.buffer[key] = cur
 		}
+	}
+
+	if !prevHasSample || hasTrafficDelta || hasNewConn || snap.UploadTotal != prevUpload || snap.DownloadTotal != prevDownload {
+		rt.hasActivitySincePoll.Store(true)
 	}
 
 	rt.lastConns = nextConns
@@ -537,6 +599,12 @@ func (c *CollectorService) AggregatedStatus(backendID *int64) BackendStatus {
 		if st.TunEnabled {
 			agg.TunEnabled = true
 		}
+		if st.RulesSupported {
+			agg.RulesSupported = true
+		}
+		if st.LastRulesSyncMs > agg.LastRulesSyncMs {
+			agg.LastRulesSyncMs = st.LastRulesSyncMs
+		}
 		agg.UploadSpeed += st.UploadSpeed
 		agg.DownloadSpeed += st.DownloadSpeed
 		agg.UploadTotal += st.UploadTotal
@@ -600,18 +668,100 @@ func (c *CollectorService) BufferSnapshot() []storage.TrafficBucketEntry {
 	return out
 }
 
+func (c *CollectorService) RuleBufferSnapshot() []storage.RuleHitBucketEntry {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]storage.RuleHitBucketEntry, 0, len(c.ruleBuffer))
+	for _, e := range c.ruleBuffer {
+		out = append(out, e)
+	}
+	return out
+}
+
+func (c *CollectorService) RulesSupported(backendID *int64) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if backendID != nil && *backendID > 0 {
+		if rt, ok := c.runtimes[*backendID]; ok {
+			return rt.status.RulesSupported
+		}
+		return false
+	}
+	for _, rt := range c.runtimes {
+		if rt.status.RulesSupported {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *CollectorService) TriggerRulesRefresh(backendID *int64) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if backendID != nil && *backendID > 0 {
+		if rt, ok := c.runtimes[*backendID]; ok {
+			triggerRulePollForce(rt)
+		}
+		return
+	}
+	for _, rt := range c.runtimes {
+		triggerRulePollForce(rt)
+	}
+}
+
+func (c *CollectorService) LastRulesSyncMs(backendID *int64) int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if backendID != nil && *backendID > 0 {
+		if rt, ok := c.runtimes[*backendID]; ok {
+			return rt.status.LastRulesSyncMs
+		}
+		return 0
+	}
+	var latest int64
+	for _, rt := range c.runtimes {
+		if rt.status.LastRulesSyncMs > latest {
+			latest = rt.status.LastRulesSyncMs
+		}
+	}
+	return latest
+}
+
 func (c *CollectorService) ClearBuffer(backendID *int64) {
 	c.mu.Lock()
+	var targets []*backendRuntime
 	if backendID == nil || *backendID <= 0 {
 		c.buffer = make(map[BucketKey]storage.TrafficBucketEntry)
+		c.ruleBuffer = make(map[RuleBucketKey]storage.RuleHitBucketEntry)
+		for _, rt := range c.runtimes {
+			targets = append(targets, rt)
+		}
 	} else {
 		for k := range c.buffer {
 			if k.BackendID == *backendID {
 				delete(c.buffer, k)
 			}
 		}
+		for k := range c.ruleBuffer {
+			if k.BackendID == *backendID {
+				delete(c.ruleBuffer, k)
+			}
+		}
+		if rt, ok := c.runtimes[*backendID]; ok {
+			targets = append(targets, rt)
+		}
 	}
 	c.mu.Unlock()
+
+	for _, rt := range targets {
+		rt.rulesMu.Lock()
+		for k, b := range rt.lastRules {
+			b.lastHitAt = 0
+			b.lastMissAt = 0
+			rt.lastRules[k] = b
+		}
+		rt.rulesMu.Unlock()
+	}
 	c.BumpDataVersion()
 }
 
@@ -629,6 +779,18 @@ func (c *CollectorService) ClearBufferRange(backendID *int64, startMs, endMs *in
 		}
 		delete(c.buffer, k)
 	}
+	for k, e := range c.ruleBuffer {
+		if backendID != nil && *backendID > 0 && k.BackendID != *backendID {
+			continue
+		}
+		if startMs != nil && e.BucketEnd < *startMs {
+			continue
+		}
+		if endMs != nil && e.BucketStart > *endMs {
+			continue
+		}
+		delete(c.ruleBuffer, k)
+	}
 	c.mu.Unlock()
 	c.BumpDataVersion()
 }
@@ -640,13 +802,21 @@ func (c *CollectorService) FlushCompletedBuckets() error {
 	}
 	nowMs := time.Now().UnixMilli()
 	cutoff := (nowMs / flushMs) * flushMs
-	return c.flushMatching(func(e storage.TrafficBucketEntry) bool {
+	if err := c.flushMatching(func(e storage.TrafficBucketEntry) bool {
+		return e.BucketEnd <= cutoff
+	}); err != nil {
+		return err
+	}
+	return c.flushRuleMatching(func(e storage.RuleHitBucketEntry) bool {
 		return e.BucketEnd <= cutoff
 	})
 }
 
 func (c *CollectorService) FlushAllBuckets() error {
-	return c.flushMatching(func(storage.TrafficBucketEntry) bool { return true })
+	if err := c.flushMatching(func(storage.TrafficBucketEntry) bool { return true }); err != nil {
+		return err
+	}
+	return c.flushRuleMatching(func(storage.RuleHitBucketEntry) bool { return true })
 }
 
 func (c *CollectorService) flushMatching(pred func(storage.TrafficBucketEntry) bool) error {
@@ -764,6 +934,7 @@ func (c *CollectorService) ShutdownAndFlush() {
 	}
 	for _, rt := range rts {
 		<-rt.done
+		<-rt.rulesDone
 	}
 
 	_ = c.FlushAllBuckets()

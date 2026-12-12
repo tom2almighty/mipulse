@@ -199,29 +199,31 @@ func (u *AppUI) renderMonitorFilterControls(c *ui.Context, pal theme.Palette, ws
 			})
 		})
 
-		dnsLabels := []string{
-			u.T("dns.all"),
-			u.T("dns.fakeip"),
-			u.T("dns.unresolved"),
-			u.T("dns.normal"),
-		}
-		dnsValues := []string{"", "fake-ip", "fake-ip-unresolved", "normal"}
-		curDNSLabel := dnsLabels[0]
-		for i, v := range dnsValues {
-			if v == u.DNSFilter {
-				curDNSLabel = dnsLabels[i]
-				break
+		if u.ActivePage != PageRules {
+			dnsLabels := []string{
+				u.T("dns.all"),
+				u.T("dns.fakeip"),
+				u.T("dns.unresolved"),
+				u.T("dns.normal"),
 			}
-		}
-		sel := ui.Select(c, &curDNSLabel, dnsLabels).Width(104).Label(u.T("dns.all"))
-		if sel.Changed() {
-			for i, lbl := range dnsLabels {
-				if lbl == curDNSLabel {
-					u.DNSFilter = dnsValues[i]
+			dnsValues := []string{"", "fake-ip", "fake-ip-unresolved", "normal"}
+			curDNSLabel := dnsLabels[0]
+			for i, v := range dnsValues {
+				if v == u.DNSFilter {
+					curDNSLabel = dnsLabels[i]
 					break
 				}
 			}
-			u.TriggerOverviewQuery(true, isCompact)
+			sel := ui.Select(c, &curDNSLabel, dnsLabels).Width(104).Label(u.T("dns.all"))
+			if sel.Changed() {
+				for i, lbl := range dnsLabels {
+					if lbl == curDNSLabel {
+						u.DNSFilter = dnsValues[i]
+						break
+					}
+				}
+				u.TriggerOverviewQuery(true, isCompact)
+			}
 		}
 
 		// Native Switch for Hide DIRECT
@@ -238,7 +240,11 @@ func (u *AppUI) renderMonitorFilterControls(c *ui.Context, pal theme.Palette, ws
 
 		if showRefresh {
 			if iconBtn(c, IconRotateCw, 28, false, t.Accent, u.T("common.refresh")).Clicked() {
-				u.TriggerOverviewQuery(true, isCompact)
+				if u.ActivePage == PageRules {
+					u.syncRulesManual(isCompact)
+				} else {
+					u.TriggerOverviewQuery(true, isCompact)
+				}
 			}
 		}
 	})
