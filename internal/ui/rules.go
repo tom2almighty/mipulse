@@ -601,8 +601,8 @@ func (u *AppUI) renderRuleTrendChart(c *ui.Context, pal theme.Palette, points []
 			maxVal = vals[i]
 		}
 	}
-	if maxVal <= 0 {
-		maxVal = 1
+	if maxVal < 3 {
+		maxVal = 3
 	}
 
 	y := chart.NewLinear(0, maxVal*1.15).Nice(3)
@@ -621,7 +621,7 @@ func (u *AppUI) renderRuleTrendChart(c *ui.Context, pal theme.Palette, points []
 		maxXTicks = 6
 	}
 
-	xBand := chart.NewBand(labels...).Padding(0.25, 0.05)
+	xBand := chart.NewBand(labels...).Padding(0.25, 0.08)
 	xs := make([]float32, n)
 	for i := 0; i < n; i++ {
 		xs[i] = xBand.At(i)
@@ -634,7 +634,22 @@ func (u *AppUI) renderRuleTrendChart(c *ui.Context, pal theme.Palette, points []
 		}
 	}
 
-	chart.Plot(c, chart.Axes{Left: yTicks, Bottom: bottomTicks}, func(area ui.Element) {
+	axes := chart.Axes{
+		Left:   yTicks,
+		Bottom: bottomTicks,
+		Label: func(side chart.Side, tk chart.Tick) {
+			txt := ui.Text(c, tk.Label).FontSize(10.5).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
+			if side == chart.Bottom {
+				if tk.At < 0.08 {
+					txt.Margin(0, 0, 0, 14)
+				} else if tk.At > 0.92 {
+					txt.Margin(0, 14, 0, 0)
+				}
+			}
+		},
+	}
+
+	chart.Plot(c, axes, func(area ui.Element) {
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
 			for _, tk := range yTicks {
 				yy := chart.Y(r, tk.At)
@@ -706,5 +721,5 @@ func (u *AppUI) renderRuleTrendChart(c *ui.Context, pal theme.Palette, points []
 					})
 			})
 		}
-	}).FillWidth().Height(height)
+	}).FillWidth().Height(height).Gap(8)
 }
