@@ -52,7 +52,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="2.0.1"
+            VER="2.1.0"
           fi
           echo "MIPULSE_VERSION=${VER}" >> "$GITHUB_ENV"
           echo "Building mipulse v${VER}"
