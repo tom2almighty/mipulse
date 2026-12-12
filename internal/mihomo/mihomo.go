@@ -272,6 +272,32 @@ type RulesResponse struct {
 	Rules []RawRule `json:"rules"`
 }
 
+type RuleProviderInfo struct {
+	Name        string    `json:"name"`
+	Type        string    `json:"type"`
+	Behavior    string    `json:"behavior"`
+	Format      string    `json:"format"`
+	RuleCount   int       `json:"ruleCount"`
+	VehicleType string    `json:"vehicleType"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type RuleProvidersResponse struct {
+	Providers map[string]RuleProviderInfo `json:"providers"`
+}
+
+type DNSAnswer struct {
+	Name string `json:"name"`
+	Type int    `json:"type"`
+	TTL  int    `json:"TTL"`
+	Data string `json:"data"`
+}
+
+type DNSQueryResponse struct {
+	Status int         `json:"Status"`
+	Answer []DNSAnswer `json:"Answer"`
+}
+
 type ResolvedConnection struct {
 	SourceIP      string
 	Host          string
@@ -561,6 +587,23 @@ func (c *Client) Connections(ctx context.Context, ctrl ControllerSettings) (Conn
 func (c *Client) Rules(ctx context.Context, ctrl ControllerSettings) (RulesResponse, error) {
 	var out RulesResponse
 	err := c.doJSON(ctx, http.MethodGet, ctrl, "/rules", nil, &out)
+	return out, err
+}
+
+func (c *Client) RuleProviders(ctx context.Context, ctrl ControllerSettings) (RuleProvidersResponse, error) {
+	var out RuleProvidersResponse
+	err := c.doJSON(ctx, http.MethodGet, ctrl, "/providers/rules", nil, &out)
+	return out, err
+}
+
+func (c *Client) QueryDNS(ctx context.Context, ctrl ControllerSettings, name, qType string) (DNSQueryResponse, error) {
+	q := url.Values{}
+	q.Set("name", strings.TrimSpace(name))
+	if strings.TrimSpace(qType) != "" {
+		q.Set("type", strings.TrimSpace(qType))
+	}
+	var out DNSQueryResponse
+	err := c.doJSON(ctx, http.MethodGet, ctrl, "/dns/query?"+q.Encode(), nil, &out)
 	return out, err
 }
 

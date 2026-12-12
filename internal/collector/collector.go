@@ -113,6 +113,7 @@ type backendRuntime struct {
 
 	rulesMu                 sync.Mutex
 	lastRules               map[RuleKey]ruleBaseline
+	ruleProviders           map[string]mihomo.RuleProviderInfo
 	rulesCatalogLoaded      bool
 	lastRulesPollAt         time.Time
 	hasActivitySincePoll    atomic.Bool
@@ -218,6 +219,7 @@ func (c *CollectorService) ReloadBackends() error {
 			rulesForceTrigger: make(chan struct{}, 1),
 			lastConns:         make(map[string]connTraffic),
 			lastRules:         make(map[RuleKey]ruleBaseline),
+			ruleProviders:     make(map[string]mihomo.RuleProviderInfo),
 			detector:          mihomo.NewFakeIPDetector(nil),
 			status: BackendStatus{
 				BackendID: rec.ID,
@@ -725,6 +727,31 @@ func (c *CollectorService) LastRulesSyncMs(backendID *int64) int64 {
 		}
 	}
 	return latest
+}
+
+func (c *CollectorService) RuleProviderInfo(backendID *int64, name string) (mihomo.RuleProviderInfo, bool) {
+	c.mu.RLock()
+	var targets []*backendRuntime
+	if backendID != nil && *backendID > 0 {
+		if rt, ok := c.runtimes[*backendID]; ok {
+			targets = append(targets, rt)
+		}
+	} else {
+		for _, rt := range c.runtimes {
+			targets = append(targets, rt)
+		}
+	}
+	c.mu.RUnlock()
+
+	for _, rt := range targets {
+		rt.rulesMu.Lock()
+		p, ok := rt.ruleProviders[name]
+		rt.rulesMu.Unlock()
+		if ok {
+			return p, true
+		}
+	}
+	return mihomo.RuleProviderInfo{}, false
 }
 
 func (c *CollectorService) ClearBuffer(backendID *int64) {

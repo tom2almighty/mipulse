@@ -617,6 +617,18 @@ func (m *CoreManager) ActiveYAMLFilePath() string {
 	return ""
 }
 
+func (m *CoreManager) CoreHomeDir() string {
+	cfg := m.Config()
+	if strings.TrimSpace(cfg.Core.Path) != "" {
+		exePath := config.ResolvePath(m.paths.BaseDir, cfg.Core.Path)
+		return filepath.Dir(exePath)
+	}
+	if p := m.ActiveYAMLFilePath(); p != "" {
+		return filepath.Dir(p)
+	}
+	return ""
+}
+
 func (m *CoreManager) prepareSource(cfg config.AppConfig, cachedOnly bool) (preparedSource, error) {
 	p, ok := cfg.Profiles[cfg.Core.ActiveProfile]
 	if !ok {

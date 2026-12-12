@@ -185,7 +185,10 @@ func TestRuleHitPersistenceAndRangeQueries(t *testing.T) {
 	if snap.Overview.TotalRules != 2 || snap.Overview.MatchedRules != 1 || snap.Overview.ZeroHitRules != 1 || snap.Overview.TotalHits != 20 || snap.Overview.TotalMisses != 70 {
 		t.Fatalf("unexpected rule overview: %+v", snap.Overview)
 	}
-	if len(snap.Rows) != 2 || snap.Rows[0].Payload != "github.com" || snap.Rows[0].HitCount != 20 || snap.Rows[1].Payload != "unused-set" || snap.Rows[1].HitCount != 0 {
+	if len(snap.Proxies) != 1 || snap.Proxies[0] != "Proxy" {
+		t.Fatalf("unexpected proxies list: %+v", snap.Proxies)
+	}
+	if len(snap.Rows) != 2 || snap.Rows[0].Payload != "github.com" || snap.Rows[0].HitCount != 20 || snap.Rows[0].HitShare != 1 || snap.Rows[1].Payload != "unused-set" || snap.Rows[1].HitCount != 0 {
 		t.Fatalf("unexpected rule rows: %+v", snap.Rows)
 	}
 	if snap.SelectedRow == nil || len(snap.SelectedTrend) != 2 || snap.SelectedTrend[0].HitCount != 10 || snap.SelectedTrend[1].HitCount != 10 {

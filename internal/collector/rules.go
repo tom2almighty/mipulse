@@ -84,6 +84,18 @@ func (c *CollectorService) pollBackendRules(ctx context.Context, backendID int64
 
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	resp, err := c.client.Rules(reqCtx, ctrl)
+	if err == nil {
+		if provResp, pErr := c.client.RuleProviders(reqCtx, ctrl); pErr == nil && len(provResp.Providers) > 0 {
+			rt.ruleProviders = provResp.Providers
+			for i := range resp.Rules {
+				if resp.Rules[i].Size < 0 && strings.EqualFold(strings.TrimSpace(resp.Rules[i].Type), "RuleSet") {
+					if p, ok := provResp.Providers[strings.TrimSpace(resp.Rules[i].Payload)]; ok && p.RuleCount >= 0 {
+						resp.Rules[i].Size = p.RuleCount
+					}
+				}
+			}
+		}
+	}
 	cancel()
 	if err != nil {
 		if hadActivity {

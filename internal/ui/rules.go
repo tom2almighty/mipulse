@@ -88,7 +88,7 @@ func (u *AppUI) renderRulesPage(c *ui.Context, pal theme.Palette, winW, winH flo
 		u.renderRulesKPIRibbon(c, pal, ov, isCompact)
 		ui.Divider(c)
 
-		// 2. Filter & Search toolbar
+		// 2. Filter, Search, Test & Sync toolbar
 		ui.Row(c).
 			FillWidth().
 			Padding(8, 20).
@@ -110,15 +110,50 @@ func (u *AppUI) renderRulesPage(c *ui.Context, pal theme.Palette, winW, winH flo
 					u.TriggerOverviewQuery(true, isCompact)
 				}
 
-				sw := float32(230)
+				if len(snap.Proxies) > 1 {
+					allLbl := u.T("rules.proxy_all")
+					opts := make([]string, 0, len(snap.Proxies)+1)
+					opts = append(opts, allLbl)
+					opts = append(opts, snap.Proxies...)
+					cur := allLbl
+					if u.RuleProxyFilter != "" {
+						found := false
+						for _, p := range snap.Proxies {
+							if p == u.RuleProxyFilter {
+								cur = p
+								found = true
+								break
+							}
+						}
+						if !found {
+							u.RuleProxyFilter = ""
+						}
+					}
+					if ui.Select(c, &cur, opts).Width(116).Label(allLbl).Changed() {
+						if cur == allLbl {
+							u.RuleProxyFilter = ""
+						} else {
+							u.RuleProxyFilter = cur
+						}
+						u.SelectedRuleKey = ""
+						u.RulesListState.ScrollTo(0, ui.Start)
+						u.TriggerOverviewQuery(true, isCompact)
+					}
+				}
+
+				sw := float32(200)
 				if isCompact {
-					sw = 160
+					sw = 150
 				}
 				if ui.TextInput(c, &u.RuleSearchQuery).Width(sw).Placeholder(u.T("rules.search_placeholder")).Label(u.T("rules.search_placeholder")).Changed() {
 					u.RulesListState.ScrollTo(0, ui.Start)
 				}
 
 				ui.Spacer(c)
+
+				if flatBtn(c, IconSearch, u.T("rules.test_btn"), u.RuleTestModalOpen, false).Clicked() {
+					u.RuleTestModalOpen = true
+				}
 
 				syncMs := u.AggStatus.LastRulesSyncMs
 				if !isCompact {
@@ -161,26 +196,27 @@ func (u *AppUI) renderRulesPage(c *ui.Context, pal theme.Palette, winW, winH flo
 					u.renderRulesListSection(c, pal, snap, filtered, isCompact, listH)
 				}
 			})
-			return
-		}
+		} else {
+			inspectorW := wsW * 0.36
+			if inspectorW < 310 {
+				inspectorW = 310
+			} else if inspectorW > 420 {
+				inspectorW = 420
+			}
 
-		inspectorW := wsW * 0.36
-		if inspectorW < 310 {
-			inspectorW = 310
-		} else if inspectorW > 420 {
-			inspectorW = 420
+			ui.Row(c).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
+				ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+					u.renderRulesListSection(c, pal, snap, filtered, isCompact, listH)
+				})
+				ui.Divider(c)
+				ui.Scroll(c).Width(inspectorW).Shrink(0).TrackScroll(&u.RulesInspectorScroll).Children(func() {
+					u.renderRulesInspector(c, pal, snap, false, isCompact, inspectorW-40)
+				})
+			})
 		}
-
-		ui.Row(c).Grow(1).FillWidth().AlignItems(ui.Stretch).Children(func() {
-			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
-				u.renderRulesListSection(c, pal, snap, filtered, isCompact, listH)
-			})
-			ui.Divider(c)
-			ui.Scroll(c).Width(inspectorW).Shrink(0).TrackScroll(&u.RulesInspectorScroll).Children(func() {
-				u.renderRulesInspector(c, pal, snap, false, isCompact, inspectorW-40)
-			})
-		})
 	})
+
+	u.renderRuleTesterModal(c, pal)
 }
 
 func (u *AppUI) renderRulesKPIRibbon(c *ui.Context, pal theme.Palette, ov storage.RuleOverviewStats, isCompact bool) {
@@ -241,13 +277,17 @@ func (u *AppUI) renderRulesKPIRibbon(c *ui.Context, pal theme.Palette, ov storag
 		)
 	}
 	c3 := func() {
+		nonFallback := ov.TotalHits - ov.MatchHits
+		if nonFallback < 0 {
+			nonFallback = 0
+		}
 		renderCell(
-			u.T("rules.kpi_hit_rate"),
-			format.FormatPercent(hitRate),
-			u.T("rules.kpi_eval_sub", "total", format.FormatCount(totalEvals)),
+			u.T("rules.kpi_match_fallback"),
+			format.FormatPercent(ov.MatchShare),
+			u.T("rules.kpi_match_sub", "hits", format.FormatCount(ov.MatchHits), "rate", format.FormatPercent(hitRate)),
 			func() {
 				ui.Box(c).Padding(4, 0, 0, 0).FillWidth().Children(func() {
-					ratioBar(c, pal, ov.TotalHits, ov.TotalMisses, 3.5)
+					ratioBar(c, pal, nonFallback, ov.MatchHits, 3.5)
 				})
 			},
 			nil,
@@ -313,32 +353,15 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 	}
 
 	ui.Column(c).FillWidth().Padding(12, 20).Gap(8).Children(func() {
-		// Status / count strip
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 			ui.Spacer(c)
-			orderActive := u.RuleSortBy == storage.RuleSortIndex
-			orderFg := t.TextMuted
-			if orderActive {
-				orderFg = t.Accent
-			}
-			ordBtn := ui.ButtonBase(c).Height(22).Padding(0, 6).Radius(4).Cursor(ui.CursorPointer).Children(func() {
-				lbl := u.T("rules.sort_index")
-				if orderActive {
-					lbl = "↑ " + lbl
-				}
-				ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(orderFg).NoWrap()
-			})
-			if ordBtn.Clicked() {
-				u.RuleSortBy = storage.RuleSortIndex
-				u.TriggerOverviewQuery(true, isCompact)
-			}
 		})
 
 		if len(rows) == 0 {
 			if u.AggStatus.Connected && !snap.Overview.HasSupport && snap.Overview.TotalRules == 0 {
 				emptyState(c, IconAlertTriangle, u.T("rules.unsupported_title"), u.T("rules.unsupported_desc"))
-			} else if snap.Overview.TotalRules > 0 || strings.TrimSpace(u.RuleSearchQuery) != "" || u.RuleFilterIdx != 0 {
+			} else if snap.Overview.TotalRules > 0 || strings.TrimSpace(u.RuleSearchQuery) != "" || u.RuleFilterIdx != 0 || u.RuleProxyFilter != "" {
 				emptyState(c, IconListChecks, u.T("rules.empty_filtered"), "")
 			} else {
 				emptyState(c, IconListChecks, u.T("rules.empty_title"), u.T("rules.empty_desc"))
@@ -346,15 +369,19 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 			return
 		}
 
-		sortBtn := func(label string, target storage.RuleSortBy, w float32) {
+		sortBtn := func(label string, target storage.RuleSortBy, w float32, align ui.Align, asc bool) {
 			active := u.RuleSortBy == target
 			fg := t.TextMuted
 			if active {
 				fg = t.Accent
-				label = "↓ " + label
+				if asc {
+					label = "↑ " + label
+				} else {
+					label = "↓ " + label
+				}
 			}
 			b := ui.ButtonBase(c).Width(w).Height(22).Padding(0, 4).Shrink(0).Cursor(ui.CursorPointer).Children(func() {
-				ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(fg).TextAlign(ui.End).NoWrap()
+				ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(fg).TextAlign(align).NoWrap()
 			})
 			if b.Clicked() {
 				u.RuleSortBy = target
@@ -362,18 +389,19 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 			}
 		}
 
-		// Table header
+		// Table header: first column is clickable rule-order (#) sort
 		ui.Row(c).FillWidth().Padding(4, 10).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "#").FontSize(11).FontWeight(600).TextColor(t.TextMuted).Width(28).Shrink(0)
+			sortBtn("#", storage.RuleSortIndex, 42, ui.Start, true)
 			ui.Text(c, u.T("rules.col_rule")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Grow(1).MinWidth(0)
 			if !isCompact {
-				ui.Text(c, u.T("rules.col_proxy")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Width(86).TextAlign(ui.End).NoWrap().Shrink(0)
+				ui.Text(c, u.T("rules.col_proxy")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Width(82).TextAlign(ui.End).NoWrap().Shrink(0)
 			}
-			sortBtn(u.T("rules.col_hits"), storage.RuleSortHits, 64)
+			sortBtn(u.T("rules.col_hits"), storage.RuleSortHits, 60, ui.End, false)
 			if !isCompact {
-				sortBtn(u.T("rules.col_misses"), storage.RuleSortMisses, 64)
-				sortBtn(u.T("rules.col_rate"), storage.RuleSortHitRate, 54)
-				sortBtn(u.T("rules.col_last_hit"), storage.RuleSortLastHit, 56)
+				ui.Text(c, u.T("rules.col_share")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Width(46).TextAlign(ui.End).NoWrap().Shrink(0)
+				sortBtn(u.T("rules.col_misses"), storage.RuleSortMisses, 60, ui.End, false)
+				sortBtn(u.T("rules.col_rate"), storage.RuleSortHitRate, 52, ui.End, false)
+				sortBtn(u.T("rules.col_last_hit"), storage.RuleSortLastHit, 54, ui.End, false)
 			}
 		})
 
@@ -415,7 +443,11 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 					if selected {
 						alpha = 0.16
 					}
-					painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, t.Accent.Alpha(alpha), 6)
+					barCol := t.Accent
+					if r.IsMatch {
+						barCol = pal.Up
+					}
+					painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, barCol.Alpha(alpha), 6)
 				}
 
 				if selected {
@@ -425,11 +457,11 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 
 			btn.Children(func() {
 				ui.Row(c).Fill().Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-					idxStr := fmt.Sprintf("%d", i+1)
-					if u.RuleSortBy == storage.RuleSortIndex && r.Active {
-						idxStr = fmt.Sprintf("%d", r.RuleIndex)
+					idxStr := "-"
+					if r.Active {
+						idxStr = fmt.Sprintf("#%d", r.RuleIndex)
 					}
-					ui.Text(c, idxStr).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(28).Shrink(0)
+					ui.Text(c, idxStr).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(42).NoWrap().Shrink(0)
 
 					ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
 						inlineTag(c, r.RuleType, t.TextMuted, t.Surface)
@@ -441,6 +473,9 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 						} else {
 							lbl.TextColor(t.Text)
 						}
+						if r.IsMatch {
+							inlineTag(c, u.T("rules.badge_fallback"), pal.Up, pal.Up.Alpha(0.14))
+						}
 						if r.Disabled {
 							inlineTag(c, u.T("rules.badge_disabled"), t.Danger, t.Danger.Alpha(0.12))
 						} else if !r.Active {
@@ -449,23 +484,28 @@ func (u *AppUI) renderRulesListSection(c *ui.Context, pal theme.Palette, snap st
 					})
 
 					if !isCompact {
-						ui.Text(c, r.Proxy).FontSize(11.5).TextColor(t.TextMuted).Width(86).TextAlign(ui.End).SingleLine().Ellipsis("...").Shrink(0)
+						ui.Text(c, r.Proxy).FontSize(11.5).TextColor(t.TextMuted).Width(82).TextAlign(ui.End).SingleLine().Ellipsis("...").Shrink(0)
 					}
 
 					hitCol := t.Text
 					if r.HitCount == 0 {
 						hitCol = t.TextMuted
 					}
-					ui.Text(c, format.FormatCount(r.HitCount)).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(hitCol).Width(64).TextAlign(ui.End).NoWrap().Shrink(0)
+					ui.Text(c, format.FormatCount(r.HitCount)).FontSize(12).FontWeight(600).FontFeatures("tnum").TextColor(hitCol).Width(60).TextAlign(ui.End).NoWrap().Shrink(0)
 
 					if !isCompact {
-						ui.Text(c, format.FormatCount(r.MissCount)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(64).TextAlign(ui.End).NoWrap().Shrink(0)
+						shareText := "-"
+						if r.HitCount > 0 {
+							shareText = format.FormatShare(r.HitShare * 100)
+						}
+						ui.Text(c, shareText).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(46).TextAlign(ui.End).NoWrap().Shrink(0)
+						ui.Text(c, format.FormatCount(r.MissCount)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(60).TextAlign(ui.End).NoWrap().Shrink(0)
 						rateText := "-"
-						if r.HitCount+r.MissCount > 0 {
+						if !r.IsMatch && r.HitCount+r.MissCount > 0 {
 							rateText = format.FormatPercent(r.HitRate)
 						}
-						ui.Text(c, rateText).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(54).TextAlign(ui.End).NoWrap().Shrink(0)
-						ui.Text(c, formatRuleLastHitShort(r.LastHitAt)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(56).TextAlign(ui.End).NoWrap().Shrink(0)
+						ui.Text(c, rateText).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(52).TextAlign(ui.End).NoWrap().Shrink(0)
+						ui.Text(c, formatRuleLastHitShort(r.LastHitAt)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(54).TextAlign(ui.End).NoWrap().Shrink(0)
 					}
 				})
 			})
@@ -505,6 +545,9 @@ func (u *AppUI) renderRulesInspector(c *ui.Context, pal theme.Palette, snap stor
 				}
 			}
 			inlineTag(c, sel.RuleType, t.Accent, t.Accent.Alpha(0.12))
+			if sel.IsMatch {
+				inlineTag(c, u.T("rules.badge_fallback"), pal.Up, pal.Up.Alpha(0.14))
+			}
 			if sel.Disabled {
 				inlineTag(c, u.T("rules.badge_disabled"), t.Danger, t.Danger.Alpha(0.12))
 			} else if !sel.Active {
@@ -522,20 +565,22 @@ func (u *AppUI) renderRulesInspector(c *ui.Context, pal theme.Palette, snap stor
 
 		ui.Text(c, formatRuleDisplayLabel(*sel)).FontSize(14).FontWeight(600).TextColor(t.Text).Wrap()
 
-		// Hit / Miss summary card
+		// Hit / Miss / Share summary card
 		ui.Column(c).FillWidth().Gap(6).Padding(10, 12).Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				ui.Text(c, u.T("rules.col_hits")+": "+format.FormatCount(sel.HitCount)).FontSize(13).FontWeight(600).FontFeatures("tnum").TextColor(t.Text)
 				ui.Spacer(c)
-				rateText := "-"
-				if sel.HitCount+sel.MissCount > 0 {
-					rateText = format.FormatPercent(sel.HitRate)
+				if sel.HitCount > 0 {
+					ui.Text(c, u.T("rules.col_share")+" "+format.FormatShare(sel.HitShare*100)).FontSize(11.5).FontFeatures("tnum").TextColor(t.Accent)
 				}
-				ui.Text(c, u.T("rules.col_rate")+" "+rateText).FontSize(11.5).FontFeatures("tnum").TextColor(t.Accent)
 			})
 			ratioBar(c, pal, sel.HitCount, sel.MissCount, 3.5)
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				ui.Text(c, u.T("rules.col_misses")+": "+format.FormatCount(sel.MissCount)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
+				sub := u.T("rules.col_misses") + ": " + format.FormatCount(sel.MissCount)
+				if !sel.IsMatch && sel.HitCount+sel.MissCount > 0 {
+					sub += " · " + u.T("rules.col_rate") + " " + format.FormatPercent(sel.HitRate)
+				}
+				ui.Text(c, sub).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 				ui.Spacer(c)
 				ui.Text(c, formatRuleLastHitFull(sel.LastHitAt)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
 			})
@@ -546,6 +591,50 @@ func (u *AppUI) renderRulesInspector(c *ui.Context, pal theme.Palette, snap stor
 			ui.Text(c, u.T("rules.trend_rule_title")).FontSize(12).FontWeight(600).TextColor(t.TextMuted)
 			u.renderRuleTrendChart(c, pal, snap.SelectedTrend, 130, contentW)
 		})
+
+		// Related hosts / processes traffic breakdown
+		if len(snap.SelectedHosts) > 0 || len(snap.SelectedProcesses) > 0 {
+			ui.Divider(c)
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, u.T("rules.related_traffic_title")).FontSize(12).FontWeight(600).TextColor(t.Text)
+				ui.Spacer(c)
+				if len(snap.SelectedProcesses) > 0 {
+					flatSegmented(c, pal, &u.RuleDetailSubTab, u.T("explorer.dim_host"), u.T("explorer.dim_process"))
+				} else {
+					u.RuleDetailSubTab = 0
+				}
+			})
+
+			subRows := snap.SelectedHosts
+			if u.RuleDetailSubTab == 1 && len(snap.SelectedProcesses) > 0 {
+				subRows = snap.SelectedProcesses
+			}
+			var maxSub, sumSub int64 = 1, 0
+			for _, sr := range subRows {
+				sumSub += sr.Total
+				if sr.Total > maxSub {
+					maxSub = sr.Total
+				}
+			}
+			if sumSub <= 0 {
+				sumSub = 1
+			}
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
+				for i, sr := range subRows {
+					pct := float64(sr.Total) * 100 / float64(sumSub)
+					proportionalRow(
+						c,
+						i+1,
+						sr.Label,
+						format.FormatBytes(sr.Total),
+						format.FormatShare(pct),
+						float32(sr.Total)/float32(maxSub),
+						pal.Down,
+						false,
+					).Key(i)
+				}
+			})
+		}
 
 		ui.Divider(c)
 
@@ -568,6 +657,22 @@ func (u *AppUI) renderRulesInspector(c *ui.Context, pal theme.Palette, snap stor
 		}
 		if sel.Size >= 0 {
 			metaRow(u.T("rules.field_size"), format.FormatCount(int64(sel.Size)))
+		}
+		if strings.EqualFold(sel.RuleType, "RuleSet") && sel.Payload != "" {
+			if prov, ok := u.App.Collector.RuleProviderInfo(u.SelectedBackendID, sel.Payload); ok {
+				meta := prov.Behavior
+				if prov.Format != "" {
+					meta += " · " + strings.TrimSuffix(prov.Format, "Rule")
+				} else if prov.VehicleType != "" {
+					meta += " · " + prov.VehicleType
+				}
+				if meta != "" {
+					metaRow(u.T("rules.field_provider_meta"), meta)
+				}
+				if !prov.UpdatedAt.IsZero() {
+					metaRow(u.T("rules.field_provider_updated"), prov.UpdatedAt.Local().Format("2006-01-02 15:04"))
+				}
+			}
 		}
 		statusLabel := u.T("rules.status_active")
 		if sel.Disabled {

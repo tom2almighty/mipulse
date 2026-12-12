@@ -13,6 +13,7 @@ import (
 	"github.com/tom2almighty/mipulse/internal/collector"
 	"github.com/tom2almighty/mipulse/internal/coremanager"
 	"github.com/tom2almighty/mipulse/internal/i18n"
+	"github.com/tom2almighty/mipulse/internal/rulematch"
 	"github.com/tom2almighty/mipulse/internal/storage"
 	"github.com/tom2almighty/mipulse/internal/theme"
 	"github.com/tom2almighty/mipulse/internal/updater"
@@ -88,12 +89,23 @@ type AppUI struct {
 	SankeyHoverIdx  int
 
 	// Rules analytics state
-	RuleFilterIdx     int // 0: All, 1: Hit, 2: ZeroHit, 3: Disabled
-	RuleSortBy        storage.RuleSortBy
-	RuleSearchQuery   string
-	SelectedRuleKey   string
-	RuleTrendHoverIdx int
-	RuleSyncing       atomic.Bool
+	RuleFilterIdx        int // 0: All, 1: Hit, 2: ZeroHit, 3: Disabled
+	RuleProxyFilter      string
+	RuleSortBy           storage.RuleSortBy
+	RuleSearchQuery      string
+	SelectedRuleKey      string
+	RuleDetailSubTab     int // 0: Hosts, 1: Processes
+	RuleTrendHoverIdx    int
+	RuleSyncing          atomic.Bool
+	RuleTestModalOpen    bool
+	RuleTestTarget       string
+	RuleTestPort         string
+	RuleTestProcess      string
+	RuleTestNetworkIdx   int // 0: TCP, 1: UDP
+	RuleTestRunning      atomic.Bool
+	RuleTestHasResult    bool
+	RuleTestResult       rulematch.EvalResult
+	RuleTestResultScroll ui.ScrollState
 
 	// Core & Backends form states
 	CoreSettingsOpen    bool
@@ -167,7 +179,7 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		CleanupEndDate:    now,
 		SortBy:            storage.SortTotal,
 		DrillDim:          storage.DimHost,
-		RuleSortBy:        storage.RuleSortHits,
+		RuleSortBy:        storage.RuleSortIndex,
 		TrendHoverIdx:     -1,
 		DonutHoverIdx:     -1,
 		EntityHoverIdx:    -1,
@@ -386,12 +398,12 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 	if u.SelectedBackendID != nil {
 		bidVal = *u.SelectedBackendID
 	}
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%d|%s|%s|%v",
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%d|%s|%s|%s|%v",
 		page, u.Range, u.CustomStartStr, u.CustomEndStr, u.DNSFilter,
 		bidVal, cfg.Monitor.FilterDirectTraffic, cfg.Monitor.DomainGroupingEnabled,
 		u.BreakdownTab, u.AnalyticsDimIdx, u.FlowKindIdx,
 		u.SortBy, u.SelectedEntity, u.DrillDim,
-		u.RuleFilterIdx, u.RuleSortBy, u.SelectedRuleKey, isCompact,
+		u.RuleFilterIdx, u.RuleProxyFilter, u.RuleSortBy, u.SelectedRuleKey, isCompact,
 	)
 
 	ver := u.App.Collector.DataVersion()
@@ -423,6 +435,8 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 			EndMs:         endMs,
 			UseSummary:    useSummary,
 			ExcludeDirect: cfg.Monitor.FilterDirectTraffic,
+			ProxyFilter:   u.RuleProxyFilter,
+			TrafficBuffer: u.App.Collector.BufferSnapshot(),
 			Buffer:        u.App.Collector.RuleBufferSnapshot(),
 		}
 		rFilter := u.ruleFilter()

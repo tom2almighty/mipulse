@@ -64,9 +64,11 @@ type RuleStatsRow struct {
 	Size      int
 	Disabled  bool
 	Active    bool
+	IsMatch   bool
 	HitCount  int64
 	MissCount int64
 	HitRate   float64
+	HitShare  float64
 	LastHitAt int64
 }
 
@@ -82,6 +84,8 @@ type RuleOverviewStats struct {
 	ZeroHitRules int64
 	TotalHits    int64
 	TotalMisses  int64
+	MatchHits    int64
+	MatchShare   float64
 	HasSupport   bool
 }
 
@@ -91,16 +95,21 @@ type RuleQueryOpts struct {
 	EndMs         int64
 	UseSummary    bool
 	ExcludeDirect bool
+	ProxyFilter   string
+	TrafficBuffer []TrafficBucketEntry
 	Buffer        []RuleHitBucketEntry
 }
 
 type RuleAnalyticsSnapshot struct {
-	Overview      RuleOverviewStats
-	Rows          []RuleStatsRow
-	Trend         []RuleTrendPoint
-	SelectedKey   string
-	SelectedRow   *RuleStatsRow
-	SelectedTrend []RuleTrendPoint
+	Overview          RuleOverviewStats
+	Rows              []RuleStatsRow
+	Proxies           []string
+	Trend             []RuleTrendPoint
+	SelectedKey       string
+	SelectedRow       *RuleStatsRow
+	SelectedTrend     []RuleTrendPoint
+	SelectedHosts     []AggregatedRow
+	SelectedProcesses []AggregatedRow
 }
 
 func RuleRowKey(ruleType, payload, proxy string) string {
@@ -506,6 +515,7 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 
 	// 3. Build overview metrics and filtered/sorted rows.
 	ov := RuleOverviewStats{HasSupport: hasSupport}
+	proxySet := make(map[string]struct{})
 	allRows := make([]RuleStatsRow, 0, len(agg))
 	for _, item := range agg {
 		r := item.row
@@ -513,8 +523,12 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 		if !r.Active && r.HitCount == 0 && r.MissCount == 0 {
 			continue
 		}
+		r.IsMatch = strings.EqualFold(r.RuleType, "Match")
 		if denom := r.HitCount + r.MissCount; denom > 0 {
 			r.HitRate = float64(r.HitCount) / float64(denom)
+		}
+		if r.Proxy != "" {
+			proxySet[r.Proxy] = struct{}{}
 		}
 		if r.Active {
 			ov.TotalRules++
@@ -527,14 +541,33 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 		}
 		ov.TotalHits += r.HitCount
 		ov.TotalMisses += r.MissCount
+		if r.IsMatch {
+			ov.MatchHits += r.HitCount
+		}
 		allRows = append(allRows, r)
+	}
+	if ov.TotalHits > 0 {
+		ov.MatchShare = float64(ov.MatchHits) / float64(ov.TotalHits)
+		for i := range allRows {
+			allRows[i].HitShare = float64(allRows[i].HitCount) / float64(ov.TotalHits)
+		}
 	}
 	if ov.TotalHits > 0 || ov.TotalMisses > 0 {
 		ov.HasSupport = true
 	}
 
+	proxies := make([]string, 0, len(proxySet))
+	for p := range proxySet {
+		proxies = append(proxies, p)
+	}
+	sort.Strings(proxies)
+
+	proxyFilter := strings.TrimSpace(opts.ProxyFilter)
 	filtered := make([]RuleStatsRow, 0, len(allRows))
 	for _, r := range allRows {
+		if proxyFilter != "" && r.Proxy != proxyFilter {
+			continue
+		}
 		switch filter {
 		case RuleFilterHit:
 			if r.HitCount <= 0 {
@@ -573,22 +606,49 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 	}
 
 	var selTrend []RuleTrendPoint
+	var selHosts, selProcs []AggregatedRow
 	if effSelectedKey != "" {
 		if rt, pl, px, ok := splitRuleRowKey(effSelectedKey); ok {
 			selTrend, err = s.queryRuleTrendLocked(opts, bucketMs, rt, pl, px)
 			if err != nil {
 				return RuleAnalyticsSnapshot{}, err
 			}
+			ruleGroup := mihomo.RuleGroupLabel(rt, pl)
+			trafficOpts := QueryOpts{
+				BackendID:     opts.BackendID,
+				StartMs:       opts.StartMs,
+				EndMs:         opts.EndMs,
+				UseSummary:    opts.UseSummary,
+				ExcludeDirect: opts.ExcludeDirect,
+				Buffer:        opts.TrafficBuffer,
+			}
+			if hosts, hErr := s.querySubstatsLocked(DimRule, ruleGroup, DimHost, trafficOpts); hErr == nil {
+				if len(hosts) > 8 {
+					hosts = hosts[:8]
+				}
+				selHosts = hosts
+			}
+			if !opts.UseSummary {
+				if procs, pErr := s.querySubstatsLocked(DimRule, ruleGroup, DimProcess, trafficOpts); pErr == nil {
+					if len(procs) > 8 {
+						procs = procs[:8]
+					}
+					selProcs = procs
+				}
+			}
 		}
 	}
 
 	return RuleAnalyticsSnapshot{
-		Overview:      ov,
-		Rows:          filtered,
-		Trend:         trend,
-		SelectedKey:   effSelectedKey,
-		SelectedRow:   selRow,
-		SelectedTrend: selTrend,
+		Overview:          ov,
+		Rows:              filtered,
+		Proxies:           proxies,
+		Trend:             trend,
+		SelectedKey:       effSelectedKey,
+		SelectedRow:       selRow,
+		SelectedTrend:     selTrend,
+		SelectedHosts:     selHosts,
+		SelectedProcesses: selProcs,
 	}, nil
 }
 
@@ -601,6 +661,9 @@ func sortRuleRows(rows []RuleStatsRow, by RuleSortBy) {
 				return a.MissCount > b.MissCount
 			}
 		case RuleSortHitRate:
+			if a.IsMatch != b.IsMatch {
+				return !a.IsMatch
+			}
 			if a.HitRate != b.HitRate {
 				return a.HitRate > b.HitRate
 			}
