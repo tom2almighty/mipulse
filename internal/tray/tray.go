@@ -97,6 +97,11 @@ type Controller struct {
 	flyout     *mygo.Window
 	subFlyout  *mygo.Window
 	subKind    string
+
+	stateSig   *ui.Signal[RenderState]
+	subKindSig *ui.Signal[string]
+	proxySig   *ui.Signal[bool]
+	tunSig     *ui.Signal[bool]
 }
 
 func rasterizeSVGToPNG(svgBytes []byte, size int) []byte {
@@ -127,9 +132,13 @@ func New(initial RenderState, h Handlers) (*Controller, error) {
 	}
 
 	c := &Controller{
-		handlers: h,
-		icons:    icons,
-		curState: initial,
+		handlers:   h,
+		icons:      icons,
+		curState:   initial,
+		stateSig:   ui.NewSignalFunc(initial, nil),
+		subKindSig: ui.NewSignal(""),
+		proxySig:   ui.NewSignal(initial.ProxyEnabled),
+		tunSig:     ui.NewSignal(initial.TunEnabled),
 	}
 	initMenu := c.buildMenu(initial)
 	c.curMenu = initMenu
@@ -236,11 +245,22 @@ func (c *Controller) Update(s RenderState) {
 		c.tray.SetMenu(rebuiltMenu)
 	}
 	if flyout != nil && !flyout.IsDestroyed() {
-		flyout.Invalidate()
+		st := s
+		flyout.Update(func() {
+			c.syncFlyoutSignals(st)
+		})
+	} else if subFlyout != nil && !subFlyout.IsDestroyed() {
+		st := s
+		subFlyout.Update(func() {
+			c.syncFlyoutSignals(st)
+		})
 	}
-	if subFlyout != nil && !subFlyout.IsDestroyed() {
-		subFlyout.Invalidate()
-	}
+}
+
+func (c *Controller) syncFlyoutSignals(s RenderState) {
+	c.stateSig.Set(s)
+	c.proxySig.Set(s.ProxyEnabled)
+	c.tunSig.Set(s.TunEnabled)
 }
 
 func (c *Controller) buildMenu(s RenderState) *mygo.Menu {

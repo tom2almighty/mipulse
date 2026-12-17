@@ -4,67 +4,68 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/config"
 )
 
 type PresetMeta struct {
 	ID          config.ThemePreset
-	LightAccent ui.Color
-	DarkAccent  ui.Color
-	Swatch      ui.Color
+	LightAccent s.Color
+	DarkAccent  s.Color
+	Swatch      s.Color
 }
 
 var Presets = []PresetMeta{
 	{
 		ID:          config.PresetPulseCobalt,
-		LightAccent: ui.Hex("#2563EB"),
-		DarkAccent:  ui.Hex("#60A5FA"),
-		Swatch:      ui.Hex("#3B82F6"),
+		LightAccent: s.Hex("#2563EB"),
+		DarkAccent:  s.Hex("#60A5FA"),
+		Swatch:      s.Hex("#3B82F6"),
 	},
 	{
 		ID:          config.PresetShadcnZinc,
-		LightAccent: ui.Hex("#27272A"),
-		DarkAccent:  ui.Hex("#E4E4E7"),
-		Swatch:      ui.Hex("#52525B"),
+		LightAccent: s.Hex("#27272A"),
+		DarkAccent:  s.Hex("#E4E4E7"),
+		Swatch:      s.Hex("#52525B"),
 	},
 	{
 		ID:          config.PresetOceanSlate,
-		LightAccent: ui.Hex("#0E7490"),
-		DarkAccent:  ui.Hex("#22D3EE"),
-		Swatch:      ui.Hex("#0891B2"),
+		LightAccent: s.Hex("#0E7490"),
+		DarkAccent:  s.Hex("#22D3EE"),
+		Swatch:      s.Hex("#0891B2"),
 	},
 	{
 		ID:          config.PresetEmeraldForest,
-		LightAccent: ui.Hex("#059669"),
-		DarkAccent:  ui.Hex("#34D399"),
-		Swatch:      ui.Hex("#10B981"),
+		LightAccent: s.Hex("#059669"),
+		DarkAccent:  s.Hex("#34D399"),
+		Swatch:      s.Hex("#10B981"),
 	},
 	{
 		ID:          config.PresetVioletDusk,
-		LightAccent: ui.Hex("#6D28D9"),
-		DarkAccent:  ui.Hex("#A78BFA"),
-		Swatch:      ui.Hex("#7C3AED"),
+		LightAccent: s.Hex("#6D28D9"),
+		DarkAccent:  s.Hex("#A78BFA"),
+		Swatch:      s.Hex("#7C3AED"),
 	},
 	{
 		ID:          config.PresetWarmAmber,
-		LightAccent: ui.Hex("#D97706"),
-		DarkAccent:  ui.Hex("#FBBF24"),
-		Swatch:      ui.Hex("#EA580C"),
+		LightAccent: s.Hex("#D97706"),
+		DarkAccent:  s.Hex("#FBBF24"),
+		Swatch:      s.Hex("#EA580C"),
 	},
 }
 
 type Palette struct {
 	UI           *ui.Theme
 	Dark         bool
-	SidebarBg    ui.Color
-	SegmentThumb ui.Color
-	TextDim      ui.Color
-	Down         ui.Color
-	Up           ui.Color
-	Chart        [7]ui.Color
-	Others       ui.Color
-	ChartGrid    ui.Color
+	SidebarBg    s.Color
+	SegmentThumb s.Color
+	TextDim      s.Color
+	Down         s.Color
+	Up           s.Color
+	Chart        [7]s.Color
+	Others       s.Color
+	ChartGrid    s.Color
 }
 
 func SyncSource(mode config.ThemeSetting) {
@@ -78,7 +79,7 @@ func SyncSource(mode config.ThemeSetting) {
 	}
 }
 
-func AccentFor(cfg config.UiConfig, dark bool) ui.Color {
+func AccentFor(cfg config.UiConfig, dark bool) s.Color {
 	if cfg.ThemePreset == config.PresetCustom {
 		hex := strings.TrimSpace(cfg.CustomPrimaryHex)
 		if hex == "" {
@@ -87,9 +88,9 @@ func AccentFor(cfg config.UiConfig, dark bool) ui.Color {
 		if !strings.HasPrefix(hex, "#") {
 			hex = "#" + hex
 		}
-		c := ui.Hex(hex)
+		c := s.Hex(hex)
 		if c.A == 0 {
-			return ui.Hex("#2563EB")
+			return s.Hex("#2563EB")
 		}
 		return c
 	}
@@ -108,11 +109,13 @@ func AccentFor(cfg config.UiConfig, dark bool) ui.Color {
 }
 
 // Resolve builds a restrained, flat neutral palette on top of MyGo's native ui.Theme.
-func Resolve(c *ui.Context, cfg config.UiConfig) Palette {
+func Resolve(cfg config.UiConfig) Palette {
+	c := ui.Current()
 	dark := mygo.Theme.IsDark()
-	if cfg.Theme == config.ThemeDark {
+	switch cfg.Theme {
+	case config.ThemeDark:
 		dark = true
-	} else if cfg.Theme == config.ThemeLight {
+	case config.ThemeLight:
 		dark = false
 	}
 
@@ -133,53 +136,53 @@ func Resolve(c *ui.Context, cfg config.UiConfig) Palette {
 	}
 	t.InactiveAccent = t.Accent
 
-	var sidebarBg, segThumb, textDim, down, up, violet, amber, coral, cyan, ind ui.Color
+	var sidebarBg, segThumb, textDim, down, up, violet, amber, coral, cyan, ind s.Color
 	if dark {
-		sidebarBg = ui.Hex("#111214")
-		segThumb = ui.Hex("#2A2E38")
-		textDim = ui.Hex("#5D6370")
+		sidebarBg = s.Hex("#111214")
+		segThumb = s.Hex("#2A2E38")
+		textDim = s.Hex("#5D6370")
 
-		t.Background = ui.Hex("#151619")
-		t.Surface = ui.Hex("#1D1F24")
-		t.SurfaceHover = ui.Hex("#252830")
-		t.SurfacePressed = ui.Hex("#2C303A")
-		t.Border = ui.Hex("#262932")
-		t.Text = ui.Hex("#ECEEF2")
-		t.TextMuted = ui.Hex("#8A909E")
-		t.Success = ui.Hex("#22C55E")
-		t.Warning = ui.Hex("#F59E0B")
-		t.Danger = ui.Hex("#EF4444")
+		t.Background = s.Hex("#151619")
+		t.Surface = s.Hex("#1D1F24")
+		t.SurfaceHover = s.Hex("#252830")
+		t.SurfacePressed = s.Hex("#2C303A")
+		t.Border = s.Hex("#262932")
+		t.Text = s.Hex("#ECEEF2")
+		t.TextMuted = s.Hex("#8A909E")
+		t.Success = s.Hex("#22C55E")
+		t.Warning = s.Hex("#F59E0B")
+		t.Danger = s.Hex("#EF4444")
 
-		down = ui.Hex("#38BDF8")
-		up = ui.Hex("#34D399")
-		violet = ui.Hex("#A78BFA")
-		amber = ui.Hex("#FBBF24")
-		coral = ui.Hex("#FB7185")
-		cyan = ui.Hex("#22D3EE")
-		ind = ui.Hex("#818CF8")
+		down = s.Hex("#38BDF8")
+		up = s.Hex("#34D399")
+		violet = s.Hex("#A78BFA")
+		amber = s.Hex("#FBBF24")
+		coral = s.Hex("#FB7185")
+		cyan = s.Hex("#22D3EE")
+		ind = s.Hex("#818CF8")
 	} else {
-		sidebarBg = ui.Hex("#F3F4F6")
-		segThumb = ui.Hex("#FFFFFF")
-		textDim = ui.Hex("#969CA8")
+		sidebarBg = s.Hex("#F3F4F6")
+		segThumb = s.Hex("#FFFFFF")
+		textDim = s.Hex("#969CA8")
 
-		t.Background = ui.Hex("#FFFFFF")
-		t.Surface = ui.Hex("#EFF1F5")
-		t.SurfaceHover = ui.Hex("#E7E9EF")
-		t.SurfacePressed = ui.Hex("#DFE2E7")
-		t.Border = ui.Hex("#E6E8EC")
-		t.Text = ui.Hex("#111318")
-		t.TextMuted = ui.Hex("#646A76")
-		t.Success = ui.Hex("#16A34A")
-		t.Warning = ui.Hex("#D97706")
-		t.Danger = ui.Hex("#DC2626")
+		t.Background = s.Hex("#FFFFFF")
+		t.Surface = s.Hex("#EFF1F5")
+		t.SurfaceHover = s.Hex("#E7E9EF")
+		t.SurfacePressed = s.Hex("#DFE2E7")
+		t.Border = s.Hex("#E6E8EC")
+		t.Text = s.Hex("#111318")
+		t.TextMuted = s.Hex("#646A76")
+		t.Success = s.Hex("#16A34A")
+		t.Warning = s.Hex("#D97706")
+		t.Danger = s.Hex("#DC2626")
 
-		down = ui.Hex("#0284C7")
-		up = ui.Hex("#059669")
-		violet = ui.Hex("#7C3AED")
-		amber = ui.Hex("#D97706")
-		coral = ui.Hex("#E11D48")
-		cyan = ui.Hex("#0891B2")
-		ind = ui.Hex("#4F46E5")
+		down = s.Hex("#0284C7")
+		up = s.Hex("#059669")
+		violet = s.Hex("#7C3AED")
+		amber = s.Hex("#D97706")
+		coral = s.Hex("#E11D48")
+		cyan = s.Hex("#0891B2")
+		ind = s.Hex("#4F46E5")
 	}
 
 	return Palette{
@@ -190,7 +193,7 @@ func Resolve(c *ui.Context, cfg config.UiConfig) Palette {
 		TextDim:      textDim,
 		Down:         down,
 		Up:           up,
-		Chart:        [7]ui.Color{down, up, violet, amber, coral, cyan, ind},
+		Chart:        [7]s.Color{down, up, violet, amber, coral, cyan, ind},
 		Others:       t.TextMuted.Alpha(0.45),
 		ChartGrid:    t.Border.Alpha(0.65),
 	}

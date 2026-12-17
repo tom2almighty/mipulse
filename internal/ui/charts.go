@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/tom2almighty/mipulse/internal/format"
@@ -18,24 +19,20 @@ func adaptiveTickIndices(n, maxTicks int) map[int]bool {
 		return m
 	}
 	if n <= maxTicks {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			m[i] = true
 		}
 		return m
 	}
 	step := float64(n-1) / float64(maxTicks-1)
-	for k := 0; k < maxTicks; k++ {
-		idx := int(math.Round(float64(k) * step))
-		if idx >= n {
-			idx = n - 1
-		}
+	for k := range maxTicks {
+		idx := min(int(math.Round(float64(k)*step)), n-1)
 		m[idx] = true
 	}
 	return m
 }
 
 func renderTrendChart(
-	c *ui.Context,
 	p theme.Palette,
 	u *AppUI,
 	points []storage.TrendPoint,
@@ -47,7 +44,7 @@ func renderTrendChart(
 	contentW float32,
 ) {
 	if len(points) == 0 {
-		emptyState(c, IconChartArea, u.T("common.no_data"), u.T("common.empty_hint"))
+		emptyState(IconChartArea, u.T("common.no_data"), u.T("common.empty_hint"))
 		return
 	}
 
@@ -118,7 +115,7 @@ func renderTrendChart(
 	ysMain := make([]float32, n)
 	ysDown := make([]float32, n)
 	ysUp := make([]float32, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if chartType == 0 || n == 1 {
 			xs[i] = xBand.At(i)
 		} else {
@@ -137,8 +134,9 @@ func renderTrendChart(
 		}
 	}
 
-	chart.Plot(c, chart.Axes{Left: yTicks, Bottom: bottomTicks}, func(area ui.Element) {
+	chart.Plot(chart.Axes{Left: yTicks, Bottom: bottomTicks, Gap: 6}, func(area ui.Element) {
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
+			hoverIdx := u.TrendHoverIdx.Peek()
 			for _, tk := range yTicks {
 				yy := chart.Y(r, tk.At)
 				painter.Line(r.X, yy, r.X+r.W, yy, 1, p.ChartGrid)
@@ -156,7 +154,7 @@ func renderTrendChart(
 				const maxBarW = float32(36)
 				const minSeg = float32(2.5)
 				baseY := chart.Y(r, y.At(0))
-				for i := 0; i < n; i++ {
+				for i := range n {
 					if vals[i] <= 0 {
 						continue
 					}
@@ -175,7 +173,7 @@ func renderTrendChart(
 					totalH := baseY - topY
 
 					alpha := float32(1.0)
-					if u.TrendHoverIdx >= 0 && u.TrendHoverIdx != i {
+					if hoverIdx >= 0 && hoverIdx != i {
 						alpha = 0.38
 					}
 					downCol := p.Down.Alpha(alpha)
@@ -251,6 +249,11 @@ func renderTrendChart(
 			}
 		})
 
+		ui.Effect(func() {
+			u.TrendHoverIdx.Get()
+			area.Repaint()
+		})
+
 		describe := func(i int) string {
 			if i < 0 || i >= n {
 				return ""
@@ -258,122 +261,128 @@ func renderTrendChart(
 			pt := points[i]
 			return fmt.Sprintf("%s: ↓ %s ↑ %s", format.FormatTimestampTooltip(pt.Timestamp, daily), format.FormatBytes(pt.Download), format.FormatBytes(pt.Upload))
 		}
-		chart.Select(c, area, &u.TrendHoverIdx, xs, describe)
+		chart.Select(area, chart.Selection{
+			Index:    u.TrendHoverIdx,
+			Xs:       func() []float32 { return xs },
+			Describe: describe,
+		})
 
-		if idx := u.TrendHoverIdx; idx >= 0 && idx < n {
-			t := c.Theme()
+		ui.Dynamic(func() {
+			idx := u.TrendHoverIdx.Get()
+			if idx < 0 || idx >= n {
+				return
+			}
 			pt := points[idx]
-			chart.RuleX(c, xs[idx], 1).Background(t.TextMuted.Alpha(0.55))
+			chart.RuleX(xs[idx], 1).Style(style.Background(style.Palette.TextMuted.Alpha(0.55)))
 			if chartType == 1 && n >= 2 {
 				if metric == 0 || metric == 1 {
-					chart.Point(c, xs[idx], ysDown[idx], 7, 7).Radius(3.5).Background(p.Down)
+					chart.Point(xs[idx], ysDown[idx], 7, 7).Style(style.Radius(3.5), style.Background(p.Down))
 				}
 				if metric == 0 || metric == 2 {
-					chart.Point(c, xs[idx], ysUp[idx], 7, 7).Radius(3.5).Background(p.Up)
+					chart.Point(xs[idx], ysUp[idx], 7, 7).Style(style.Radius(3.5), style.Background(p.Up))
 				}
 			}
-			hAlign := ui.Center
+			hAlign := style.Center
 			if xs[idx] < 0.22 {
-				hAlign = ui.Start
+				hAlign = style.Start
 			} else if xs[idx] > 0.78 {
-				hAlign = ui.End
+				hAlign = style.End
 			}
-			sec := bucketMs / 1000
-			if sec < 1 {
-				sec = 1
-			}
+			sec := max(bucketMs/1000, 1)
 			bucketRate := (pt.Download + pt.Upload) / sec
-			chart.Anchor(c, xs[idx], 1, hAlign, ui.Start, func() {
-				ui.Column(c).
-					Background(t.Surface).
-					Border(1, t.Border).
-					Radius(6).
-					Padding(6, 10).
-					Gap(3).
-					Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.18)).
+			chart.Anchor(xs[idx], 1, hAlign, style.Start, func() {
+				ui.Column().
+					Style(
+						style.Background(style.Palette.Surface),
+						style.BorderWidth(1),
+						style.BorderColor(style.Palette.Border),
+						style.Radius(6),
+						style.Padding(6, 10),
+						style.Gap(3),
+						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}),
+					).
 					Children(func() {
-						ui.Text(c, format.FormatTimestampTooltip(pt.Timestamp, daily)).FontSize(11).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(7, 7).Radius(4).Background(p.Down)
-							ui.Text(c, u.T("common.download")+": "+format.FormatBytes(pt.Download)).FontSize(11).FontFeatures("tnum").TextColor(t.Text).NoWrap()
+						ui.Text(format.FormatTimestampTooltip(pt.Timestamp, daily)).Style(style.FontSize(11), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(p.Down))
+							ui.Text(u.T("common.download")+": "+format.FormatBytes(pt.Download)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 						})
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(7, 7).Radius(4).Background(p.Up)
-							ui.Text(c, u.T("common.upload")+": "+format.FormatBytes(pt.Upload)).FontSize(11).FontFeatures("tnum").TextColor(t.Text).NoWrap()
+						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(p.Up))
+							ui.Text(u.T("common.upload")+": "+format.FormatBytes(pt.Upload)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 						})
-						ui.Text(c, u.T("overview.chart_bucket_rate")+": "+format.FormatSpeed(bucketRate)).FontSize(10).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
-						ui.Divider(c)
-						ui.Text(c, u.T("common.total")+": "+format.FormatBytes(pt.Download+pt.Upload)).FontSize(11).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
+						ui.Text(u.T("overview.chart_bucket_rate")+": "+format.FormatSpeed(bucketRate)).Style(style.FontSize(10), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+						ui.Divider()
+						ui.Text(u.T("common.total")+": "+format.FormatBytes(pt.Download+pt.Upload)).Style(style.FontSize(11), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 					})
 			})
-		}
-	}).Height(height).Gap(6).Label(u.T("overview.chart_traffic_trend"))
+		})
+	}).Style(style.Height(height)).Label(u.T("overview.chart_traffic_trend"))
 }
 
-func (u *AppUI) renderInlineSparkline(c *ui.Context, p theme.Palette, height float32) {
-	t := c.Theme()
-	n := len(u.SpeedHistory)
-	if n < 2 {
-		ui.Box(c).FillWidth().Height(height).Draw(func(painter *ui.Painter, r ui.Rect) {
-			painter.Line(r.X, r.Y+r.H-1, r.X+r.W, r.Y+r.H-1, 1, t.Border.Alpha(0.6))
-		})
-		return
-	}
-	xs := make([]float32, n)
-	ysDown := make([]float32, n)
-	ysUp := make([]float32, n)
-	maxVal := 1.0
-	for _, sp := range u.SpeedHistory {
-		if float64(sp.DownloadSpeed) > maxVal {
-			maxVal = float64(sp.DownloadSpeed)
+func (u *AppUI) renderInlineSparkline(palMemo *ui.Memo[theme.Palette], height float32) {
+	box := ui.Box().Style(style.Width(style.Fill), style.Height(height))
+	box.Draw(func(painter *ui.Painter, r ui.Rect) {
+		p := palMemo.Peek()
+		hist := u.SpeedHistory
+		n := len(hist)
+		if n < 2 {
+			painter.Line(r.X, r.Y+r.H-1, r.X+r.W, r.Y+r.H-1, 1, style.Palette.Border.Alpha(0.6))
+			return
 		}
-		if float64(sp.UploadSpeed) > maxVal {
-			maxVal = float64(sp.UploadSpeed)
+		xs := make([]float32, n)
+		ysDown := make([]float32, n)
+		ysUp := make([]float32, n)
+		maxVal := 1.0
+		for _, sp := range hist {
+			if float64(sp.DownloadSpeed) > maxVal {
+				maxVal = float64(sp.DownloadSpeed)
+			}
+			if float64(sp.UploadSpeed) > maxVal {
+				maxVal = float64(sp.UploadSpeed)
+			}
 		}
-	}
-	y := chart.NewLinear(0, maxVal*1.1)
-	for i, sp := range u.SpeedHistory {
-		xs[i] = float32(i) / float32(n-1)
-		ysDown[i] = y.At(float64(sp.DownloadSpeed))
-		ysUp[i] = y.At(float64(sp.UploadSpeed))
-	}
-
-	chart.Plot(c, chart.Axes{}, func(area ui.Element) {
-		area.Draw(func(painter *ui.Painter, r ui.Rect) {
-			painter.FillPathGradient(
-				chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
-				ui.LinearGradient{From: p.Down.Alpha(0.18), To: p.Down.Alpha(0), Angle: 180},
-			)
-			painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.3, p.Down)
-			painter.FillPathGradient(
-				chart.Area(r, xs, nil, ysUp, chart.CurveMonotone),
-				ui.LinearGradient{From: p.Up.Alpha(0.16), To: p.Up.Alpha(0), Angle: 180},
-			)
-			painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.2, p.Up)
-		})
-	}).FillWidth().Height(height)
+		y := chart.NewLinear(0, maxVal*1.1)
+		for i, sp := range hist {
+			xs[i] = float32(i) / float32(n-1)
+			ysDown[i] = y.At(float64(sp.DownloadSpeed))
+			ysUp[i] = y.At(float64(sp.UploadSpeed))
+		}
+		painter.FillPathGradient(
+			chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
+			ui.LinearGradient{From: p.Down.Alpha(0.18), To: p.Down.Alpha(0), Angle: 180},
+		)
+		painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.3, p.Down)
+		painter.FillPathGradient(
+			chart.Area(r, xs, nil, ysUp, chart.CurveMonotone),
+			ui.LinearGradient{From: p.Up.Alpha(0.16), To: p.Up.Alpha(0), Angle: 180},
+		)
+		painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.2, p.Up)
+	})
+	ui.Effect(func() {
+		u.FastRev.Get()
+		palMemo.Get()
+		box.Repaint()
+	})
 }
 
 func renderSparklineSeries(
-	c *ui.Context,
 	p theme.Palette,
-	u *AppUI,
 	xs []float32,
 	downVals, upVals []int64,
 	timestamps []int64,
 	daily bool,
 	height float32,
 	interactive bool,
-	hoverIdx *int,
+	hoverIdx *ui.Signal[int],
 ) {
-	t := c.Theme()
 	n := len(xs)
 	if n < 2 {
-		ui.Box(c).FillWidth().Height(height)
+		ui.Box().Style(style.Width(style.Fill), style.Height(height))
 		return
 	}
 	maxVal := 1.0
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if float64(downVals[i]) > maxVal {
 			maxVal = float64(downVals[i])
 		}
@@ -384,12 +393,12 @@ func renderSparklineSeries(
 	y := chart.NewLinear(0, maxVal*1.1)
 	ysDown := make([]float32, n)
 	ysUp := make([]float32, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		ysDown[i] = y.At(float64(downVals[i]))
 		ysUp[i] = y.At(float64(upVals[i]))
 	}
 
-	chart.Plot(c, chart.Axes{}, func(area ui.Element) {
+	chart.Plot(chart.Axes{}, func(area ui.Element) {
 		area.Draw(func(painter *ui.Painter, r ui.Rect) {
 			painter.FillPathGradient(
 				chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
@@ -410,47 +419,57 @@ func renderSparklineSeries(
 				}
 				return format.FormatTimestampTooltip(timestamps[i], daily) + " ↓ " + format.FormatBytes(downVals[i]) + " ↑ " + format.FormatBytes(upVals[i])
 			}
-			chart.Select(c, area, hoverIdx, xs, describe)
-			if idx := *hoverIdx; idx >= 0 && idx < n {
-				chart.RuleX(c, xs[idx], 1).Background(t.TextMuted.Alpha(0.5))
-				chart.Point(c, xs[idx], ysDown[idx], 6, 6).Radius(3).Background(p.Down)
-				chart.Point(c, xs[idx], ysUp[idx], 6, 6).Radius(3).Background(p.Up)
-				hAlign := ui.Center
-				if xs[idx] < 0.25 {
-					hAlign = ui.Start
-				} else if xs[idx] > 0.75 {
-					hAlign = ui.End
+			chart.Select(area, chart.Selection{
+				Index:    hoverIdx,
+				Xs:       func() []float32 { return xs },
+				Describe: describe,
+			})
+			ui.Dynamic(func() {
+				idx := hoverIdx.Get()
+				if idx < 0 || idx >= n {
+					return
 				}
-				chart.Anchor(c, xs[idx], 1, hAlign, ui.Start, func() {
-					ui.Column(c).
-						Background(t.Surface).
-						Border(1, t.Border).
-						Radius(t.Radius).
-						Padding(4, 8).
-						Gap(2).
+				chart.RuleX(xs[idx], 1).Style(style.Background(style.Palette.TextMuted.Alpha(0.5)))
+				chart.Point(xs[idx], ysDown[idx], 6, 6).Style(style.Radius(3), style.Background(p.Down))
+				chart.Point(xs[idx], ysUp[idx], 6, 6).Style(style.Radius(3), style.Background(p.Up))
+				hAlign := style.Center
+				if xs[idx] < 0.25 {
+					hAlign = style.Start
+				} else if xs[idx] > 0.75 {
+					hAlign = style.End
+				}
+				chart.Anchor(xs[idx], 1, hAlign, style.Start, func() {
+					ui.Column().
+						Style(
+							style.Background(style.Palette.Surface),
+							style.BorderWidth(1),
+							style.BorderColor(style.Palette.Border),
+							style.Radius(p.UI.Radius),
+							style.Padding(4, 8),
+							style.Gap(2),
+						).
 						Children(func() {
-							ui.Text(c, format.FormatTimestampTooltip(timestamps[idx], daily)).FontSize(10).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
-							ui.Text(c, "↓ "+format.FormatBytes(downVals[idx])+" · ↑ "+format.FormatBytes(upVals[idx])).FontSize(10).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
+							ui.Text(format.FormatTimestampTooltip(timestamps[idx], daily)).Style(style.FontSize(10), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+							ui.Text("↓ "+format.FormatBytes(downVals[idx])+" · ↑ "+format.FormatBytes(upVals[idx])).Style(style.FontSize(10), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 						})
 				})
-			}
+			})
 		}
-	}).FillWidth().Height(height)
+	}).Style(style.Width(style.Fill), style.Height(height))
 }
 
-func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.AggregatedRow, fakeRatio float64, size float32) {
-	t := c.Theme()
+func renderDNSDonut(p theme.Palette, u *AppUI, dnsRows []storage.AggregatedRow, fakeRatio float64, size float32) {
 	if len(dnsRows) == 0 {
-		emptyState(c, IconChartPie, u.T("common.no_data"), "")
+		emptyState(IconChartPie, u.T("common.no_data"), "")
 		return
 	}
 
 	type seg struct {
 		label string
 		bytes int64
-		color ui.Color
+		color style.Color
 	}
-	labelFor := func(mode string) (string, ui.Color) {
+	labelFor := func(mode string) (string, style.Color) {
 		switch mode {
 		case "fake-ip":
 			return u.T("dns.fakeip_short"), p.Chart[2]
@@ -476,7 +495,7 @@ func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.
 		totalBytes += r.Total
 	}
 	if len(segs) == 0 || totalBytes <= 0 {
-		emptyState(c, IconChartPie, u.T("common.no_data"), "")
+		emptyState(IconChartPie, u.T("common.no_data"), "")
 		return
 	}
 
@@ -484,53 +503,65 @@ func renderDNSDonut(c *ui.Context, p theme.Palette, u *AppUI, dnsRows []storage.
 	outerR := size / 2
 	innerR := outerR * 0.62
 
-	ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
-		ring := ui.Box(c).Size(size, size).Center().Shrink(0)
-		if px, py, over := ring.PointerPosition(); over {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Center)).Children(func() {
+		ring := ui.Box().Style(style.Width(size), style.Height(size), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
+		ring.OnPointerMove(func(px, py float32) {
 			if idx, ok := chart.SliceAt(slices, px-outerR, py-outerR, innerR, outerR); ok {
-				u.DonutHoverIdx = idx
+				u.DonutHoverIdx.Set(idx)
 			} else {
-				u.DonutHoverIdx = -1
+				u.DonutHoverIdx.Set(-1)
 			}
-		} else {
-			u.DonutHoverIdx = -1
-		}
+		})
+		ring.OnHover(func(in bool) {
+			if !in {
+				u.DonutHoverIdx.Set(-1)
+			}
+		})
 		ring.Draw(func(painter *ui.Painter, r ui.Rect) {
+			hoverIdx := u.DonutHoverIdx.Peek()
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			for i, sl := range slices {
 				col := segs[i].color
-				if u.DonutHoverIdx >= 0 && u.DonutHoverIdx != i {
+				if hoverIdx >= 0 && hoverIdx != i {
 					col = col.Alpha(0.40)
 				}
 				painter.FillPath(chart.Sector(cx, cy, innerR, outerR, sl), col)
 			}
 		}).Children(func() {
-			ui.Column(c).Center().Gap(1).Children(func() {
-				ui.Text(c, format.FormatPercent(fakeRatio)).FontSize(14).Bold().FontFeatures("tnum").TextColor(t.Text).NoWrap()
-				ui.Text(c, u.T("dns.fakeip_short")).FontSize(10).TextColor(t.TextMuted).NoWrap()
+			ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(1)).Children(func() {
+				ui.Text(format.FormatPercent(fakeRatio)).Style(style.FontSize(14), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+				ui.Text(u.T("dns.fakeip_short")).Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 			})
 		})
-		if u.DonutHoverIdx >= 0 && u.DonutHoverIdx < len(segs) {
-			sg := segs[u.DonutHoverIdx]
-			pct := float64(sg.bytes) * 100 / float64(totalBytes)
-			ring.Tooltip(fmt.Sprintf("%s: %s (%s)", sg.label, format.FormatBytes(sg.bytes), format.FormatShare(pct)))
-		}
+		ui.Effect(func() {
+			u.DonutHoverIdx.Get()
+			ring.Repaint()
+		})
+		ring.Tooltip(func() string {
+			idx := u.DonutHoverIdx.Get()
+			if idx >= 0 && idx < len(segs) {
+				sg := segs[idx]
+				pct := float64(sg.bytes) * 100 / float64(totalBytes)
+				return fmt.Sprintf("%s: %s (%s)", sg.label, format.FormatBytes(sg.bytes), format.FormatShare(pct))
+			}
+			return ""
+		})
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
 			for i, sg := range segs {
 				pct := float64(sg.bytes) * 100 / float64(totalBytes)
-				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(8, 8).Radius(4).Background(sg.color).Shrink(0)
-					ui.Text(c, sg.label).FontSize(12).TextColor(t.Text).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
-					ui.Text(c, format.FormatShare(pct)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap().Shrink(0)
-					ui.Text(c, format.FormatBytes(sg.bytes)).FontSize(11).FontWeight(600).FontFeatures("tnum").TextColor(t.Text).NoWrap().Shrink(0)
+				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(sg.color), style.NoShrink(true))
+					ui.Text(sg.label).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("..."))
+					ui.Text(format.FormatShare(pct)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true), style.NoShrink(true))
+					ui.Text(format.FormatBytes(sg.bytes)).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true), style.NoShrink(true))
 				}).Key(i)
 			}
 		})
 	})
 }
 
-func renderCompositionBar(c *ui.Context, p theme.Palette, u *AppUI, rows []storage.AggregatedRow, selectedLabel string, height float32) {
+func renderCompositionBar(p theme.Palette, u *AppUI, rows []storage.AggregatedRow, selectedLabel string, height float32) {
 	var grand int64
 	for _, r := range rows {
 		grand += r.Total
@@ -542,15 +573,12 @@ func renderCompositionBar(c *ui.Context, p theme.Palette, u *AppUI, rows []stora
 	type seg struct {
 		label string
 		total int64
-		color ui.Color
+		color style.Color
 	}
-	limit := 5
-	if len(rows) < limit {
-		limit = len(rows)
-	}
+	limit := min(len(rows), 5)
 	var segs []seg
 	var topSum int64
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		segs = append(segs, seg{label: rows[i].Label, total: rows[i].Total, color: p.Chart[i%len(p.Chart)]})
 		topSum += rows[i].Total
 	}
@@ -558,7 +586,7 @@ func renderCompositionBar(c *ui.Context, p theme.Palette, u *AppUI, rows []stora
 		segs = append(segs, seg{label: u.T("common.others"), total: grand - topSum, color: p.Others})
 	}
 
-	ui.Row(c).FillWidth().Height(height).Radius(height / 2).Clip().Gap(1).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(height), style.Radius(height/2), style.Overflow(style.Clip), style.Gap(1)).Children(func() {
 		for i, sg := range segs {
 			if sg.total <= 0 {
 				continue
@@ -569,19 +597,17 @@ func renderCompositionBar(c *ui.Context, p theme.Palette, u *AppUI, rows []stora
 				col = col.Alpha(0.38)
 			}
 			share := format.FormatShare(float64(sg.total) * 100 / float64(grand))
-			ui.Box(c).
-				WidthPercent(pct).
-				FillHeight().
-				Background(col).
+			ui.Box().
+				Style(style.Width(style.Percent(pct)), style.Height(style.Fill), style.Background(col)).
 				Tooltip(fmt.Sprintf("%s · %s (%s)", sg.label, format.FormatBytes(sg.total), share)).
 				Key(i)
 		}
 	})
 }
 
-func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.FlowEdge, height float32) {
+func renderFlowSankey(p theme.Palette, u *AppUI, edges []storage.FlowEdge, height float32) {
 	if len(edges) == 0 {
-		emptyState(c, IconGitFork, u.T("common.no_data"), u.T("common.empty_hint"))
+		emptyState(IconGitFork, u.T("common.no_data"), u.T("common.empty_hint"))
 		return
 	}
 
@@ -679,34 +705,31 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 		return flowEdges[i].dst < flowEdges[j].dst
 	})
 
-	canvas := ui.Box(c).FillWidth().Height(height)
-	canvas.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if r.W < 180 || r.H < 80 {
-			return
-		}
-		const nodeW float32 = 12
-		const nodePad float32 = 12
-		const minLinkW float32 = 1.5
+	const nodeW float32 = 12
+	const nodePad float32 = 12
+	const minLinkW float32 = 1.5
 
-		labelMargin := r.W * 0.22
+	type nodeBox struct {
+		y, h   float32
+		color  style.Color
+		name   string
+		bytes  int64
+		cursor float32
+	}
+
+	othersName := u.T("common.others")
+	computeLayout := func(r ui.Rect) (leftX, rightX, labelMargin float32, srcBoxes, dstBoxes []nodeBox) {
+		labelMargin = r.W * 0.22
 		if labelMargin < 105 {
 			labelMargin = 105
 		} else if labelMargin > 195 {
 			labelMargin = 195
 		}
-		leftX := r.X + labelMargin
-		rightX := r.X + r.W - labelMargin - nodeW
+		leftX = r.X + labelMargin
+		rightX = r.X + r.W - labelMargin - nodeW
 		if rightX-leftX < 80 {
 			leftX = r.X + 80
 			rightX = r.X + r.W - 80 - nodeW
-		}
-
-		type nodeBox struct {
-			y, h   float32
-			color  ui.Color
-			name   string
-			bytes  int64
-			cursor float32
 		}
 
 		layoutCol := func(names []string, sums []int64, paletteOffset int) []nodeBox {
@@ -727,7 +750,6 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 			}
 			boxes := make([]nodeBox, n)
 			yCur := r.Y + 8
-			othersName := u.T("common.others")
 			for i, name := range names {
 				h := float32(10)
 				if totalScaled > 0 {
@@ -745,30 +767,51 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 			}
 			return boxes
 		}
+		srcBoxes = layoutCol(srcNames, srcSum, 0)
+		dstBoxes = layoutCol(dstNames, dstSum, 2)
+		return
+	}
 
-		srcBoxes := layoutCol(srcNames, srcSum, 0)
-		dstBoxes := layoutCol(dstNames, dstSum, 2)
-
-		px, py, over := canvas.PointerPosition()
+	canvas := ui.Box().Style(style.Width(style.Fill), style.Height(height))
+	canvas.OnPointerMove(func(px, py float32) {
+		b := canvas.Bounds()
+		if b.W < 180 || b.H < 80 {
+			return
+		}
+		localRect := ui.Rect{X: 0, Y: 0, W: b.W, H: b.H}
+		leftX, rightX, _, srcBoxes, dstBoxes := computeLayout(localRect)
 		hoverSide, hoverIdx := -1, -1
-		if over {
-			for i, nb := range srcBoxes {
-				if px >= r.X && px <= leftX+nodeW && py >= nb.y-3 && py <= nb.y+nb.h+3 {
-					hoverSide, hoverIdx = 0, i
+		for i, nb := range srcBoxes {
+			if px >= 0 && px <= leftX+nodeW && py >= nb.y-3 && py <= nb.y+nb.h+3 {
+				hoverSide, hoverIdx = 0, i
+				break
+			}
+		}
+		if hoverSide < 0 {
+			for i, nb := range dstBoxes {
+				if px >= rightX && px <= b.W && py >= nb.y-3 && py <= nb.y+nb.h+3 {
+					hoverSide, hoverIdx = 1, i
 					break
 				}
 			}
-			if hoverSide < 0 {
-				for i, nb := range dstBoxes {
-					if px >= rightX && px <= r.X+r.W && py >= nb.y-3 && py <= nb.y+nb.h+3 {
-						hoverSide, hoverIdx = 1, i
-						break
-					}
-				}
-			}
 		}
-		u.SankeyHoverSide = hoverSide
-		u.SankeyHoverIdx = hoverIdx
+		u.SankeyHoverSide.Set(hoverSide)
+		u.SankeyHoverIdx.Set(hoverIdx)
+	})
+	canvas.OnHover(func(in bool) {
+		if !in {
+			u.SankeyHoverSide.Set(-1)
+			u.SankeyHoverIdx.Set(-1)
+		}
+	})
+
+	canvas.Draw(func(painter *ui.Painter, r ui.Rect) {
+		if r.W < 180 || r.H < 80 {
+			return
+		}
+		leftX, rightX, labelMargin, srcBoxes, dstBoxes := computeLayout(r)
+		hoverSide := u.SankeyHoverSide.Peek()
+		hoverIdx := u.SankeyHoverIdx.Peek()
 
 		// Compute edge vertical spans.
 		srcScaledSum := make([]float64, len(srcNames))
@@ -795,7 +838,6 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 			srcEndY[i] = srcStartY[i] + sh
 			srcBoxes[e.src].cursor += sh
 		}
-		// Sort by target then source to keep target ribbons tidy.
 		dstOrder := make([]int, len(flowEdges))
 		for i := range dstOrder {
 			dstOrder[i] = i
@@ -868,38 +910,38 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 				if isLeft {
 					if twoLine {
 						nameTxt := truncateTextToWidth(painter, lblText, labelW, 11, 600)
-						tw, _ := painter.MeasureText(0, ui.Span{Text: nameTxt, Size: 11, Weight: 600})
+						tw := painter.ShapeText(nameTxt, style.Of(style.FontSize(11), style.FontWeight(600)), 0).Width
 						tx := leftX - 8 - tw
-						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Size: 11, Weight: 600, Color: p.UI.Text})
-						sw, _ := painter.MeasureText(0, ui.Span{Text: subText, Size: 10})
-						painter.RichText(leftX-8-sw, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Size: 10, Color: p.UI.TextMuted})
+						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(11), style.FontWeight(600), style.TextColor(p.UI.Text))})
+						sw := painter.ShapeText(subText, style.FontSize(10), 0).Width
+						painter.RichText(leftX-8-sw, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))})
 					} else {
-						subSpan := ui.Span{Text: " " + subText, Size: 10, Color: p.UI.TextMuted}
-						subW, _ := painter.MeasureText(0, subSpan)
+						subSpan := ui.Span{Text: " " + subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))}
+						subW := painter.ShapeText(" "+subText, style.FontSize(10), 0).Width
 						nameMaxW := labelW - subW
 						if nameMaxW < 24 {
 							nameMaxW = 24
 						}
 						nameTxt := truncateTextToWidth(painter, lblText, nameMaxW, 10, 0)
-						nameSpan := ui.Span{Text: nameTxt, Size: 10, Color: p.UI.Text}
-						tw, _ := painter.MeasureText(0, nameSpan, subSpan)
+						nameSpan := ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.Text))}
+						tw := painter.ShapeText(nameTxt, style.FontSize(10), 0).Width + subW
 						painter.RichText(leftX-8-tw, nb.y+nb.h/2-6, 0, nameSpan, subSpan)
 					}
 				} else {
 					tx := rightX + nodeW + 8
 					if twoLine {
 						nameTxt := truncateTextToWidth(painter, lblText, labelW, 11, 600)
-						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Size: 11, Weight: 600, Color: p.UI.Text})
-						painter.RichText(tx, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Size: 10, Color: p.UI.TextMuted})
+						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(11), style.FontWeight(600), style.TextColor(p.UI.Text))})
+						painter.RichText(tx, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))})
 					} else {
-						subSpan := ui.Span{Text: " " + subText, Size: 10, Color: p.UI.TextMuted}
-						subW, _ := painter.MeasureText(0, subSpan)
+						subSpan := ui.Span{Text: " " + subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))}
+						subW := painter.ShapeText(" "+subText, style.FontSize(10), 0).Width
 						nameMaxW := labelW - subW
 						if nameMaxW < 24 {
 							nameMaxW = 24
 						}
 						nameTxt := truncateTextToWidth(painter, lblText, nameMaxW, 10, 0)
-						nameSpan := ui.Span{Text: nameTxt, Size: 10, Color: p.UI.Text}
+						nameSpan := ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.Text))}
 						painter.RichText(tx, nb.y+nb.h/2-6, 0, nameSpan, subSpan)
 					}
 				}
@@ -910,21 +952,31 @@ func renderFlowSankey(c *ui.Context, p theme.Palette, u *AppUI, edges []storage.
 		drawSide(dstBoxes, rightX, false, 1)
 	})
 
-	if u.SankeyHoverSide == 0 && u.SankeyHoverIdx >= 0 && u.SankeyHoverIdx < len(srcNames) {
-		name := srcNames[u.SankeyHoverIdx]
-		canvas.Tooltip(name + " · " + format.FormatBytes(srcSum[u.SankeyHoverIdx]))
-	} else if u.SankeyHoverSide == 1 && u.SankeyHoverIdx >= 0 && u.SankeyHoverIdx < len(dstNames) {
-		name := dstNames[u.SankeyHoverIdx]
-		canvas.Tooltip(name + " · " + format.FormatBytes(dstSum[u.SankeyHoverIdx]))
-	}
+	ui.Effect(func() {
+		u.SankeyHoverSide.Get()
+		u.SankeyHoverIdx.Get()
+		canvas.Repaint()
+	})
+
+	canvas.Tooltip(func() string {
+		side := u.SankeyHoverSide.Get()
+		idx := u.SankeyHoverIdx.Get()
+		if side == 0 && idx >= 0 && idx < len(srcNames) {
+			return srcNames[idx] + " · " + format.FormatBytes(srcSum[idx])
+		}
+		if side == 1 && idx >= 0 && idx < len(dstNames) {
+			return dstNames[idx] + " · " + format.FormatBytes(dstSum[idx])
+		}
+		return ""
+	})
 }
 
 func truncateTextToWidth(painter *ui.Painter, text string, maxW, size float32, weight int) string {
 	if maxW <= 0 || text == "" {
 		return text
 	}
-	w, _ := painter.MeasureText(0, ui.Span{Text: text, Size: size, Weight: weight})
-	if w <= maxW {
+	st := style.Of(style.FontSize(size), style.FontWeight(style.Weight(weight)))
+	if painter.ShapeText(text, st, 0).Width <= maxW {
 		return text
 	}
 	runes := []rune(text)
@@ -933,8 +985,7 @@ func truncateTextToWidth(painter *ui.Painter, text string, maxW, size float32, w
 	for lo <= hi {
 		mid := (lo + hi) / 2
 		cand := string(runes[:mid]) + "..."
-		cw, _ := painter.MeasureText(0, ui.Span{Text: cand, Size: size, Weight: weight})
-		if cw <= maxW {
+		if painter.ShapeText(cand, st, 0).Width <= maxW {
 			best = cand
 			lo = mid + 1
 		} else {

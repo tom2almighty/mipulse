@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/appstate"
 	"github.com/tom2almighty/mipulse/internal/collector"
@@ -46,102 +47,118 @@ type AppUI struct {
 	winMu sync.Mutex
 	win   *mygo.Window
 
+	// Reactive version ticks
+	FastRev *ui.Signal[uint64] // 1s live status / speed / notifications
+	DataRev *ui.Signal[uint64] // async SQLite query & backend cache updates
+	UIRev   *ui.Signal[uint64] // filter, tab, theme, locale, config changes
+
 	ActivePage           string
+	ActivePageSig        *ui.Signal[string]
 	SidebarCollapsed     bool
+	SidebarCollapsedSig  *ui.Signal[bool]
 	SettingsSubTab       int // 0: General, 1: Appearance, 2: Storage, 3: About
-	MainScroll           ui.ScrollState
-	BreakdownScroll      ui.ScrollState
-	DrillScroll          ui.ScrollState
-	RankingListState     ui.ListState
-	RulesListState       ui.ListState
-	RulesInspectorScroll ui.ScrollState
+	SettingsSubTabSig    *ui.Signal[int]
+	MainScroll           *ui.ScrollState
+	BreakdownScroll      *ui.ScrollState
+	DrillScroll          *ui.ScrollState
+	RulesInspectorScroll *ui.ScrollState
 
 	// Shared Monitor Filters
 	Range              TimeRange
-	CustomStartStr     string
-	CustomEndStr       string
-	CustomStartDate    time.Time
-	CustomEndDate      time.Time
+	CustomStartStr     *ui.Signal[string]
+	CustomEndStr       *ui.Signal[string]
+	CustomStartDate    *ui.Signal[time.Time]
+	CustomEndDate      *ui.Signal[time.Time]
 	CustomDateStep     int // 0: start, 1: end
-	CustomRangeOpen    bool
+	CustomRangeOpen    *ui.Signal[bool]
 	DNSFilter          string // "", "fake-ip", "fake-ip-unresolved", "normal"
 	SelectedBackendID  *int64
-	BackendPopoverOpen bool
+	BackendPopoverOpen *ui.Signal[bool]
 
 	// Trends state
 	TrendChartType int // 0: Bar, 1: Curve
 	TrendMetric    int // 0: Total, 1: Down, 2: Up
 	BreakdownTab   int // 0: Outbounds, 1: Processes, 2: Hosts
-	TrendHoverIdx  int
-	DonutHoverIdx  int
+	TrendHoverIdx  *ui.Signal[int]
+	DonutHoverIdx  *ui.Signal[int]
 
 	// Explorer & Flow state
 	AnalyticsDimIdx int // 0: Process, 1: Host, 2: Outbound, 3: Rule, 4: Device, 5: DNS
-	SearchQuery     string
+	SearchQuery     *ui.Signal[string]
 	SortBy          storage.SortBy
 	RankingMetric   int // 0: Total, 1: Down, 2: Up
 	ScaleBalanced   bool
 	SelectedEntity  string
 	DrillDim        storage.Dimension
-	EntityHoverIdx  int
-	FlowKindIdx     int // 0: Proc->Out, 1: Rule->Out, 2: Host->Out, 3: Proc->Host
-	SankeyHoverSide int // -1 none, 0 src, 1 dst
-	SankeyHoverIdx  int
+	EntityHoverIdx  *ui.Signal[int]
+	FlowKindIdx     int             // 0: Proc->Out, 1: Rule->Out, 2: Host->Out, 3: Proc->Host
+	SankeyHoverSide *ui.Signal[int] // -1 none, 0 src, 1 dst
+	SankeyHoverIdx  *ui.Signal[int]
 
 	// Rules analytics state
 	RuleFilterIdx        int // 0: All, 1: Hit, 2: ZeroHit, 3: Disabled
 	RuleProxyFilter      string
 	RuleSortBy           storage.RuleSortBy
-	RuleSearchQuery      string
+	RuleSearchQuery      *ui.Signal[string]
 	SelectedRuleKey      string
 	RuleDetailSubTab     int // 0: Hosts, 1: Processes
-	RuleTrendHoverIdx    int
+	RuleTrendHoverIdx    *ui.Signal[int]
 	RuleSyncing          atomic.Bool
-	RuleTestModalOpen    bool
-	RuleTestTarget       string
-	RuleTestPort         string
-	RuleTestProcess      string
+	RuleTestModalOpen    *ui.Signal[bool]
+	RuleTestTarget       *ui.Signal[string]
+	RuleTestPort         *ui.Signal[string]
+	RuleTestProcess      *ui.Signal[string]
 	RuleTestNetworkIdx   int // 0: TCP, 1: UDP
 	RuleTestRunning      atomic.Bool
 	RuleTestHasResult    bool
 	RuleTestResult       rulematch.EvalResult
-	RuleTestResultScroll ui.ScrollState
+	RuleTestResultScroll *ui.ScrollState
 
 	// Core & Backends form states
-	CoreSettingsOpen    bool
+	CoreSettingsOpen    *ui.Signal[bool]
 	CoreSettingsInited  bool
-	CorePathInput       string
-	SysProxyDrawerOpen  bool
+	CorePathInput       *ui.Signal[string]
+	SysProxyDrawerOpen  *ui.Signal[bool]
 	SysProxyUseCustom   int // 0: Default, 1: Custom
-	SysProxyHost        string
-	SysProxyPort        string
-	SysProxyBypass      string
-	ProxyEnvPopoverOpen bool
-	AddProfileOpen      bool
+	SysProxyHost        *ui.Signal[string]
+	SysProxyPort        *ui.Signal[string]
+	SysProxyBypass      *ui.Signal[string]
+	ProxyEnvPopoverOpen *ui.Signal[bool]
+	AddProfileOpen      *ui.Signal[bool]
 	AddProfileKind      int // 0: Local, 1: URL
-	AddProfileName      string
-	AddProfileSource    string
-	AddBackendOpen      bool
-	AddBackendName      string
-	AddBackendURL       string
-	AddBackendSecret    string
+	AddProfileName      *ui.Signal[string]
+	AddProfileSource    *ui.Signal[string]
+	AddBackendOpen      *ui.Signal[bool]
+	AddBackendName      *ui.Signal[string]
+	AddBackendURL       *ui.Signal[string]
+	AddBackendSecret    *ui.Signal[string]
 
 	// Settings form states
-	AutostartDelay       float64
+	AutostartDelay       *ui.Signal[float64]
 	AutostartDelaySynced bool
 	FontOptions          []string
 	FontsLoaded          bool
-	CustomColorOpen      bool
-	CustomColorVal       ui.Color
+	CustomColorOpen      *ui.Signal[bool]
+	CustomColorVal       *ui.Signal[style.Color]
 	CustomColorSynced    bool
 	CleanupScopeIdx      int
-	CleanupStartStr      string
-	CleanupEndStr        string
-	CleanupStartDate     time.Time
-	CleanupEndDate       time.Time
-	ConfirmModalOpen     bool
+	CleanupStartStr      *ui.Signal[string]
+	CleanupEndStr        *ui.Signal[string]
+	CleanupStartDate     *ui.Signal[time.Time]
+	CleanupEndDate       *ui.Signal[time.Time]
+	ConfirmModalOpen     *ui.Signal[bool]
 	ConfirmKind          string // "all", "older", "range"
 	ConfirmDays          int
+
+	// Shared boolean switch signals synced with snapshots/config
+	SysProxySwitch         *ui.Signal[bool]
+	TunSwitch              *ui.Signal[bool]
+	AutoStartCoreSwitch    *ui.Signal[bool]
+	HideDirectSwitch       *ui.Signal[bool]
+	DomainGroupingSwitch   *ui.Signal[bool]
+	CloseToTraySwitch      *ui.Signal[bool]
+	AutostartToTraySwitch  *ui.Signal[bool]
+	AutoCheckUpdatesSwitch *ui.Signal[bool]
 
 	// Cached snapshots updated off-UI-thread
 	CoreSnap        coremanager.CoreSnapshot
@@ -168,37 +185,80 @@ type AppUI struct {
 func NewAppUI(app *appstate.AppState) *AppUI {
 	cfg := app.Core.Config()
 	now := time.Now()
+	portStr := "0"
+	if cfg.SystemProxy.Port > 0 {
+		portStr = fmt.Sprint(cfg.SystemProxy.Port)
+	}
 	u := &AppUI{
-		App:               app,
-		ActivePage:        PageTrends,
-		SidebarCollapsed:  cfg.Ui.SidebarCollapsed,
-		Range:             Range24H,
-		CustomStartDate:   now.AddDate(0, 0, -7),
-		CustomEndDate:     now,
-		CleanupStartDate:  now.AddDate(0, 0, -30),
-		CleanupEndDate:    now,
-		SortBy:            storage.SortTotal,
-		DrillDim:          storage.DimHost,
-		RuleSortBy:        storage.RuleSortIndex,
-		TrendHoverIdx:     -1,
-		DonutHoverIdx:     -1,
-		EntityHoverIdx:    -1,
-		SankeyHoverSide:   -1,
-		SankeyHoverIdx:    -1,
-		RuleTrendHoverIdx: -1,
-		CorePathInput:     cfg.Core.Path,
-		CoreSettingsOpen:  cfg.Core.Path == "",
-		SysProxyHost:      cfg.SystemProxy.Host,
-		SysProxyBypass:    cfg.SystemProxy.Bypass,
-		AutostartDelay:    15,
+		App:                    app,
+		FastRev:                ui.NewSignal(uint64(0)),
+		DataRev:                ui.NewSignal(uint64(0)),
+		UIRev:                  ui.NewSignal(uint64(0)),
+		ActivePage:             PageTrends,
+		ActivePageSig:          ui.NewSignal(PageTrends),
+		SidebarCollapsed:       cfg.Ui.SidebarCollapsed,
+		SidebarCollapsedSig:    ui.NewSignal(cfg.Ui.SidebarCollapsed),
+		SettingsSubTabSig:      ui.NewSignal(0),
+		MainScroll:             ui.NewScrollState(),
+		BreakdownScroll:        ui.NewScrollState(),
+		DrillScroll:            ui.NewScrollState(),
+		RulesInspectorScroll:   ui.NewScrollState(),
+		RuleTestResultScroll:   ui.NewScrollState(),
+		Range:                  Range24H,
+		CustomStartStr:         ui.NewSignal(""),
+		CustomEndStr:           ui.NewSignal(""),
+		CustomStartDate:        ui.NewSignal(now.AddDate(0, 0, -7)),
+		CustomEndDate:          ui.NewSignal(now),
+		CustomRangeOpen:        ui.NewSignal(false),
+		BackendPopoverOpen:     ui.NewSignal(false),
+		TrendHoverIdx:          ui.NewSignal(-1),
+		DonutHoverIdx:          ui.NewSignal(-1),
+		SearchQuery:            ui.NewSignal(""),
+		SortBy:                 storage.SortTotal,
+		DrillDim:               storage.DimHost,
+		EntityHoverIdx:         ui.NewSignal(-1),
+		SankeyHoverSide:        ui.NewSignal(-1),
+		SankeyHoverIdx:         ui.NewSignal(-1),
+		RuleSortBy:             storage.RuleSortIndex,
+		RuleSearchQuery:        ui.NewSignal(""),
+		RuleTrendHoverIdx:      ui.NewSignal(-1),
+		RuleTestModalOpen:      ui.NewSignal(false),
+		RuleTestTarget:         ui.NewSignal(""),
+		RuleTestPort:           ui.NewSignal(""),
+		RuleTestProcess:        ui.NewSignal(""),
+		CoreSettingsOpen:       ui.NewSignal(cfg.Core.Path == ""),
+		CorePathInput:          ui.NewSignal(cfg.Core.Path),
+		SysProxyDrawerOpen:     ui.NewSignal(false),
+		SysProxyHost:           ui.NewSignal(cfg.SystemProxy.Host),
+		SysProxyPort:           ui.NewSignal(portStr),
+		SysProxyBypass:         ui.NewSignal(cfg.SystemProxy.Bypass),
+		ProxyEnvPopoverOpen:    ui.NewSignal(false),
+		AddProfileOpen:         ui.NewSignal(false),
+		AddProfileName:         ui.NewSignal(""),
+		AddProfileSource:       ui.NewSignal(""),
+		AddBackendOpen:         ui.NewSignal(false),
+		AddBackendName:         ui.NewSignal(""),
+		AddBackendURL:          ui.NewSignal(""),
+		AddBackendSecret:       ui.NewSignal(""),
+		AutostartDelay:         ui.NewSignal(float64(15)),
+		CustomColorOpen:        ui.NewSignal(false),
+		CustomColorVal:         ui.NewSignal(style.Hex("#2563EB")),
+		CleanupStartStr:        ui.NewSignal(""),
+		CleanupEndStr:          ui.NewSignal(""),
+		CleanupStartDate:       ui.NewSignal(now.AddDate(0, 0, -30)),
+		CleanupEndDate:         ui.NewSignal(now),
+		ConfirmModalOpen:       ui.NewSignal(false),
+		SysProxySwitch:         ui.NewSignal(false),
+		TunSwitch:              ui.NewSignal(false),
+		AutoStartCoreSwitch:    ui.NewSignal(cfg.Core.AutoStartCore),
+		HideDirectSwitch:       ui.NewSignal(cfg.Monitor.FilterDirectTraffic),
+		DomainGroupingSwitch:   ui.NewSignal(cfg.Monitor.DomainGroupingEnabled),
+		CloseToTraySwitch:      ui.NewSignal(cfg.Ui.CloseToTray),
+		AutostartToTraySwitch:  ui.NewSignal(cfg.Ui.AutostartToTray),
+		AutoCheckUpdatesSwitch: ui.NewSignal(cfg.Ui.AutoCheckUpdates),
 	}
 	if cfg.SystemProxy.UseCustom {
 		u.SysProxyUseCustom = 1
-	}
-	if cfg.SystemProxy.Port > 0 {
-		u.SysProxyPort = fmt.Sprint(cfg.SystemProxy.Port)
-	} else {
-		u.SysProxyPort = "0"
 	}
 	u.SyncFastSnapshots()
 	return u
@@ -216,10 +276,41 @@ func (u *AppUI) Window() *mygo.Window {
 	return u.win
 }
 
+func (u *AppUI) bumpFast() {
+	u.FastRev.Set(u.FastRev.Peek() + 1)
+}
+
+func (u *AppUI) bumpData() {
+	u.DataRev.Set(u.DataRev.Peek() + 1)
+}
+
+func (u *AppUI) bumpUI() {
+	u.SyncConfigSwitches()
+	u.UIRev.Set(u.UIRev.Peek() + 1)
+}
+
+// Invalidate schedules a snapshot sync and reactive refresh on the UI thread.
 func (u *AppUI) Invalidate() {
 	if w := u.Window(); w != nil && !w.IsDestroyed() {
-		w.Invalidate()
+		w.Update(func() {
+			u.SyncFastSnapshots()
+			u.bumpFast()
+		})
 	}
+}
+
+// SyncConfigSwitches aligns boolean switch signals with the latest config & core snapshot.
+func (u *AppUI) SyncConfigSwitches() {
+	cfg := u.App.Core.Config()
+	u.SysProxySwitch.Set(u.CoreSnap.ProxyEnabled)
+	tunOn := u.CoreSnap.TunEnabled != nil && *u.CoreSnap.TunEnabled
+	u.TunSwitch.Set(tunOn)
+	u.AutoStartCoreSwitch.Set(cfg.Core.AutoStartCore)
+	u.HideDirectSwitch.Set(cfg.Monitor.FilterDirectTraffic)
+	u.DomainGroupingSwitch.Set(cfg.Monitor.DomainGroupingEnabled)
+	u.CloseToTraySwitch.Set(cfg.Ui.CloseToTray)
+	u.AutostartToTraySwitch.Set(cfg.Ui.AutostartToTray)
+	u.AutoCheckUpdatesSwitch.Set(cfg.Ui.AutoCheckUpdates)
 }
 
 func (u *AppUI) Locale() string {
@@ -239,6 +330,8 @@ func (u *AppUI) navigateTo(page string) {
 		page = PageTrends
 	}
 	u.ActivePage = page
+	u.ActivePageSig.Set(page)
+	u.bumpUI()
 	switch page {
 	case PageCore, PageBackends:
 		u.RefreshBackendsAsync()
@@ -256,9 +349,10 @@ func (u *AppUI) SyncFastSnapshots() {
 	u.BackendStatuses = u.App.Collector.AllStatuses()
 	u.UpdateState = u.App.Updater.State()
 	if !u.AutostartDelaySynced && u.CoreSnap.Autostart.DelaySeconds > 0 {
-		u.AutostartDelay = float64(u.CoreSnap.Autostart.DelaySeconds)
+		u.AutostartDelay.Set(float64(u.CoreSnap.Autostart.DelaySeconds))
 		u.AutostartDelaySynced = true
 	}
+	u.SyncConfigSwitches()
 }
 
 func (u *AppUI) RefreshBackendsAsync() {
@@ -270,6 +364,7 @@ func (u *AppUI) RefreshBackendsAsync() {
 		if w := u.Window(); w != nil && !w.IsDestroyed() {
 			w.Update(func() {
 				u.BackendsCache = list
+				u.bumpData()
 			})
 		} else {
 			u.BackendsCache = list
@@ -291,6 +386,7 @@ func (u *AppUI) RefreshStorageStatsAsync() {
 			w.Update(func() {
 				u.StorageStats = stats
 				u.lastStatsAt = time.Now()
+				u.bumpData()
 			})
 		}
 	}()
@@ -308,7 +404,7 @@ func (u *AppUI) resolveQueryWindow() (startMs, endMs int64, bucketMs int64, useS
 	case RangeAll:
 		return 0, nowMs, storage.DailyBucketMs, true
 	case RangeCustom:
-		sPtr, ePtr, err := storage.ParseDateRangeMs(u.CustomStartStr, u.CustomEndStr)
+		sPtr, ePtr, err := storage.ParseDateRangeMs(u.CustomStartStr.Peek(), u.CustomEndStr.Peek())
 		if err == nil && (sPtr != nil || ePtr != nil) {
 			s := int64(0)
 			e := nowMs
@@ -399,7 +495,7 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 		bidVal = *u.SelectedBackendID
 	}
 	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%d|%s|%s|%s|%v",
-		page, u.Range, u.CustomStartStr, u.CustomEndStr, u.DNSFilter,
+		page, u.Range, u.CustomStartStr.Peek(), u.CustomEndStr.Peek(), u.DNSFilter,
 		bidVal, cfg.Monitor.FilterDirectTraffic, cfg.Monitor.DomainGroupingEnabled,
 		u.BreakdownTab, u.AnalyticsDimIdx, u.FlowKindIdx,
 		u.SortBy, u.SelectedEntity, u.DrillDim,
@@ -453,6 +549,7 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 				w.Update(func() {
 					u.RuleSnap = snap
 					u.SelectedRuleKey = snap.SelectedKey
+					u.bumpData()
 				})
 			}
 		}()
@@ -486,6 +583,7 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 			if w := u.Window(); w != nil && !w.IsDestroyed() {
 				w.Update(func() {
 					u.TrendSnap = snap
+					u.bumpData()
 				})
 			}
 			return
@@ -501,6 +599,7 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 				if snap.ActiveDrillDim != "" {
 					u.DrillDim = snap.ActiveDrillDim
 				}
+				u.bumpData()
 			})
 		}
 	}()
@@ -551,11 +650,12 @@ func (u *AppUI) SyncMyGoLocale() {
 	}
 }
 
-func (u *AppUI) SyncThemeAndLocale(c *ui.Context) theme.Palette {
+func (u *AppUI) SyncThemeAndLocale() theme.Palette {
+	c := ui.Current()
 	cfg := u.App.Core.Config()
 	u.SyncMyGoLocale()
 	theme.SyncSource(cfg.Ui.Theme)
-	pal := theme.Resolve(c, cfg.Ui)
+	pal := theme.Resolve(cfg.Ui)
 	c.SetTheme(pal.UI)
 	return pal
 }

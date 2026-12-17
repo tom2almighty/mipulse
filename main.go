@@ -296,11 +296,7 @@ func main() {
 			for range t.C {
 				tick++
 				if w := uiState.Window(); w != nil && !w.IsDestroyed() {
-					mygo.RunOnMain(func() {
-						if cur := uiState.Window(); cur != nil && !cur.IsDestroyed() {
-							cur.Invalidate()
-						}
-					})
+					uiState.Invalidate()
 				}
 				if tick%2 == 0 && trayCtrl != nil {
 					mygo.RunOnMain(func() {

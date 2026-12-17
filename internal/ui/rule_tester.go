@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/rulematch"
 	"github.com/tom2almighty/mipulse/internal/theme"
@@ -16,9 +17,10 @@ func (u *AppUI) runRuleMatchTest() {
 	if !u.RuleTestRunning.CompareAndSwap(false, true) {
 		return
 	}
-	target := strings.TrimSpace(u.RuleTestTarget)
-	port := strings.TrimSpace(u.RuleTestPort)
-	proc := strings.TrimSpace(u.RuleTestProcess)
+	u.Invalidate()
+	target := strings.TrimSpace(u.RuleTestTarget.Peek())
+	port := strings.TrimSpace(u.RuleTestPort.Peek())
+	proc := strings.TrimSpace(u.RuleTestProcess.Peek())
 	netName := "tcp"
 	if u.RuleTestNetworkIdx == 1 {
 		netName = "udp"
@@ -90,6 +92,7 @@ func (u *AppUI) setRuleTestResult(res rulematch.EvalResult) {
 		w.Update(func() {
 			u.RuleTestResult = res
 			u.RuleTestHasResult = true
+			u.bumpData()
 		})
 	} else {
 		u.RuleTestResult = res
@@ -97,97 +100,118 @@ func (u *AppUI) setRuleTestResult(res rulematch.EvalResult) {
 	}
 }
 
-func (u *AppUI) renderRuleTesterModal(c *ui.Context, pal theme.Palette) {
-	t := c.Theme()
-	ui.Modal(c, &u.RuleTestModalOpen, func() {
-		running := u.RuleTestRunning.Load()
+func (u *AppUI) renderRuleTesterModal(palMemo *ui.Memo[theme.Palette]) {
+	submitIfReady := func() {
+		if !u.RuleTestRunning.Load() && strings.TrimSpace(u.RuleTestTarget.Peek()) != "" {
+			u.runRuleMatchTest()
+		}
+	}
 
-		ui.Column(c).Width(560).Gap(12).Children(func() {
+	ui.Dialog(u.RuleTestModalOpen, func(panel ui.Element) {
+		ui.Column().Style(s.Width(560), s.Gap(12)).Children(func() {
 			// Header
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Icon(c, IconSearch).Size(16, 16).TextColor(t.Accent)
-				ui.Text(c, u.T("rules.test_title")).FontSize(14).Bold().TextColor(t.Text).Grow(1)
-				if iconBtn(c, IconClose, 24, false, t.TextMuted, u.T("common.cancel")).Clicked() {
-					u.RuleTestModalOpen = false
-				}
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(IconSearch).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
+				ui.Text(func() string { u.UIRev.Get(); return u.T("rules.test_title") }).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Grow(1))
+				iconBtn(IconClose, 24, false, s.Palette.TextMuted, u.T("common.cancel")).OnClick(func() {
+					u.RuleTestModalOpen.Set(false)
+				})
 			})
 
-			ui.Text(c, u.T("rules.test_desc")).FontSize(11.5).TextColor(t.TextMuted).Wrap()
+			ui.Text(func() string { u.UIRev.Get(); return u.T("rules.test_desc") }).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 
 			// Primary input row
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				inp := ui.TextInput(c, &u.RuleTestTarget).
-					Grow(1).
-					Placeholder(u.T("rules.test_target_placeholder")).
-					Label(u.T("rules.test_target_placeholder"))
-				if inp.Submitted() && !running && strings.TrimSpace(u.RuleTestTarget) != "" {
-					u.runRuleMatchTest()
-				}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.TextInput(u.RuleTestTarget).
+					Placeholder(func() string { u.UIRev.Get(); return u.T("rules.test_target_placeholder") }).
+					OnSubmit(submitIfReady).
+					Style(s.Grow(1)).
+					Label(func() string { u.UIRev.Get(); return u.T("rules.test_target_placeholder") })
 
-				btnLbl := u.T("rules.test_run")
-				if running {
-					btnLbl = u.T("rules.test_running")
-				}
-				if ui.PrimaryButton(c, btnLbl).Cursor(ui.CursorPointer).Clicked() && !running && strings.TrimSpace(u.RuleTestTarget) != "" {
-					u.runRuleMatchTest()
-				}
+				ui.PrimaryButton(func() string {
+					u.FastRev.Get()
+					u.UIRev.Get()
+					if u.RuleTestRunning.Load() {
+						return u.T("rules.test_running")
+					}
+					return u.T("rules.test_run")
+				}).Style(s.Cursor(s.CursorPointer)).OnClick(submitIfReady)
 			})
 
 			// Optional parameters row (port, process, network)
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.TextInput(c, &u.RuleTestPort).Width(110).Placeholder(u.T("rules.test_port_placeholder")).Label(u.T("rules.test_port_placeholder")).Submitted() && !running && strings.TrimSpace(u.RuleTestTarget) != "" {
-					u.runRuleMatchTest()
-				}
-				if ui.TextInput(c, &u.RuleTestProcess).Grow(1).Placeholder(u.T("rules.test_process_placeholder")).Label(u.T("rules.test_process_placeholder")).Submitted() && !running && strings.TrimSpace(u.RuleTestTarget) != "" {
-					u.runRuleMatchTest()
-				}
-				flatSegmented(c, pal, &u.RuleTestNetworkIdx, "TCP", "UDP")
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.TextInput(u.RuleTestPort).
+					Placeholder(func() string { u.UIRev.Get(); return u.T("rules.test_port_placeholder") }).
+					OnSubmit(submitIfReady).
+					Style(s.Width(110)).
+					Label(func() string { u.UIRev.Get(); return u.T("rules.test_port_placeholder") })
+
+				ui.TextInput(u.RuleTestProcess).
+					Placeholder(func() string { u.UIRev.Get(); return u.T("rules.test_process_placeholder") }).
+					OnSubmit(submitIfReady).
+					Style(s.Grow(1)).
+					Label(func() string { u.UIRev.Get(); return u.T("rules.test_process_placeholder") })
+
+				ui.Dynamic(func() {
+					u.UIRev.Get()
+					pal := palMemo.Get()
+					flatSegmented(pal, u.RuleTestNetworkIdx, func(idx int) {
+						u.RuleTestNetworkIdx = idx
+						u.bumpUI()
+					}, "TCP", "UDP")
+				})
 			})
 
-			if u.RuleTestHasResult {
+			// Result area
+			ui.Dynamic(func() {
+				u.DataRev.Get()
+				u.UIRev.Get()
+				if !u.RuleTestHasResult {
+					return
+				}
 				res := u.RuleTestResult
-				ui.Divider(c)
+				ui.Divider()
 
 				if res.Error != "" {
-					ui.Row(c).FillWidth().Padding(10, 12).Background(t.Danger.Alpha(0.10)).Border(1, t.Danger.Alpha(0.35)).Radius(6).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, IconAlertTriangle).Size(15, 15).TextColor(t.Danger).Shrink(0)
-						ui.Text(c, res.Error).FontSize(12).TextColor(t.Danger).Wrap()
+					ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12), s.Background(s.Palette.Danger.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.35)), s.Radius(6), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Icon(IconAlertTriangle).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+						ui.Text(res.Error).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
 					})
 					return
 				}
 
 				// Summary meta strip
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, u.T("rules.test_total_checked", "count", fmt.Sprint(res.TotalRules))).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Text(u.T("rules.test_total_checked", "count", fmt.Sprint(res.TotalRules))).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 					if len(res.ResolvedIPs) > 0 {
-						inlineTag(c, u.T("rules.test_resolved_ip")+": "+strings.Join(res.ResolvedIPs, ", "), t.TextMuted, t.Surface)
+						inlineTag(u.T("rules.test_resolved_ip")+": "+strings.Join(res.ResolvedIPs, ", "), s.Palette.TextMuted, s.Palette.Surface)
 					}
 				})
 
-				ui.Scroll(c).FillWidth().MaxHeight(340).TrackScroll(&u.RuleTestResultScroll).Children(func() {
-					ui.Column(c).FillWidth().Gap(10).Children(func() {
+				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(340)).TrackScroll(u.RuleTestResultScroll).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 						// 1. Winner card
-						ui.Column(c).FillWidth().Gap(6).Children(func() {
-							ui.Text(c, u.T("rules.test_winner")).FontSize(11.5).FontWeight(600).TextColor(t.TextMuted)
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							ui.Text(u.T("rules.test_winner")).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 							if res.Winner == nil {
-								ui.Box(c).FillWidth().Padding(10, 12).Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
-									ui.Text(c, u.T("rules.test_no_match")).FontSize(12).TextColor(t.TextMuted)
+								ui.Box().Style(s.Width(s.Fill), s.Padding(10, 12), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
+									ui.Text(u.T("rules.test_no_match")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 								})
 							} else {
 								w := res.Winner
-								ui.Column(c).FillWidth().Padding(10, 12).Background(t.Accent.Alpha(0.08)).Border(1, t.Accent.Alpha(0.45)).Radius(6).Gap(5).Children(func() {
-									ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-										inlineTag(c, fmt.Sprintf("#%d", w.RuleIndex), t.Accent, t.Accent.Alpha(0.14))
-										inlineTag(c, w.RuleType, t.Text, t.Surface)
+								ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12), s.Background(s.Palette.Accent.Alpha(0.08)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.45)), s.Radius(6), s.Gap(5)).Children(func() {
+									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+										inlineTag(fmt.Sprintf("#%d", w.RuleIndex), s.Palette.Accent, s.Palette.Accent.Alpha(0.14))
+										inlineTag(w.RuleType, s.Palette.Text, s.Palette.Surface)
 										label := w.Payload
 										if label == "" {
 											label = w.RuleType
 										}
-										ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(t.Text).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
-										inlineTag(c, w.Proxy, t.Accent, t.Accent.Alpha(0.14))
+										ui.Text(label).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
+										inlineTag(w.Proxy, s.Palette.Accent, s.Palette.Accent.Alpha(0.14))
 									})
 									if w.Detail != "" {
-										ui.Text(c, w.Detail).FontSize(11.5).FontFeatures("tnum").TextColor(t.TextMuted).Wrap()
+										ui.Text(w.Detail).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 									}
 								})
 							}
@@ -195,26 +219,26 @@ func (u *AppUI) renderRuleTesterModal(c *ui.Context, pal theme.Palette) {
 
 						// 2. Other matching rules / rule-sets
 						if len(res.OtherMatches) > 0 {
-							ui.Column(c).FillWidth().Gap(5).Children(func() {
-								ui.Text(c, u.T("rules.test_other_matches", "count", fmt.Sprint(len(res.OtherMatches)))).FontSize(11.5).FontWeight(600).TextColor(t.TextMuted)
-								ui.Column(c).FillWidth().Background(t.Background).Border(1, t.Border).Radius(6).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+								ui.Text(u.T("rules.test_other_matches", "count", fmt.Sprint(len(res.OtherMatches)))).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+								ui.Column().Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
 									for i, m := range res.OtherMatches {
 										if i > 0 {
-											ui.Divider(c)
+											ui.Divider()
 										}
-										ui.Column(c).FillWidth().Padding(7, 10).Gap(3).Key(i).Children(func() {
-											ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-												ui.Text(c, fmt.Sprintf("#%d", m.RuleIndex)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(36).Shrink(0)
-												inlineTag(c, m.RuleType, t.TextMuted, t.Surface)
+										ui.Column().Style(s.Width(s.Fill), s.Padding(7, 10), s.Gap(3)).Key(i).Children(func() {
+											ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+												ui.Textf("#%d", m.RuleIndex).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Width(36), s.NoShrink(true))
+												inlineTag(m.RuleType, s.Palette.TextMuted, s.Palette.Surface)
 												lbl := m.Payload
 												if lbl == "" {
 													lbl = m.RuleType
 												}
-												ui.Text(c, lbl).FontSize(12).TextColor(t.Text).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
-												ui.Text(c, m.Proxy).FontSize(11.5).TextColor(t.TextMuted).NoWrap().Shrink(0)
+												ui.Text(lbl).Style(s.FontSize(12), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
+												ui.Text(m.Proxy).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.NoShrink(true))
 											})
 											if m.Detail != "" {
-												ui.Text(c, m.Detail).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Padding(0, 0, 0, 42).SingleLine().Ellipsis("...")
+												ui.Text(m.Detail).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Padding(0, 0, 0, 42), s.SingleLine(true), s.Ellipsis("..."))
 											}
 										})
 									}
@@ -224,18 +248,18 @@ func (u *AppUI) renderRuleTesterModal(c *ui.Context, pal theme.Palette) {
 
 						// 3. Unverified / skipped prior rules (e.g. GEOIP/GEOSITE or missing cache)
 						if len(res.Unverified) > 0 {
-							ui.Column(c).FillWidth().Gap(5).Children(func() {
-								ui.Text(c, u.T("rules.test_unverified", "count", fmt.Sprint(len(res.Unverified)))).FontSize(11.5).FontWeight(600).TextColor(t.TextMuted)
-								ui.Column(c).FillWidth().Background(t.Surface).Border(1, t.Border).Radius(6).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
+								ui.Text(u.T("rules.test_unverified", "count", fmt.Sprint(len(res.Unverified)))).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+								ui.Column().Style(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).Children(func() {
 									for i, sk := range res.Unverified {
 										if i > 0 {
-											ui.Divider(c)
+											ui.Divider()
 										}
-										ui.Row(c).FillWidth().Padding(6, 10).Gap(6).AlignItems(ui.Center).Key(i).Children(func() {
-											ui.Text(c, fmt.Sprintf("#%d", sk.RuleIndex)).FontSize(11).FontFeatures("tnum").TextColor(t.TextMuted).Width(36).Shrink(0)
-											inlineTag(c, sk.RuleType, t.TextMuted, t.Background)
-											ui.Text(c, sk.Payload).FontSize(11.5).TextColor(t.Text).Grow(1).MinWidth(0).SingleLine().Ellipsis("...")
-											ui.Text(c, sk.Reason).FontSize(10.5).TextColor(t.TextMuted).NoWrap().Shrink(0)
+										ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center)).Key(i).Children(func() {
+											ui.Textf("#%d", sk.RuleIndex).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Width(36), s.NoShrink(true))
+											inlineTag(sk.RuleType, s.Palette.TextMuted, s.Palette.Background)
+											ui.Text(sk.Payload).Style(s.FontSize(11.5), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
+											ui.Text(sk.Reason).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.NoShrink(true))
 										})
 									}
 								})
@@ -243,7 +267,7 @@ func (u *AppUI) renderRuleTesterModal(c *ui.Context, pal theme.Palette) {
 						}
 					})
 				})
-			}
+			})
 		})
 	})
 }

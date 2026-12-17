@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/format"
 	"github.com/tom2almighty/mipulse/internal/i18n"
@@ -70,6 +71,7 @@ func (c *Controller) closeSubFlyout() {
 	c.subFlyout = nil
 	c.subKind = ""
 	c.mu.Unlock()
+	c.subKindSig.Set("")
 	if sf != nil && !sf.IsDestroyed() {
 		sf.Close()
 	}
@@ -101,6 +103,9 @@ func (c *Controller) toggleFlyout() {
 	if t == nil {
 		return
 	}
+
+	c.syncFlyoutSignals(s)
+	c.subKindSig.Set("")
 
 	p := mygo.NewFlyout(mygo.FlyoutOptions{
 		Tray:      t,
@@ -136,9 +141,6 @@ func (c *Controller) toggleSubFlyout(kind string, anchor ui.Rect) {
 
 	if existing != nil && !existing.IsDestroyed() && curKind == kind {
 		c.closeSubFlyout()
-		if parent != nil && !parent.IsDestroyed() {
-			parent.Invalidate()
-		}
 		return
 	}
 	c.closeSubFlyout()
@@ -149,10 +151,7 @@ func (c *Controller) toggleSubFlyout(kind string, anchor ui.Rect) {
 
 	rows := 3 // env
 	if kind == "profiles" {
-		rows = len(s.Profiles)
-		if rows > 6 {
-			rows = 6
-		}
+		rows = min(len(s.Profiles), 6)
 		if rows < 1 {
 			return
 		}
@@ -173,7 +172,7 @@ func (c *Controller) toggleSubFlyout(kind string, anchor ui.Rect) {
 		Height:    subH,
 		Focusable: false,
 		Shadow:    true,
-		Content:   ui.View(func(ctx *ui.Context) { c.renderSubFlyout(ctx, kind) }),
+		Content:   ui.View(func() { c.renderSubFlyout(kind) }),
 	})
 	sf.OnClosed(func() {
 		c.mu.Lock()
@@ -181,85 +180,126 @@ func (c *Controller) toggleSubFlyout(kind string, anchor ui.Rect) {
 			c.subFlyout = nil
 			c.subKind = ""
 		}
-		f := c.flyout
 		c.mu.Unlock()
-		if f != nil && !f.IsDestroyed() {
-			f.Invalidate()
-		}
+		c.subKindSig.Set("")
 	})
 	c.mu.Lock()
 	c.subFlyout = sf
 	c.subKind = kind
 	c.mu.Unlock()
+	c.subKindSig.Set(kind)
 }
 
-func (c *Controller) prepareFlyoutSurface(ctx *ui.Context, s RenderState) (ui.Element, theme.Palette) {
-	loc := s.Locale
-	tag := "en"
-	if strings.HasPrefix(strings.ToLower(loc), "zh") {
-		tag = "zh-Hans"
-	}
-	if mygo.App.Locale() != tag {
-		mygo.App.SetLocale(tag)
-	}
+func (c *Controller) prepareFlyoutSurface() (ui.Element, *ui.Memo[theme.Palette]) {
+	ctx := ui.Current()
+	palMemo := ui.NewMemoFunc(func() theme.Palette {
+		s := c.stateSig.Get()
+		return theme.Resolve(s.UiConfig)
+	}, nil)
 
-	theme.SyncSource(s.UiConfig.Theme)
-	pal := theme.Resolve(ctx, s.UiConfig)
-	ctx.SetTheme(pal.UI)
-	t := ctx.Theme()
-
-	ctx.Root().Background(ui.Transparent)
-	root := ui.Column(ctx).Fill().Padding(6).Gap(2)
-	switch {
-	case ctx.Vibrancy():
-	case runtime.GOOS == "windows":
-		root.Background(t.Background)
-	default:
-		root.Background(t.Background).Radius(8).Border(1, t.Border)
-	}
-	return root, pal
-}
-
-func flyoutMenuRow(ctx *ui.Context, svg *ui.SVG, label string, active, danger, disabled bool, trailing func()) ui.Element {
-	t := ctx.Theme()
-	btn := ui.ButtonBase(ctx).
-		FillWidth().
-		Height(26).
-		Padding(0, 8).
-		Radius(5).
-		Cursor(ui.CursorPointer)
-	if disabled {
-		btn.Disabled(true)
-	}
-	btn.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if disabled {
-			return
+	ui.Effect(func() {
+		s := c.stateSig.Get()
+		tag := "en"
+		if strings.HasPrefix(strings.ToLower(s.Locale), "zh") {
+			tag = "zh-Hans"
 		}
-		if danger && btn.Hovered() {
-			painter.Fill(r, t.Danger.Alpha(0.12), 5)
-		} else if btn.Pressed() {
-			painter.Fill(r, t.SurfacePressed, 5)
-		} else if btn.Hovered() || active {
-			painter.Fill(r, t.SurfaceHover, 5)
+		if mygo.App.Locale() != tag {
+			mygo.App.SetLocale(tag)
 		}
+		theme.SyncSource(s.UiConfig.Theme)
+		ctx.SetTheme(palMemo.Get().UI)
 	})
-	fg := t.Text
-	icFg := t.TextMuted
-	if danger {
-		fg = t.Danger
-		icFg = t.Danger
-	} else if disabled {
-		fg = t.TextMuted.Alpha(0.5)
-		icFg = t.TextMuted.Alpha(0.45)
-	} else if active {
-		icFg = t.Accent
-	}
-	btn.Children(func() {
-		ui.Row(ctx).Fill().AlignItems(ui.Center).Gap(7).Children(func() {
-			if svg != nil {
-				ui.Icon(ctx, svg).Size(13, 13).TextColor(icFg).Shrink(0)
+
+	ctx.Root().Style(style.Background(style.Transparent))
+	vib := ctx.Vibrancy()
+	root := ui.Column().Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.Padding(6),
+		style.Gap(2),
+		style.Dynamic(func() style.Attr {
+			if vib.Get() {
+				return style.Attr{}
 			}
-			ui.Text(ctx, label).Grow(1).MinWidth(0).FontSize(12).TextColor(fg).SingleLine().Ellipsis("...")
+			if runtime.GOOS == "windows" {
+				return style.Background(style.Palette.Background)
+			}
+			return style.Of(
+				style.Background(style.Palette.Background),
+				style.Radius(8),
+				style.BorderWidth(1),
+				style.BorderColor(style.Palette.Border),
+			)
+		}),
+	)
+	return root, palMemo
+}
+
+func flyoutMenuRow(svg *ui.SVG, label func() string, active, disabled func() bool, danger bool, trailing func()) ui.Element {
+	if active == nil {
+		active = func() bool { return false }
+	}
+	if disabled == nil {
+		disabled = func() bool { return false }
+	}
+	hoverBg := style.Palette.SurfaceHover
+	if danger {
+		hoverBg = style.Palette.Danger.Alpha(0.12)
+	}
+	btn := ui.ButtonBase().
+		Disabled(disabled).
+		Style(
+			style.Width(style.Fill),
+			style.Height(26),
+			style.Padding(0, 8),
+			style.Radius(5),
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(hoverBg)),
+			style.Pressed(style.Background(style.Palette.SurfacePressed)),
+			style.Dynamic(func() style.Attr {
+				if active() && !disabled() {
+					return style.Background(style.Palette.SurfaceHover)
+				}
+				return style.Attr{}
+			}),
+		)
+	btn.Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
+			if svg != nil {
+				ui.Icon(svg).Style(
+					style.Width(13),
+					style.Height(13),
+					style.NoShrink(true),
+					style.TextColor(func() style.Color {
+						if danger {
+							return style.Palette.Danger
+						}
+						if disabled() {
+							return style.Palette.TextMuted.Alpha(0.45)
+						}
+						if active() {
+							return style.Palette.Accent
+						}
+						return style.Palette.TextMuted
+					}),
+				)
+			}
+			ui.Text(label).Style(
+				style.Grow(1),
+				style.MinWidth(0),
+				style.FontSize(12),
+				style.SingleLine(true),
+				style.Ellipsis("..."),
+				style.TextColor(func() style.Color {
+					if danger {
+						return style.Palette.Danger
+					}
+					if disabled() {
+						return style.Palette.TextMuted.Alpha(0.5)
+					}
+					return style.Palette.Text
+				}),
+			)
 			if trailing != nil {
 				trailing()
 			}
@@ -268,176 +308,221 @@ func flyoutMenuRow(ctx *ui.Context, svg *ui.SVG, label string, active, danger, d
 	return btn
 }
 
-func (c *Controller) renderFlyout(ctx *ui.Context) {
-	c.mu.Lock()
-	s := c.curState
-	subKind := c.subKind
-	c.mu.Unlock()
-
-	loc := s.Locale
-	root, pal := c.prepareFlyoutSurface(ctx, s)
-	t := ctx.Theme()
+func (c *Controller) renderFlyout() {
+	root, palMemo := c.prepareFlyoutSurface()
+	tStr := func(key string) func() string {
+		return func() string { return i18n.T(c.stateSig.Get().Locale, key) }
+	}
 
 	root.Children(func() {
 		// 1. Compact Status Header
-		dotCol := pal.TextDim
-		if s.CoreRunning {
-			dotCol = t.Success
-		}
-		ui.Row(ctx).FillWidth().Height(22).Padding(0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Box(ctx).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
-			ui.Text(ctx, "mipulse").FontSize(11.5).FontWeight(700).TextColor(t.Text).NoWrap()
-			ui.Spacer(ctx)
-			ui.Text(ctx, "↓ "+format.FormatSpeed(s.DownloadSpeed)+" ↑ "+format.FormatSpeed(s.UploadSpeed)).
-				FontSize(10.5).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap().Shrink(0)
+		ui.Row().Style(style.Width(style.Fill), style.Height(22), style.Padding(0, 8), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Box().Style(
+				style.Width(6),
+				style.Height(6),
+				style.Radius(3),
+				style.NoShrink(true),
+				style.Background(func() style.Color {
+					if c.stateSig.Get().CoreRunning {
+						return style.Palette.Success
+					}
+					return palMemo.Get().TextDim
+				}),
+			)
+			ui.Text("mipulse").Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(style.Palette.Text), style.NoWrap(true))
+			ui.Spacer()
+			ui.Text(func() string {
+				s := c.stateSig.Get()
+				return "↓ " + format.FormatSpeed(s.DownloadSpeed) + " ↑ " + format.FormatSpeed(s.UploadSpeed)
+			}).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true), style.NoShrink(true))
 		})
 
 		// 2. Open Window
-		if flyoutMenuRow(ctx, flyIconMonitor, i18n.T(loc, "tray.open_window"), false, false, false, nil).Clicked() {
+		flyoutMenuRow(flyIconMonitor, tStr("tray.open_window"), nil, nil, false, nil).OnClick(func() {
 			c.closeFlyout()
 			if c.handlers.OnOpenWindow != nil {
 				c.handlers.OnOpenWindow()
 			}
-		}
+		})
 
-		ui.Divider(ctx).Margin(2, 0)
+		ui.Divider().Style(style.Margin(2, 0))
 
 		// 3. Core Lifecycle
-		if s.CoreRunning {
-			if flyoutMenuRow(ctx, flyIconRestart, i18n.T(loc, "tray.restart_core"), false, false, false, nil).Clicked() {
+		ui.Show(func() bool { return c.stateSig.Get().CoreRunning }, func() {
+			flyoutMenuRow(flyIconRestart, tStr("tray.restart_core"), nil, nil, false, nil).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnRestartCore != nil {
 					c.handlers.OnRestartCore()
 				}
-			}
-			if flyoutMenuRow(ctx, flyIconStop, i18n.T(loc, "tray.stop_core"), false, true, false, nil).Clicked() {
+			})
+			flyoutMenuRow(flyIconStop, tStr("tray.stop_core"), nil, nil, true, nil).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnStopCore != nil {
 					c.handlers.OnStopCore()
 				}
-			}
-		} else {
-			if flyoutMenuRow(ctx, flyIconPlay, i18n.T(loc, "tray.start_core"), false, false, false, nil).Clicked() {
+			})
+		}, func() {
+			flyoutMenuRow(flyIconPlay, tStr("tray.start_core"), nil, nil, false, nil).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnStartCore != nil {
 					c.handlers.OnStartCore()
 				}
-			}
-		}
+			})
+		})
 
 		// 4. Inline System Proxy & TUN toggles
-		if s.SupportsSystemProxy {
-			px := s.ProxyEnabled
-			ui.Row(ctx).FillWidth().Height(26).Padding(0, 8).AlignItems(ui.Center).Gap(7).Children(func() {
-				ic := t.TextMuted
-				if px {
-					ic = t.Success
-				}
-				ui.Icon(ctx, flyIconGlobe).Size(13, 13).TextColor(ic).Shrink(0)
-				ui.Text(ctx, i18n.T(loc, "tray.system_proxy")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.Text).SingleLine().Ellipsis("...")
-				if ui.Switch(ctx, &px).Label(i18n.T(loc, "tray.system_proxy")).Changed() {
-					if c.handlers.OnToggleSystemProxy != nil {
-						c.handlers.OnToggleSystemProxy()
-					}
-				}
+		ui.Show(func() bool { return c.stateSig.Get().SupportsSystemProxy }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 8), style.Align(style.Center), style.Gap(7)).Children(func() {
+				ui.Icon(flyIconGlobe).Style(
+					style.Width(13),
+					style.Height(13),
+					style.NoShrink(true),
+					style.TextColor(func() style.Color {
+						if c.proxySig.Get() {
+							return style.Palette.Success
+						}
+						return style.Palette.TextMuted
+					}),
+				)
+				ui.Text(tStr("tray.system_proxy")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
+				ui.Switch(c.proxySig, "").
+					Label(tStr("tray.system_proxy")).
+					OnChange(func() {
+						if c.handlers.OnToggleSystemProxy != nil {
+							c.handlers.OnToggleSystemProxy()
+						}
+					})
 			})
-		}
+		})
 
-		tun := s.TunEnabled
-		ui.Row(ctx).FillWidth().Height(26).Padding(0, 8).AlignItems(ui.Center).Gap(7).Children(func() {
-			ic := t.TextMuted
-			if tun {
-				ic = t.Success
-			}
-			ui.Icon(ctx, flyIconShield).Size(13, 13).TextColor(ic).Shrink(0)
-			ui.Text(ctx, i18n.T(loc, "tray.tun_mode")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.Text).SingleLine().Ellipsis("...")
-			sw := ui.Switch(ctx, &tun).Label(i18n.T(loc, "tray.tun_mode"))
-			if !s.CoreRunning {
-				sw.Disabled(true)
-			}
-			if sw.Changed() && s.CoreRunning {
-				if c.handlers.OnToggleTun != nil {
-					c.handlers.OnToggleTun()
-				}
-			}
+		ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 8), style.Align(style.Center), style.Gap(7)).Children(func() {
+			ui.Icon(flyIconShield).Style(
+				style.Width(13),
+				style.Height(13),
+				style.NoShrink(true),
+				style.TextColor(func() style.Color {
+					if c.tunSig.Get() {
+						return style.Palette.Success
+					}
+					return style.Palette.TextMuted
+				}),
+			)
+			ui.Text(tStr("tray.tun_mode")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
+			ui.Switch(c.tunSig, "").
+				Label(tStr("tray.tun_mode")).
+				Disabled(func() bool { return !c.stateSig.Get().CoreRunning }).
+				OnChange(func() {
+					if c.stateSig.Peek().CoreRunning && c.handlers.OnToggleTun != nil {
+						c.handlers.OnToggleTun()
+					}
+				})
 		})
 
 		// 5. Profiles (Popup Submenu)
-		if len(s.Profiles) > 0 {
-			profBtn := flyoutMenuRow(ctx, flyIconLayers, i18n.T(loc, "tray.profiles"), subKind == "profiles", false, false, func() {
-				ui.Icon(ctx, flyIconChevronR).Size(12, 12).TextColor(t.TextMuted).Shrink(0)
-			})
-			if profBtn.Clicked() {
+		ui.Show(func() bool { return len(c.stateSig.Get().Profiles) > 0 }, func() {
+			profBtn := flyoutMenuRow(
+				flyIconLayers,
+				tStr("tray.profiles"),
+				func() bool { return c.subKindSig.Get() == "profiles" },
+				nil,
+				false,
+				func() {
+					ui.Icon(flyIconChevronR).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				},
+			)
+			profBtn.OnClick(func() {
 				c.toggleSubFlyout("profiles", profBtn.Bounds())
-			}
-		}
+			})
+		})
 
 		// 6. Copy Proxy Env (Popup Submenu)
-		envBtn := flyoutMenuRow(ctx, flyIconTerminal, i18n.T(loc, "tray.copy_env"), subKind == "env", false, false, func() {
-			ui.Icon(ctx, flyIconChevronR).Size(12, 12).TextColor(t.TextMuted).Shrink(0)
-		})
-		if envBtn.Clicked() {
+		envBtn := flyoutMenuRow(
+			flyIconTerminal,
+			tStr("tray.copy_env"),
+			func() bool { return c.subKindSig.Get() == "env" },
+			nil,
+			false,
+			func() {
+				ui.Icon(flyIconChevronR).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+			},
+		)
+		envBtn.OnClick(func() {
 			c.toggleSubFlyout("env", envBtn.Bounds())
-		}
+		})
 
 		// 7. Open YAML & WebUI
-		if flyoutMenuRow(ctx, flyIconFile, i18n.T(loc, "tray.open_yaml"), false, false, false, nil).Clicked() {
+		flyoutMenuRow(flyIconFile, tStr("tray.open_yaml"), nil, nil, false, nil).OnClick(func() {
 			c.closeFlyout()
 			if c.handlers.OnOpenYAML != nil {
 				c.handlers.OnOpenYAML()
 			}
-		}
-		if flyoutMenuRow(ctx, flyIconExtLink, i18n.T(loc, "tray.open_webui"), false, false, !s.HasWebUI, nil).Clicked() && s.HasWebUI {
+		})
+		flyoutMenuRow(
+			flyIconExtLink,
+			tStr("tray.open_webui"),
+			nil,
+			func() bool { return !c.stateSig.Get().HasWebUI },
+			false,
+			nil,
+		).OnClick(func() {
+			if !c.stateSig.Peek().HasWebUI {
+				return
+			}
 			c.closeFlyout()
 			if c.handlers.OnOpenWebUI != nil {
 				c.handlers.OnOpenWebUI()
 			}
-		}
+		})
 
-		ui.Divider(ctx).Margin(2, 0)
+		ui.Divider().Style(style.Margin(2, 0))
 
 		// 8. Quit
-		quitKey := "tray.quit"
-		if s.CoreRunning {
-			quitKey = "tray.quit_stop_core"
-		}
-		if flyoutMenuRow(ctx, flyIconPower, i18n.T(loc, quitKey), false, true, false, nil).Clicked() {
+		flyoutMenuRow(
+			flyIconPower,
+			func() string {
+				s := c.stateSig.Get()
+				if s.CoreRunning {
+					return i18n.T(s.Locale, "tray.quit_stop_core")
+				}
+				return i18n.T(s.Locale, "tray.quit")
+			},
+			nil,
+			nil,
+			true,
+			nil,
+		).OnClick(func() {
 			c.closeFlyout()
 			if c.handlers.OnQuit != nil {
 				c.handlers.OnQuit()
 			}
-		}
+		})
 	})
 }
 
-func (c *Controller) renderSubFlyout(ctx *ui.Context, kind string) {
-	c.mu.Lock()
-	s := c.curState
-	c.mu.Unlock()
-
-	loc := s.Locale
-	root, _ := c.prepareFlyoutSurface(ctx, s)
-	t := ctx.Theme()
+func (c *Controller) renderSubFlyout(kind string) {
+	root, _ := c.prepareFlyoutSurface()
 
 	root.Children(func() {
 		if kind == "profiles" {
-			ui.Scroll(ctx).Fill().Children(func() {
-				ui.Column(ctx).FillWidth().Gap(2).Children(func() {
-					for i, p := range s.Profiles {
-						name := p
-						active := name == s.ActiveProfile
-						row := flyoutMenuRow(ctx, nil, name, active, false, false, func() {
-							if active {
-								ui.Icon(ctx, flyIconCheck).Size(12, 12).TextColor(t.Accent).Shrink(0)
-							}
-						}).Key(i)
-						if row.Clicked() {
-							c.closeFlyout()
-							if c.handlers.OnSwitchProfile != nil {
-								c.handlers.OnSwitchProfile(name)
-							}
-						}
-					}
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+					ui.For(
+						func() []string { return c.stateSig.Get().Profiles },
+						func(name string) string { return name },
+						func(name string) {
+							isActive := func() bool { return c.stateSig.Get().ActiveProfile == name }
+							flyoutMenuRow(nil, func() string { return name }, isActive, nil, false, func() {
+								ui.Show(isActive, func() {
+									ui.Icon(flyIconCheck).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.Accent), style.NoShrink(true))
+								})
+							}).OnClick(func() {
+								c.closeFlyout()
+								if c.handlers.OnSwitchProfile != nil {
+									c.handlers.OnSwitchProfile(name)
+								}
+							})
+						},
+					)
 				})
 			})
 			return
@@ -452,12 +537,20 @@ func (c *Controller) renderSubFlyout(ctx *ui.Context, kind string) {
 			{"cmd", "core.copy_proxy_cmd"},
 			{"bash", "core.copy_proxy_bash"},
 		} {
-			if flyoutMenuRow(ctx, flyIconTerminal, i18n.T(loc, item.key), false, false, false, nil).Clicked() {
+			shell, key := item.shell, item.key
+			flyoutMenuRow(
+				flyIconTerminal,
+				func() string { return i18n.T(c.stateSig.Get().Locale, key) },
+				nil,
+				nil,
+				false,
+				nil,
+			).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnCopyProxyEnv != nil {
-					c.handlers.OnCopyProxyEnv(item.shell)
+					c.handlers.OnCopyProxyEnv(shell)
 				}
-			}
+			})
 		}
 	})
 }

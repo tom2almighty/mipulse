@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/config"
 	"github.com/tom2almighty/mipulse/internal/theme"
@@ -17,365 +18,226 @@ func b2f(b bool) float32 {
 	return 0
 }
 
-func (u *AppUI) Render(c *ui.Context) {
-	pal := u.SyncThemeAndLocale(c)
-	t := c.Theme()
-	u.SyncFastSnapshots()
+func (u *AppUI) Render() {
+	c := ui.Current()
+	sizeReader := c.Size()
+	vibReader := c.Vibrancy()
 
-	for _, msg := range u.App.DrainNotifications() {
-		kind := "success"
-		if msg.IsError {
-			kind = "error"
-		}
-		c.AddToast(ui.Toast{
-			Title: msg.Text,
-			Type:  kind,
-		})
-	}
-
-	w, h := c.Size()
-	isCompact := w < 780
-	wsW := u.workspaceWidth(w, isCompact)
-
-	if u.isMonitorPage() {
-		u.TriggerOverviewQuery(false, isCompact)
-	}
-
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-	} else {
-		c.Root().Background(pal.SidebarBg)
-	}
-
-	effectiveCollapsed := u.SidebarCollapsed || isCompact
-
-	row := ui.Row(c).Fill().AlignItems(ui.Stretch)
-	show := row.Animate("sidebar", b2f(!effectiveCollapsed), 180*time.Millisecond)
-	sidebarW := 52 + (204-52)*show
-
-	row.Children(func() {
-		if show < 0.5 {
-			u.renderMiniIconRail(c, pal, sidebarW, isCompact)
-		} else {
-			u.renderCalmSidebar(c, pal, sidebarW, isCompact)
-		}
-		ui.Divider(c)
-
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(t.Background).Children(func() {
-			u.renderWorkspaceHeader(c, pal, wsW, isCompact)
-			ui.Divider(c)
-			if u.isMonitorPage() && wsW < 880 {
-				u.renderMonitorSubToolbar(c, pal, wsW, isCompact)
-				ui.Divider(c)
-			}
-
-			ui.Box(c).Grow(1).FillWidth().MinWidth(0).Clip().Children(func() {
-				switch u.ActivePage {
-				case PageExplorer:
-					u.renderExplorerPage(c, pal, w, h, isCompact)
-				case PageFlow:
-					u.renderFlowPage(c, pal, w, h, isCompact)
-				case PageRules:
-					u.renderRulesPage(c, pal, w, h, isCompact)
-				case PageCore:
-					u.renderCorePage(c, pal, isCompact)
-				case PageBackends:
-					u.renderBackendsPage(c, pal, isCompact)
-				case PageSettings:
-					u.renderSettingsPage(c, pal, isCompact)
-				default:
-					u.renderTrendsPage(c, pal, w, h, isCompact)
-				}
-			})
-		})
+	isCompactMemo := ui.NewMemo(func() bool {
+		return sizeReader.Get().Width < 780
 	})
-}
+	wsWideMemo := ui.NewMemo(func() bool {
+		w := sizeReader.Get().Width
+		isCompact := w < 780
+		return u.workspaceWidth(w, isCompact) >= 880
+	})
 
-func (u *AppUI) renderMiniIconRail(c *ui.Context, pal theme.Palette, width float32, isCompact bool) {
-	t := c.Theme()
-	bar := c.TitleBar()
-	topPad := float32(0)
-	if bar.Left > 0 {
-		topPad = 32
-	}
-	cfg := u.App.Core.Config()
-	snap := u.CoreSnap
+	palMemo := ui.NewMemoFunc(func() theme.Palette {
+		u.UIRev.Get()
+		_ = c.Preferences()
+		cfg := u.App.Core.Config()
+		return theme.Resolve(cfg.Ui)
+	}, nil)
 
-	rail := ui.Column(c).
-		Width(width).
-		FillHeight().
-		Shrink(0).
-		AlignItems(ui.Center).
-		Padding(topPad, 0, 10, 0).
-		Clip()
-	if !c.Vibrancy() {
-		rail.Background(pal.SidebarBg)
-	}
+	// Sync theme & locale whenever UI config or system preferences change.
+	ui.Effect(func() {
+		u.UIRev.Get()
+		u.SyncMyGoLocale()
+		cfg := u.App.Core.Config()
+		theme.SyncSource(cfg.Ui.Theme)
+		c.SetTheme(palMemo.Get().UI)
+	})
 
-	rail.Children(func() {
-		// 1. 44px Draggable Logo Header
-		logoTip := "mipulse · " + u.T("common.stopped")
-		if snap.Running {
-			logoTip = "mipulse · " + u.T("common.running")
-		}
-		ui.Box(c).FillWidth().Height(44).Center().DragWindow().Children(func() {
-			b := ui.ButtonBase(c).Size(32, 32).Radius(6).Center().Cursor(ui.CursorPointer).Tooltip(logoTip)
-			b.Draw(func(painter *ui.Painter, r ui.Rect) {
-				if b.Hovered() {
-					painter.Fill(r, t.SurfaceHover, 6)
-				}
-			})
-			b.Children(func() {
-				ui.Image(c, IconLogo).Size(19, 19)
-			})
-			if b.Clicked() {
-				u.navigateTo(PageTrends)
+	// Drain queued toast notifications on any fast or UI tick.
+	ui.Effect(func() {
+		u.FastRev.Get()
+		u.UIRev.Get()
+		for _, msg := range u.App.DrainNotifications() {
+			kind := "success"
+			if msg.IsError {
+				kind = "error"
 			}
+			c.AddToast(ui.Toast{
+				Title: msg.Text,
+				Type:  kind,
+			})
+		}
+	})
+
+	// Trigger monitor queries on page/filter/fast tick changes.
+	ui.Effect(func() {
+		u.FastRev.Get()
+		u.UIRev.Get()
+		u.ActivePageSig.Get()
+		isCompact := isCompactMemo.Get()
+		if u.isMonitorPage() {
+			u.TriggerOverviewQuery(false, isCompact)
+		}
+	})
+
+	c.Root().Style(s.Background(func() s.Color {
+		if vibReader.Get() {
+			return s.Transparent
+		}
+		return palMemo.Get().SidebarBg
+	}))
+
+	collapsedMemo := ui.NewMemo(func() bool {
+		return u.SidebarCollapsedSig.Get() || isCompactMemo.Get()
+	})
+	showAnim := ui.AnimateTo(func() float32 {
+		return b2f(!collapsedMemo.Get())
+	}, ui.Animation{Duration: 180 * time.Millisecond})
+
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		// Animated sidebar container
+		ui.Box().Style(
+			s.Width(func() s.Length { return s.Px(52 + (204-52)*showAnim.Get()) }),
+			s.Height(s.Fill),
+			s.NoShrink(true),
+			s.Overflow(s.Clip),
+			s.Background(func() s.Color {
+				if vibReader.Get() {
+					return s.Transparent
+				}
+				return palMemo.Get().SidebarBg
+			}),
+		).Children(func() {
+			ui.Show(func() bool { return showAnim.Get() < 0.5 }, func() {
+				u.renderMiniIconRail(palMemo, isCompactMemo)
+			}, func() {
+				u.renderCalmSidebar(palMemo, isCompactMemo)
+			})
 		})
 
-		// 2. Navigation Icons
-		ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Padding(8, 0).Gap(4).Children(func() {
-			u.railMiniItem(c, pal, PageTrends, IconActivity, u.T("nav.trends"), false, ui.Color{})
-			u.railMiniItem(c, pal, PageExplorer, IconTrophy, u.T("nav.explorer"), false, ui.Color{})
-			u.railMiniItem(c, pal, PageFlow, IconGitFork, u.T("nav.flow"), false, ui.Color{})
-			u.railMiniItem(c, pal, PageRules, IconListChecks, u.T("nav.rules"), false, ui.Color{})
+		ui.Divider()
 
-			ui.Box(c).Width(20).Height(1).Background(t.Border).Margin(4, 0)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(s.Palette.Background)).Children(func() {
+			u.renderWorkspaceHeader(palMemo, isCompactMemo, wsWideMemo)
+			ui.Divider()
 
-			u.railMiniItem(c, pal, PageCore, IconCpu, u.T("nav.local_core"), false, ui.Color{})
-			u.railMiniItem(c, pal, PageBackends, IconServer, u.T("nav.backends"), false, ui.Color{})
+			ui.Show(func() bool {
+				u.ActivePageSig.Get()
+				return u.isMonitorPage() && !wsWideMemo.Get()
+			}, func() {
+				u.renderMonitorSubToolbar(palMemo, isCompactMemo)
+				ui.Divider()
+			})
 
-			ui.Spacer(c)
-
-			u.railMiniItem(c, pal, PageSettings, IconSettings, u.T("nav.settings"), u.UpdateState.Phase == updater.PhaseAvailable, t.Accent)
-		})
-
-		// 3. Compact Bottom Utility Icons
-		ui.Column(c).
-			FillWidth().
-			Padding(8, 0, 0, 0).
-			Gap(4).
-			AlignItems(ui.Center).
-			Shrink(0).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(t.Border).
-			Children(func() {
-				if snap.Capabilities.SupportsSystemProxy {
-					if iconBtn(c, IconGlobe, 30, snap.ProxyEnabled, t.Success, u.T("core.system_proxy")).Clicked() {
-						go func() {
-							res, err := u.App.Core.ToggleSystemProxy()
-							if err != nil {
-								u.App.NotifyErr(err.Error())
-							} else if res {
-								u.App.NotifyOK(u.T("toast.proxy_enabled"))
-							} else {
-								u.App.NotifyOK(u.T("toast.proxy_disabled"))
-							}
-							u.Invalidate()
-						}()
-					}
-				}
-
-				tunOn := snap.TunEnabled != nil && *snap.TunEnabled
-				tunIcon := IconShield
-				if tunOn {
-					tunIcon = IconShieldCheck
-				}
-				if iconBtn(c, tunIcon, 30, tunOn, t.Success, u.T("core.tun_mode")).Clicked() {
-					go func() {
-						res, err := u.App.Core.ToggleTun()
-						if err != nil {
-							u.App.NotifyErr(err.Error())
-						} else if res {
-							u.App.NotifyOK(u.T("toast.tun_enabled"))
-						} else {
-							u.App.NotifyOK(u.T("toast.tun_disabled"))
-						}
-						u.Invalidate()
-					}()
-				}
-
-				u.renderBackendScopeMiniPopover(c, pal, isCompact)
-
-				if iconBtn(c, IconExternalLink, 30, false, t.Accent, u.T("core.open_webui")).Clicked() {
-					u.OpenExternalWebUI()
-				}
-
-				themeIcon := IconMonitor
-				themeLabelKey := "settings.theme_system"
-				switch cfg.Ui.Theme {
-				case config.ThemeLight:
-					themeIcon = IconSun
-					themeLabelKey = "settings.theme_light"
-				case config.ThemeDark:
-					themeIcon = IconMoon
-					themeLabelKey = "settings.theme_dark"
-				}
-				if iconBtn(c, themeIcon, 30, false, t.Accent, u.T("settings.theme")+": "+u.T(themeLabelKey)).Clicked() {
-					next := cfg
-					switch cfg.Ui.Theme {
-					case config.ThemeSystem:
-						next.Ui.Theme = config.ThemeLight
-					case config.ThemeLight:
-						next.Ui.Theme = config.ThemeDark
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+				ui.DynamicOn(u.ActivePageSig.Get, func(page string) {
+					switch page {
+					case PageExplorer:
+						u.renderExplorerPage(palMemo, sizeReader, isCompactMemo)
+					case PageFlow:
+						u.renderFlowPage(palMemo, sizeReader, isCompactMemo)
+					case PageRules:
+						u.renderRulesPage(palMemo, sizeReader, isCompactMemo)
+					case PageCore:
+						u.renderCorePage(palMemo, isCompactMemo)
+					case PageBackends:
+						u.renderBackendsPage(palMemo, isCompactMemo)
+					case PageSettings:
+						u.renderSettingsPage(palMemo, isCompactMemo)
 					default:
-						next.Ui.Theme = config.ThemeSystem
-					}
-					_ = u.App.Core.SaveConfig(next)
-					theme.SyncSource(next.Ui.Theme)
-				}
-
-				langLabel := "English"
-				if strings.HasPrefix(u.Locale(), "zh") {
-					langLabel = "简体中文"
-				}
-				if iconBtn(c, IconLanguages, 30, false, t.Accent, u.T("settings.language")+": "+langLabel).Clicked() {
-					next := cfg
-					if strings.HasPrefix(u.Locale(), "zh") {
-						next.Ui.Language = config.LangEnUS
-					} else {
-						next.Ui.Language = config.LangZhCN
-					}
-					_ = u.App.Core.SaveConfig(next)
-				}
-			})
-	})
-}
-
-func (u *AppUI) railMiniItem(c *ui.Context, pal theme.Palette, page string, svg *ui.SVG, tip string, showDot bool, dotCol ui.Color) {
-	t := c.Theme()
-	active := u.ActivePage == page || (u.ActivePage == "" && page == PageTrends)
-	b := ui.ButtonBase(c).
-		Size(34, 34).
-		Radius(6).
-		Center().
-		Cursor(ui.CursorPointer).
-		Tooltip(tip)
-
-	b.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if active {
-			painter.Fill(r, t.SurfaceHover, 6)
-		} else if b.Pressed() {
-			painter.Fill(r, t.SurfacePressed, 6)
-		} else if b.Hovered() {
-			painter.Fill(r, t.SurfaceHover.Alpha(0.65), 6)
-		}
-		if showDot && dotCol.A > 0 {
-			painter.Fill(ui.Rect{X: r.X + r.W - 8, Y: r.Y + 5, W: 5, H: 5}, dotCol, 2.5)
-		}
-	})
-
-	icCol := t.TextMuted
-	if active {
-		icCol = t.Accent
-	} else if b.Hovered() {
-		icCol = t.Text
-	}
-	b.Children(func() {
-		ui.Icon(c, svg).Size(16, 16).TextColor(icCol)
-	})
-	if b.Clicked() {
-		u.navigateTo(page)
-	}
-}
-
-func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float32, isCompact bool) {
-	t := c.Theme()
-	bar := c.TitleBar()
-	leftPad := float32(14)
-	if bar.Left > 0 {
-		leftPad += bar.Left
-	}
-	snap := u.CoreSnap
-	cfg := u.App.Core.Config()
-
-	col := ui.Column(c).Width(width).FillHeight().Shrink(0).Clip()
-	if !c.Vibrancy() {
-		col.Background(pal.SidebarBg)
-	}
-
-	col.Children(func() {
-		// 1. 44px Draggable Brand Header
-		ui.Row(c).
-			FillWidth().
-			Height(44).
-			Padding(0, 12, 0, leftPad).
-			AlignItems(ui.Center).
-			Gap(8).
-			Shrink(0).
-			DragWindow().
-			Children(func() {
-				ui.Image(c, IconLogo).Size(18, 18).Shrink(0)
-				ui.Text(c, "mipulse").FontSize(13.5).FontWeight(700).TextColor(t.Text).NoWrap()
-				ui.Spacer(c)
-
-				dotCol := pal.TextDim
-				statusLbl := u.T("common.stopped")
-				if snap.Running {
-					dotCol = t.Success
-					statusLbl = u.T("common.running")
-				}
-				pill := ui.ButtonBase(c).
-					Height(22).
-					Padding(0, 6).
-					Radius(5).
-					Center().
-					Cursor(ui.CursorPointer).
-					Children(func() {
-						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-							statusDot(c, dotCol)
-							ui.Text(c, statusLbl).FontSize(11).TextColor(t.TextMuted).NoWrap()
-						})
-					})
-				pill.Draw(func(painter *ui.Painter, r ui.Rect) {
-					if pill.Hovered() {
-						painter.Fill(r, t.SurfaceHover, 5)
+						u.renderTrendsPage(palMemo, sizeReader, isCompactMemo)
 					}
 				})
-				if pill.Clicked() {
-					u.navigateTo(PageCore)
+			})
+		})
+	})
+}
+
+func (u *AppUI) renderMiniIconRail(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+	c := ui.Current()
+	barReader := c.TitleBar()
+
+	ui.Column().
+		Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Align(s.Center),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				topPad := float32(0)
+				if barReader.Get().Left > 0 {
+					topPad = 32
 				}
+				return s.Padding(topPad, 0, 10, 0)
+			}),
+		).
+		Children(func() {
+			// 1. 44px Draggable Logo Header
+			ui.Box().Style(s.Width(s.Fill), s.Height(44), s.Align(s.Center), s.Justify(s.Center)).DragWindow().Children(func() {
+				b := ui.ButtonBase().
+					Style(
+						s.Width(32),
+						s.Height(32),
+						s.Radius(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					).
+					Tooltip(func() string {
+						u.FastRev.Get()
+						u.UIRev.Get()
+						if u.CoreSnap.Running {
+							return "mipulse · " + u.T("common.running")
+						}
+						return "mipulse · " + u.T("common.stopped")
+					})
+				b.Children(func() {
+					ui.Image(IconLogo).Style(s.Width(19), s.Height(19))
+				})
+				b.OnClick(func() {
+					u.navigateTo(PageTrends)
+				})
 			})
 
-		// 2. Clean Flat Sidebar Navigation
-		ui.Column(c).Grow(1).FillWidth().Padding(8, 10).Gap(2).Children(func() {
-			u.sidebarSectionHeader(c, pal, u.T("nav.section_monitor"))
-			u.sidebarNavRow(c, pal, PageTrends, IconActivity, u.T("nav.trends"), "", false)
-			u.sidebarNavRow(c, pal, PageExplorer, IconTrophy, u.T("nav.explorer"), "", false)
-			u.sidebarNavRow(c, pal, PageFlow, IconGitFork, u.T("nav.flow"), "", false)
-			u.sidebarNavRow(c, pal, PageRules, IconListChecks, u.T("nav.rules"), "", false)
+			// 2. Navigation Icons
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Padding(8, 0), s.Gap(4)).Children(func() {
+				u.railMiniItem(PageTrends, IconActivity, "nav.trends", nil)
+				u.railMiniItem(PageExplorer, IconTrophy, "nav.explorer", nil)
+				u.railMiniItem(PageFlow, IconGitFork, "nav.flow", nil)
+				u.railMiniItem(PageRules, IconListChecks, "nav.rules", nil)
 
-			ui.Box(c).Height(10)
+				ui.Box().Style(s.Width(20), s.Height(1), s.Background(s.Palette.Border), s.Margin(4, 0))
 
-			u.sidebarSectionHeader(c, pal, u.T("nav.section_engine"))
-			u.sidebarNavRow(c, pal, PageCore, IconCpu, u.T("nav.local_core"), "", false)
-			u.sidebarNavRow(c, pal, PageBackends, IconServer, u.T("nav.backends"), "", false)
+				u.railMiniItem(PageCore, IconCpu, "nav.local_core", nil)
+				u.railMiniItem(PageBackends, IconServer, "nav.backends", nil)
 
-			ui.Box(c).Height(10)
+				ui.Spacer()
 
-			u.sidebarSectionHeader(c, pal, u.T("nav.section_system"))
-			u.sidebarNavRow(c, pal, PageSettings, IconSettings, u.T("nav.settings"), "", u.UpdateState.Phase == updater.PhaseAvailable)
-		})
+				u.railMiniItem(PageSettings, IconSettings, "nav.settings", func() bool {
+					u.FastRev.Get()
+					return u.UpdateState.Phase == updater.PhaseAvailable
+				})
+			})
 
-		// 3. Bottom Dock: Proxy/TUN switches + Scope + WebUI/Theme/Language
-		ui.Column(c).
-			FillWidth().
-			Padding(10, 12, 12, 12).
-			Gap(8).
-			Shrink(0).
-			BorderWidth(1, 0, 0, 0).
-			BorderColor(t.Border).
-			Children(func() {
-				if snap.Capabilities.SupportsSystemProxy {
-					on := snap.ProxyEnabled
-					ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Children(func() {
-						icCol := t.TextMuted
-						if on {
-							icCol = t.Success
-						}
-						ui.Icon(c, IconGlobe).Size(13, 13).TextColor(icCol).Shrink(0)
-						ui.Text(c, u.T("core.system_proxy")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.Text).SingleLine().Ellipsis("...")
-						if ui.Switch(c, &on).Label(u.T("core.system_proxy")).Changed() {
+			// 3. Compact Bottom Utility Icons
+			ui.Column().
+				Style(
+					s.Width(s.Fill),
+					s.Padding(8, 0, 0, 0),
+					s.Gap(4),
+					s.Align(s.Center),
+					s.NoShrink(true),
+					s.BorderColor(s.Palette.Border),
+					s.BorderWidth(1, 0, 0, 0),
+				).
+				Children(func() {
+					ui.Show(func() bool {
+						u.FastRev.Get()
+						return u.CoreSnap.Capabilities.SupportsSystemProxy
+					}, func() {
+						u.reactiveIconBtn(
+							func() *ui.SVG { return IconGlobe },
+							30,
+							func() bool { return u.SysProxySwitch.Get() },
+							s.Palette.Success,
+							func() string { u.UIRev.Get(); return u.T("core.system_proxy") },
+						).OnClick(func() {
 							go func() {
 								res, err := u.App.Core.ToggleSystemProxy()
 								if err != nil {
@@ -387,23 +249,21 @@ func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float3
 								}
 								u.Invalidate()
 							}()
-						}
+						})
 					})
-				}
 
-				tunOn := snap.TunEnabled != nil && *snap.TunEnabled
-				tunIcon := IconShield
-				if tunOn {
-					tunIcon = IconShieldCheck
-				}
-				ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Children(func() {
-					icCol := t.TextMuted
-					if tunOn {
-						icCol = t.Success
-					}
-					ui.Icon(c, tunIcon).Size(13, 13).TextColor(icCol).Shrink(0)
-					ui.Text(c, u.T("core.tun_mode")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.Text).SingleLine().Ellipsis("...")
-					if ui.Switch(c, &tunOn).Label(u.T("core.tun_mode")).Changed() {
+					u.reactiveIconBtn(
+						func() *ui.SVG {
+							if u.TunSwitch.Get() {
+								return IconShieldCheck
+							}
+							return IconShield
+						},
+						30,
+						func() bool { return u.TunSwitch.Get() },
+						s.Palette.Success,
+						func() string { u.UIRev.Get(); return u.T("core.tun_mode") },
+					).OnClick(func() {
 						go func() {
 							res, err := u.App.Core.ToggleTun()
 							if err != nil {
@@ -415,31 +275,49 @@ func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float3
 							}
 							u.Invalidate()
 						}()
-					}
-				})
+					})
 
-				ui.Divider(c)
+					u.renderBackendScopeMiniPopover(palMemo, isCompactMemo)
 
-				u.renderBackendScopePopover(c, pal, isCompact)
-
-				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-					if flatBtn(c, IconExternalLink, u.T("common.open_webui_short"), false, false).Grow(1).MinWidth(0).Clicked() {
+					u.reactiveIconBtn(
+						func() *ui.SVG { return IconExternalLink },
+						30,
+						nil,
+						s.Palette.Accent,
+						func() string { u.UIRev.Get(); return u.T("core.open_webui") },
+					).OnClick(func() {
 						u.OpenExternalWebUI()
-					}
+					})
 
-					themeIcon := IconMonitor
-					themeLabelKey := "settings.theme_system"
-					switch cfg.Ui.Theme {
-					case config.ThemeLight:
-						themeIcon = IconSun
-						themeLabelKey = "settings.theme_light"
-					case config.ThemeDark:
-						themeIcon = IconMoon
-						themeLabelKey = "settings.theme_dark"
-					}
-					if iconBtn(c, themeIcon, 28, false, t.Accent, u.T("settings.theme")+": "+u.T(themeLabelKey)).Clicked() {
-						next := cfg
-						switch cfg.Ui.Theme {
+					u.reactiveIconBtn(
+						func() *ui.SVG {
+							u.UIRev.Get()
+							switch u.App.Core.Config().Ui.Theme {
+							case config.ThemeLight:
+								return IconSun
+							case config.ThemeDark:
+								return IconMoon
+							default:
+								return IconMonitor
+							}
+						},
+						30,
+						nil,
+						s.Palette.Accent,
+						func() string {
+							u.UIRev.Get()
+							key := "settings.theme_system"
+							switch u.App.Core.Config().Ui.Theme {
+							case config.ThemeLight:
+								key = "settings.theme_light"
+							case config.ThemeDark:
+								key = "settings.theme_dark"
+							}
+							return u.T("settings.theme") + ": " + u.T(key)
+						},
+					).OnClick(func() {
+						next := u.App.Core.Config()
+						switch next.Ui.Theme {
 						case config.ThemeSystem:
 							next.Ui.Theme = config.ThemeLight
 						case config.ThemeLight:
@@ -449,212 +327,644 @@ func (u *AppUI) renderCalmSidebar(c *ui.Context, pal theme.Palette, width float3
 						}
 						_ = u.App.Core.SaveConfig(next)
 						theme.SyncSource(next.Ui.Theme)
-					}
+						u.bumpUI()
+					})
 
-					langLabel := "English"
-					if strings.HasPrefix(u.Locale(), "zh") {
-						langLabel = "简体中文"
-					}
-					if iconBtn(c, IconLanguages, 28, false, t.Accent, u.T("settings.language")+": "+langLabel).Clicked() {
-						next := cfg
+					u.reactiveIconBtn(
+						func() *ui.SVG { return IconLanguages },
+						30,
+						nil,
+						s.Palette.Accent,
+						func() string {
+							u.UIRev.Get()
+							langLabel := "English"
+							if strings.HasPrefix(u.Locale(), "zh") {
+								langLabel = "简体中文"
+							}
+							return u.T("settings.language") + ": " + langLabel
+						},
+					).OnClick(func() {
+						next := u.App.Core.Config()
 						if strings.HasPrefix(u.Locale(), "zh") {
 							next.Ui.Language = config.LangEnUS
 						} else {
 							next.Ui.Language = config.LangZhCN
 						}
 						_ = u.App.Core.SaveConfig(next)
+						u.bumpUI()
+					})
+				})
+		})
+}
+
+func (u *AppUI) reactiveIconBtn(svg func() *ui.SVG, size float32, active func() bool, activeColor s.Color, tooltip func() string) ui.Element {
+	isActive := func() bool {
+		if active == nil {
+			return false
+		}
+		return active()
+	}
+	b := ui.ButtonBase().
+		Style(
+			s.Width(size),
+			s.Height(size),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.Cursor(s.CursorPointer),
+			s.BorderWidth(1),
+			s.Radius(6),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Dynamic(func() s.Attr {
+				if isActive() {
+					return s.Of(
+						s.Background(activeColor.Alpha(0.12)),
+						s.BorderColor(activeColor.Alpha(0.40)),
+					)
+				}
+				return s.Of(
+					s.Background(s.Transparent),
+					s.BorderColor(s.Transparent),
+				)
+			}),
+		)
+	if tooltip != nil {
+		b.Tooltip(tooltip)
+	}
+	b.Checked(isActive)
+	b.Children(func() {
+		ui.Icon(svg).Style(
+			s.Width(14),
+			s.Height(14),
+			s.NoShrink(true),
+			s.TextColor(func() s.Color {
+				if isActive() {
+					return activeColor
+				}
+				return s.Palette.TextMuted
+			}),
+		)
+	})
+	return b
+}
+
+func (u *AppUI) railMiniItem(page string, svg *ui.SVG, tipKey string, showDot func() bool) {
+	isActive := func() bool {
+		cur := u.ActivePageSig.Get()
+		return cur == page || (cur == "" && page == PageTrends)
+	}
+	b := ui.ButtonBase().
+		Style(
+			s.Width(34),
+			s.Height(34),
+			s.Radius(6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.65)), s.TextColor(s.Palette.Text)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Dynamic(func() s.Attr {
+				if isActive() {
+					return s.Of(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Accent))
+				}
+				return s.Of(s.Background(s.Transparent), s.TextColor(s.Palette.TextMuted))
+			}),
+		).
+		Tooltip(func() string { u.UIRev.Get(); return u.T(tipKey) })
+
+	if showDot != nil {
+		b.Draw(func(painter *ui.Painter, r ui.Rect) {
+			if ui.Untrack(showDot) {
+				painter.Fill(ui.Rect{X: r.X + r.W - 8, Y: r.Y + 5, W: 5, H: 5}, s.Palette.Accent, 2.5)
+			}
+		})
+		ui.Effect(func() {
+			_ = showDot()
+			b.Repaint()
+		})
+	}
+
+	b.Children(func() {
+		ui.Icon(svg).Style(s.Width(16), s.Height(16))
+	})
+	b.OnClick(func() {
+		u.navigateTo(page)
+	})
+}
+
+func (u *AppUI) renderCalmSidebar(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+	c := ui.Current()
+	barReader := c.TitleBar()
+
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip)).Children(func() {
+		// 1. 44px Draggable Brand Header
+		ui.Row().
+			Style(
+				s.Width(s.Fill),
+				s.Height(44),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					leftPad := float32(14)
+					if bar := barReader.Get(); bar.Left > 0 {
+						leftPad += bar.Left
 					}
+					return s.Padding(0, 12, 0, leftPad)
+				}),
+			).
+			DragWindow().
+			Children(func() {
+				ui.Image(IconLogo).Style(s.Width(18), s.Height(18), s.NoShrink(true))
+				ui.Text("mipulse").Style(s.FontSize(13.5), s.FontWeight(700), s.TextColor(s.Palette.Text), s.NoWrap(true))
+				ui.Spacer()
+
+				pill := ui.ButtonBase().
+					Style(
+						s.Height(22),
+						s.Padding(0, 6),
+						s.Radius(5),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+					).
+					Children(func() {
+						ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+							ui.Box().Style(
+								s.Width(6.5),
+								s.Height(6.5),
+								s.Radius(4),
+								s.NoShrink(true),
+								s.Background(func() s.Color {
+									u.FastRev.Get()
+									if u.CoreSnap.Running {
+										return s.Palette.Success
+									}
+									return palMemo.Get().TextDim
+								}),
+							)
+							ui.Text(func() string {
+								u.FastRev.Get()
+								u.UIRev.Get()
+								if u.CoreSnap.Running {
+									return u.T("common.running")
+								}
+								return u.T("common.stopped")
+							}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+						})
+					})
+				pill.OnClick(func() {
+					u.navigateTo(PageCore)
+				})
+			})
+
+		// 2. Clean Flat Sidebar Navigation
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(8, 10), s.Gap(2)).Children(func() {
+			u.sidebarSectionHeader(palMemo, "nav.section_monitor")
+			u.sidebarNavRow(PageTrends, IconActivity, "nav.trends", nil)
+			u.sidebarNavRow(PageExplorer, IconTrophy, "nav.explorer", nil)
+			u.sidebarNavRow(PageFlow, IconGitFork, "nav.flow", nil)
+			u.sidebarNavRow(PageRules, IconListChecks, "nav.rules", nil)
+
+			ui.Box().Style(s.Height(10))
+
+			u.sidebarSectionHeader(palMemo, "nav.section_engine")
+			u.sidebarNavRow(PageCore, IconCpu, "nav.local_core", nil)
+			u.sidebarNavRow(PageBackends, IconServer, "nav.backends", nil)
+
+			ui.Box().Style(s.Height(10))
+
+			u.sidebarSectionHeader(palMemo, "nav.section_system")
+			u.sidebarNavRow(PageSettings, IconSettings, "nav.settings", func() bool {
+				u.FastRev.Get()
+				return u.UpdateState.Phase == updater.PhaseAvailable
+			})
+		})
+
+		// 3. Bottom Dock: Proxy/TUN switches + Scope + WebUI/Theme/Language
+		ui.Column().
+			Style(
+				s.Width(s.Fill),
+				s.Padding(10, 12, 12, 12),
+				s.Gap(8),
+				s.NoShrink(true),
+				s.BorderColor(s.Palette.Border),
+				s.BorderWidth(1, 0, 0, 0),
+			).
+			Children(func() {
+				ui.Show(func() bool {
+					u.FastRev.Get()
+					return u.CoreSnap.Capabilities.SupportsSystemProxy
+				}, func() {
+					ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Icon(IconGlobe).Style(
+							s.Width(13),
+							s.Height(13),
+							s.NoShrink(true),
+							s.TextColor(func() s.Color {
+								if u.SysProxySwitch.Get() {
+									return s.Palette.Success
+								}
+								return s.Palette.TextMuted
+							}),
+						)
+						ui.Text(func() string { u.UIRev.Get(); return u.T("core.system_proxy") }).
+							Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+						ui.Switch(u.SysProxySwitch, "").
+							Label(func() string { u.UIRev.Get(); return u.T("core.system_proxy") }).
+							OnChange(func() {
+								go func() {
+									res, err := u.App.Core.ToggleSystemProxy()
+									if err != nil {
+										u.App.NotifyErr(err.Error())
+									} else if res {
+										u.App.NotifyOK(u.T("toast.proxy_enabled"))
+									} else {
+										u.App.NotifyOK(u.T("toast.proxy_disabled"))
+									}
+									u.Invalidate()
+								}()
+							})
+					})
+				})
+
+				ui.Row().Style(s.Width(s.Fill), s.Height(24), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Icon(func() *ui.SVG {
+						if u.TunSwitch.Get() {
+							return IconShieldCheck
+						}
+						return IconShield
+					}).Style(
+						s.Width(13),
+						s.Height(13),
+						s.NoShrink(true),
+						s.TextColor(func() s.Color {
+							if u.TunSwitch.Get() {
+								return s.Palette.Success
+							}
+							return s.Palette.TextMuted
+						}),
+					)
+					ui.Text(func() string { u.UIRev.Get(); return u.T("core.tun_mode") }).
+						Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+					ui.Switch(u.TunSwitch, "").
+						Label(func() string { u.UIRev.Get(); return u.T("core.tun_mode") }).
+						OnChange(func() {
+							go func() {
+								res, err := u.App.Core.ToggleTun()
+								if err != nil {
+									u.App.NotifyErr(err.Error())
+								} else if res {
+									u.App.NotifyOK(u.T("toast.tun_enabled"))
+								} else {
+									u.App.NotifyOK(u.T("toast.tun_disabled"))
+								}
+								u.Invalidate()
+							}()
+						})
+				})
+
+				ui.Divider()
+
+				u.renderBackendScopePopover(palMemo, isCompactMemo)
+
+				ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+					btn := ui.ButtonBase().
+						Style(
+							s.Grow(1),
+							s.MinWidth(0),
+							s.Height(28),
+							s.Padding(0, 10),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Cursor(s.CursorPointer),
+							s.Background(s.Palette.Surface),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Pressed(s.Background(s.Palette.SurfacePressed)),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+							s.Radius(6),
+						)
+					btn.Children(func() {
+						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Icon(IconExternalLink).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Text), s.NoShrink(true))
+							ui.Text(func() string { u.UIRev.Get(); return u.T("common.open_webui_short") }).
+								Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.NoWrap(true))
+						})
+					})
+					btn.OnClick(func() {
+						u.OpenExternalWebUI()
+					})
+
+					u.reactiveIconBtn(
+						func() *ui.SVG {
+							u.UIRev.Get()
+							switch u.App.Core.Config().Ui.Theme {
+							case config.ThemeLight:
+								return IconSun
+							case config.ThemeDark:
+								return IconMoon
+							default:
+								return IconMonitor
+							}
+						},
+						28,
+						nil,
+						s.Palette.Accent,
+						func() string {
+							u.UIRev.Get()
+							key := "settings.theme_system"
+							switch u.App.Core.Config().Ui.Theme {
+							case config.ThemeLight:
+								key = "settings.theme_light"
+							case config.ThemeDark:
+								key = "settings.theme_dark"
+							}
+							return u.T("settings.theme") + ": " + u.T(key)
+						},
+					).OnClick(func() {
+						next := u.App.Core.Config()
+						switch next.Ui.Theme {
+						case config.ThemeSystem:
+							next.Ui.Theme = config.ThemeLight
+						case config.ThemeLight:
+							next.Ui.Theme = config.ThemeDark
+						default:
+							next.Ui.Theme = config.ThemeSystem
+						}
+						_ = u.App.Core.SaveConfig(next)
+						theme.SyncSource(next.Ui.Theme)
+						u.bumpUI()
+					})
+
+					u.reactiveIconBtn(
+						func() *ui.SVG { return IconLanguages },
+						28,
+						nil,
+						s.Palette.Accent,
+						func() string {
+							u.UIRev.Get()
+							langLabel := "English"
+							if strings.HasPrefix(u.Locale(), "zh") {
+								langLabel = "简体中文"
+							}
+							return u.T("settings.language") + ": " + langLabel
+						},
+					).OnClick(func() {
+						next := u.App.Core.Config()
+						if strings.HasPrefix(u.Locale(), "zh") {
+							next.Ui.Language = config.LangEnUS
+						} else {
+							next.Ui.Language = config.LangZhCN
+						}
+						_ = u.App.Core.SaveConfig(next)
+						u.bumpUI()
+					})
 				})
 			})
 	})
 }
 
-func (u *AppUI) sidebarSectionHeader(c *ui.Context, pal theme.Palette, label string) {
-	ui.Text(c, label).
-		FontSize(10.5).
-		FontWeight(600).
-		TextColor(pal.TextDim).
-		Padding(2, 8).
-		NoWrap()
+func (u *AppUI) sidebarSectionHeader(palMemo *ui.Memo[theme.Palette], labelKey string) {
+	ui.Text(func() string { u.UIRev.Get(); return u.T(labelKey) }).
+		Style(
+			s.FontSize(10.5),
+			s.FontWeight(600),
+			s.TextColor(func() s.Color { return palMemo.Get().TextDim }),
+			s.Padding(2, 8),
+			s.NoWrap(true),
+		)
 }
 
-func (u *AppUI) sidebarNavRow(c *ui.Context, pal theme.Palette, page string, svg *ui.SVG, label, badge string, dotAlert bool) {
-	t := c.Theme()
-	active := u.ActivePage == page || (u.ActivePage == "" && page == PageTrends)
-	btn := ui.ButtonBase(c).
-		FillWidth().
-		Height(30).
-		Padding(0, 8).
-		Radius(6).
-		Cursor(ui.CursorPointer)
-
-	btn.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if active {
-			painter.Fill(r, t.SurfaceHover, 6)
-		} else if btn.Pressed() {
-			painter.Fill(r, t.SurfacePressed, 6)
-		} else if btn.Hovered() {
-			painter.Fill(r, t.SurfaceHover.Alpha(0.65), 6)
-		}
-	})
-
-	icCol := t.TextMuted
-	lblCol := t.TextMuted
-	fw := 500
-	if active {
-		icCol = t.Accent
-		lblCol = t.Text
-		fw = 600
-	} else if btn.Hovered() {
-		lblCol = t.Text
+func (u *AppUI) sidebarNavRow(page string, svg *ui.SVG, labelKey string, dotAlert func() bool) {
+	isActive := func() bool {
+		cur := u.ActivePageSig.Get()
+		return cur == page || (cur == "" && page == PageTrends)
 	}
+	btn := ui.ButtonBase().
+		Style(
+			s.Width(s.Fill),
+			s.Height(30),
+			s.Padding(0, 8),
+			s.Radius(6),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.65))),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.Dynamic(func() s.Attr {
+				if isActive() {
+					return s.Background(s.Palette.SurfaceHover)
+				}
+				return s.Background(s.Transparent)
+			}),
+		)
 
 	btn.Children(func() {
-		ui.Row(c).Fill().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Icon(c, svg).Size(14, 14).TextColor(icCol).Shrink(0)
-			ui.Text(c, label).Grow(1).MinWidth(0).FontSize(12.5).FontWeight(fw).TextColor(lblCol).SingleLine().Ellipsis("...")
-			if badge != "" {
-				ui.Text(c, badge).FontSize(11).FontFeatures("tnum").TextColor(pal.TextDim).NoWrap().Shrink(0)
-			} else if dotAlert {
-				statusDot(c, t.Accent)
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			ui.Icon(svg).Style(
+				s.Width(14),
+				s.Height(14),
+				s.NoShrink(true),
+				s.TextColor(func() s.Color {
+					if isActive() {
+						return s.Palette.Accent
+					}
+					return s.Palette.TextMuted
+				}),
+			)
+			ui.Text(func() string { u.UIRev.Get(); return u.T(labelKey) }).Style(
+				s.Grow(1),
+				s.MinWidth(0),
+				s.FontSize(12.5),
+				s.SingleLine(true),
+				s.Ellipsis("..."),
+				s.Dynamic(func() s.Attr {
+					if isActive() {
+						return s.Of(s.FontWeight(600), s.TextColor(s.Palette.Text))
+					}
+					return s.Of(s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+				}),
+			)
+			if dotAlert != nil {
+				ui.Show(dotAlert, func() {
+					statusDot(s.Palette.Accent)
+				})
 			}
 		})
 	})
 
-	if btn.Clicked() {
+	btn.OnClick(func() {
 		u.navigateTo(page)
-	}
+	})
 }
 
-func (u *AppUI) renderBackendScopeMenu(c *ui.Context, pal theme.Palette, isCompact bool) {
-	t := c.Theme()
-	ui.Column(c).Width(220).Padding(6).Gap(4).Children(func() {
-		ui.Text(c, u.T("common.backend_select_title")).FontSize(11).FontWeight(600).TextColor(t.TextMuted).Padding(2, 6)
+func (u *AppUI) renderBackendScopeMenu(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+	ui.Column().Style(s.Width(220), s.Padding(6), s.Gap(4)).Children(func() {
+		ui.Text(func() string { u.UIRev.Get(); return u.T("common.backend_select_title") }).
+			Style(s.FontSize(11), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(2, 6))
 
-		if u.popoverItemRow(c, IconServer, u.T("common.all_backends"), ui.Color{}, u.SelectedBackendID == nil).Clicked() {
-			u.SelectedBackendID = nil
-			u.BackendPopoverOpen = false
-			u.TriggerOverviewQuery(true, isCompact)
-		}
+		ui.Dynamic(func() {
+			u.UIRev.Get()
+			u.FastRev.Get()
+			u.DataRev.Get()
+			pal := palMemo.Get()
+			isCompact := isCompactMemo.Get()
 
-		for _, st := range u.BackendStatuses {
-			id := st.BackendID
-			bDot := pal.TextDim
-			if st.Connected {
-				bDot = t.Success
-			}
-			sel := u.SelectedBackendID != nil && *u.SelectedBackendID == id
-			if u.popoverItemRow(c, nil, st.Name, bDot, sel).Key(id).Clicked() {
-				chosen := id
-				u.SelectedBackendID = &chosen
-				u.BackendPopoverOpen = false
+			u.popoverItemRow(IconServer, u.T("common.all_backends"), s.Color{}, u.SelectedBackendID == nil).OnClick(func() {
+				u.SelectedBackendID = nil
+				u.BackendPopoverOpen.Set(false)
+				u.bumpUI()
 				u.TriggerOverviewQuery(true, isCompact)
+			})
+
+			for _, st := range u.BackendStatuses {
+				id := st.BackendID
+				bDot := pal.TextDim
+				if st.Connected {
+					bDot = s.Palette.Success
+				}
+				sel := u.SelectedBackendID != nil && *u.SelectedBackendID == id
+				u.popoverItemRow(nil, st.Name, bDot, sel).Key(id).OnClick(func() {
+					chosen := id
+					u.SelectedBackendID = &chosen
+					u.BackendPopoverOpen.Set(false)
+					u.bumpUI()
+					u.TriggerOverviewQuery(true, isCompact)
+				})
 			}
-		}
 
-		ui.Divider(c).Margin(2, 0)
-		if u.popoverItemRow(c, IconPlus, u.T("backend.manage"), ui.Color{}, false).Clicked() {
-			u.BackendPopoverOpen = false
-			u.navigateTo(PageBackends)
-		}
-	})
-}
-
-func (u *AppUI) renderBackendScopeMiniPopover(c *ui.Context, pal theme.Palette, isCompact bool) {
-	t := c.Theme()
-	scopeName := u.T("common.all_backends")
-	for _, st := range u.BackendStatuses {
-		if u.SelectedBackendID != nil && st.BackendID == *u.SelectedBackendID {
-			scopeName = st.Name
-			break
-		}
-	}
-	trigger := iconBtn(c, IconServer, 30, u.SelectedBackendID != nil, t.Accent, u.T("common.backend_select_title")+": "+scopeName)
-	if trigger.Clicked() {
-		u.BackendPopoverOpen = !u.BackendPopoverOpen
-		if u.BackendPopoverOpen {
-			u.RefreshBackendsAsync()
-		}
-	}
-	ui.Popover(c, trigger, &u.BackendPopoverOpen, func() {
-		u.renderBackendScopeMenu(c, pal, isCompact)
-	})
-}
-
-func (u *AppUI) renderBackendScopePopover(c *ui.Context, pal theme.Palette, isCompact bool) {
-	t := c.Theme()
-	scopeName := u.T("common.all_backends")
-	scopeConnected := false
-	for _, st := range u.BackendStatuses {
-		if u.SelectedBackendID == nil {
-			if st.Connected {
-				scopeConnected = true
-			}
-		} else if st.BackendID == *u.SelectedBackendID {
-			scopeName = st.Name
-			scopeConnected = st.Connected
-		}
-	}
-	scopeDot := pal.TextDim
-	if scopeConnected {
-		scopeDot = t.Success
-	}
-
-	trigger := ui.ButtonBase(c).
-		FillWidth().
-		Height(28).
-		Padding(0, 8).
-		Radius(6).
-		Border(1, t.Border).
-		Cursor(ui.CursorPointer)
-	trigger.Draw(func(painter *ui.Painter, r ui.Rect) {
-		bg := t.Background
-		if trigger.Pressed() {
-			bg = t.SurfacePressed
-		} else if trigger.Hovered() {
-			bg = t.SurfaceHover
-		}
-		painter.Fill(r, bg, 6)
-	})
-	trigger.Children(func() {
-		ui.Row(c).Fill().AlignItems(ui.Center).Gap(7).Children(func() {
-			statusDot(c, scopeDot)
-			ui.Text(c, scopeName).Grow(1).MinWidth(0).FontSize(12).FontWeight(500).TextColor(t.Text).SingleLine().Ellipsis("...")
-			ui.Icon(c, IconChevronsUpDown).Size(12, 12).TextColor(t.TextMuted).Shrink(0)
+			ui.Divider().Style(s.Margin(2, 0))
+			u.popoverItemRow(IconPlus, u.T("backend.manage"), s.Color{}, false).OnClick(func() {
+				u.BackendPopoverOpen.Set(false)
+				u.navigateTo(PageBackends)
+			})
 		})
 	})
-	if trigger.Clicked() {
-		u.BackendPopoverOpen = !u.BackendPopoverOpen
-		if u.BackendPopoverOpen {
+}
+
+func (u *AppUI) renderBackendScopeMiniPopover(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+	trigger := u.reactiveIconBtn(
+		func() *ui.SVG { return IconServer },
+		30,
+		func() bool { u.UIRev.Get(); return u.SelectedBackendID != nil },
+		s.Palette.Accent,
+		func() string {
+			u.UIRev.Get()
+			u.FastRev.Get()
+			scopeName := u.T("common.all_backends")
+			for _, st := range u.BackendStatuses {
+				if u.SelectedBackendID != nil && st.BackendID == *u.SelectedBackendID {
+					scopeName = st.Name
+					break
+				}
+			}
+			return u.T("common.backend_select_title") + ": " + scopeName
+		},
+	)
+	trigger.OnClick(func() {
+		next := !u.BackendPopoverOpen.Peek()
+		u.BackendPopoverOpen.Set(next)
+		if next {
 			u.RefreshBackendsAsync()
 		}
-	}
-
-	ui.Popover(c, trigger, &u.BackendPopoverOpen, func() {
-		u.renderBackendScopeMenu(c, pal, isCompact)
+	})
+	ui.Popover(trigger, u.BackendPopoverOpen, func(panel ui.Element) {
+		u.renderBackendScopeMenu(palMemo, isCompactMemo)
 	})
 }
 
-func (u *AppUI) popoverItemRow(c *ui.Context, svg *ui.SVG, label string, dotColor ui.Color, selected bool) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(6).Cursor(ui.CursorPointer)
-	b.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if b.Hovered() {
-			painter.Fill(r, t.SurfaceHover, 6)
-		} else if selected {
-			painter.Fill(r, t.Accent.Alpha(0.10), 6)
+func (u *AppUI) renderBackendScopePopover(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+	trigger := ui.ButtonBase().
+		Style(
+			s.Width(s.Fill),
+			s.Height(28),
+			s.Padding(0, 8),
+			s.Radius(6),
+			s.Background(s.Palette.Background),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+			s.Cursor(s.CursorPointer),
+		)
+	trigger.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+			ui.Box().Style(
+				s.Width(6.5),
+				s.Height(6.5),
+				s.Radius(4),
+				s.NoShrink(true),
+				s.Background(func() s.Color {
+					u.FastRev.Get()
+					u.UIRev.Get()
+					connected := false
+					for _, st := range u.BackendStatuses {
+						if u.SelectedBackendID == nil {
+							if st.Connected {
+								connected = true
+							}
+						} else if st.BackendID == *u.SelectedBackendID {
+							connected = st.Connected
+						}
+					}
+					if connected {
+						return s.Palette.Success
+					}
+					return palMemo.Get().TextDim
+				}),
+			)
+			ui.Text(func() string {
+				u.FastRev.Get()
+				u.UIRev.Get()
+				scopeName := u.T("common.all_backends")
+				for _, st := range u.BackendStatuses {
+					if u.SelectedBackendID != nil && st.BackendID == *u.SelectedBackendID {
+						scopeName = st.Name
+						break
+					}
+				}
+				return scopeName
+			}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+			ui.Icon(IconChevronsUpDown).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		})
+	})
+	trigger.OnClick(func() {
+		next := !u.BackendPopoverOpen.Peek()
+		u.BackendPopoverOpen.Set(next)
+		if next {
+			u.RefreshBackendsAsync()
 		}
 	})
+
+	ui.Popover(trigger, u.BackendPopoverOpen, func(panel ui.Element) {
+		u.renderBackendScopeMenu(palMemo, isCompactMemo)
+	})
+}
+
+func (u *AppUI) popoverItemRow(svg *ui.SVG, label string, dotColor s.Color, selected bool) ui.Element {
+	attrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Height(28),
+		s.Padding(0, 8),
+		s.Radius(6),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	}
+	if selected {
+		attrs = append(attrs, s.Background(s.Palette.Accent.Alpha(0.10)))
+	}
+	b := ui.ButtonBase().Style(attrs...)
 	b.Children(func() {
-		ui.Row(c).Fill().Gap(7).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
 			if svg != nil {
-				ui.Icon(c, svg).Size(13, 13).TextColor(t.TextMuted).Shrink(0)
+				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			} else if dotColor.A > 0 {
-				statusDot(c, dotColor)
+				statusDot(dotColor)
 			}
-			ui.Text(c, label).Grow(1).MinWidth(0).FontSize(12).TextColor(t.Text).SingleLine().Ellipsis("...")
+			ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 			if selected {
-				ui.Icon(c, IconCheck).Size(13, 13).TextColor(t.Accent).Shrink(0)
+				ui.Icon(IconCheck).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 			}
 		})
 	})
@@ -680,111 +990,158 @@ func (u *AppUI) pageTitle() string {
 	}
 }
 
-func (u *AppUI) renderWorkspaceHeader(c *ui.Context, pal theme.Palette, wsW float32, isCompact bool) {
-	t := c.Theme()
-	bar := c.TitleBar()
-	barH := float32(44)
-	if bar.Height > barH {
-		barH = bar.Height
-	}
-	rightPad := float32(16)
-	if bar.Right > 0 {
-		rightPad += bar.Right
-	}
+func (u *AppUI) renderWorkspaceHeader(
+	palMemo *ui.Memo[theme.Palette],
+	isCompactMemo *ui.Memo[bool],
+	wsWideMemo *ui.Memo[bool],
+) {
+	c := ui.Current()
+	barReader := c.TitleBar()
 
-	ui.Row(c).
-		FillWidth().
-		Height(barH).
-		Padding(0, rightPad, 0, 14).
-		AlignItems(ui.Center).
-		Gap(10).
-		Shrink(0).
+	ui.Row().
+		Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(10),
+			s.NoShrink(true),
+			s.Dynamic(func() s.Attr {
+				bar := barReader.Get()
+				barH := float32(44)
+				if bar.Height > barH {
+					barH = bar.Height
+				}
+				rightPad := float32(16)
+				if bar.Right > 0 {
+					rightPad += bar.Right
+				}
+				return s.Of(s.Height(barH), s.Padding(0, rightPad, 0, 14))
+			}),
+		).
 		DragWindow().
 		Children(func() {
-			if !isCompact {
-				if iconBtn(c, IconSidebar, 28, false, t.Accent, "").Clicked() {
-					u.SidebarCollapsed = !u.SidebarCollapsed
+			ui.Show(func() bool { return !isCompactMemo.Get() }, func() {
+				iconBtn(IconSidebar, 28, false, s.Palette.Accent, "").OnClick(func() {
+					next := !u.SidebarCollapsedSig.Peek()
+					u.SidebarCollapsed = next
+					u.SidebarCollapsedSig.Set(next)
 					cfg := u.App.Core.Config()
-					cfg.Ui.SidebarCollapsed = u.SidebarCollapsed
+					cfg.Ui.SidebarCollapsed = next
 					_ = u.App.Core.SaveConfig(cfg)
-				}
-			}
+				})
+			})
 
-			ui.Text(c, u.pageTitle()).FontSize(15).FontWeight(600).TextColor(t.Text).NoWrap().Shrink(0)
+			ui.Text(func() string {
+				u.ActivePageSig.Get()
+				u.UIRev.Get()
+				return u.pageTitle()
+			}).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true))
 
-			if u.isMonitorPage() && u.SelectedBackendID != nil {
-				for _, st := range u.BackendStatuses {
-					if st.BackendID == *u.SelectedBackendID {
-						inlineTag(c, st.Name, t.TextMuted, t.Surface)
-						break
+			ui.Dynamic(func() {
+				u.ActivePageSig.Get()
+				u.UIRev.Get()
+				u.FastRev.Get()
+				if u.isMonitorPage() && u.SelectedBackendID != nil {
+					for _, st := range u.BackendStatuses {
+						if st.BackendID == *u.SelectedBackendID {
+							inlineTag(st.Name, s.Palette.TextMuted, s.Palette.Surface)
+							break
+						}
 					}
 				}
-			}
+			})
 
-			ui.Spacer(c)
+			ui.Spacer()
 
-			u.renderHeaderContextualActions(c, pal, wsW, isCompact)
+			u.renderHeaderContextualActions(palMemo, isCompactMemo, wsWideMemo)
 		})
 }
 
-func (u *AppUI) renderHeaderContextualActions(c *ui.Context, pal theme.Palette, wsW float32, isCompact bool) {
-	t := c.Theme()
-	switch {
-	case u.isMonitorPage():
-		if wsW >= 880 {
-			u.renderMonitorHeaderFilters(c, pal, wsW, isCompact)
-		} else {
-			if iconBtn(c, IconRotateCw, 28, false, t.Accent, u.T("common.refresh")).Clicked() {
-				if u.ActivePage == PageRules {
-					u.syncRulesManual(isCompact)
-				} else {
-					u.TriggerOverviewQuery(true, isCompact)
-				}
-			}
+type headerActionsKey struct {
+	page   string
+	wsWide bool
+	locale string
+}
+
+func (u *AppUI) renderHeaderContextualActions(
+	palMemo *ui.Memo[theme.Palette],
+	isCompactMemo *ui.Memo[bool],
+	wsWideMemo *ui.Memo[bool],
+) {
+	ui.DynamicOn(func() headerActionsKey {
+		u.UIRev.Get()
+		return headerActionsKey{
+			page:   u.ActivePageSig.Get(),
+			wsWide: wsWideMemo.Get(),
+			locale: u.Locale(),
 		}
-	case u.ActivePage == PageCore:
-		snap := u.CoreSnap
-		if !snap.Running {
-			if ui.PrimaryButton(c, u.T("core.start")).Cursor(ui.CursorPointer).Clicked() {
-				go func() {
-					if err := u.App.Core.StartCore(); err != nil {
-						u.App.NotifyErr(err.Error())
+	}, func(k headerActionsKey) {
+		switch k.page {
+		case PageTrends, PageExplorer, PageFlow, PageRules, "":
+			if k.wsWide {
+				u.renderMonitorHeaderFilters(palMemo, isCompactMemo)
+			} else {
+				iconBtn(IconRotateCw, 28, false, s.Palette.Accent, u.T("common.refresh")).OnClick(func() {
+					isCompact := isCompactMemo.Peek()
+					if u.ActivePage == PageRules {
+						u.syncRulesManual(isCompact)
 					} else {
-						u.App.NotifyOK(u.T("toast.core_started"))
+						u.TriggerOverviewQuery(true, isCompact)
 					}
-					u.Invalidate()
-				}()
+				})
 			}
-		} else {
-			if flatBtn(c, IconRotateCw, u.T("core.restart"), false, false).Clicked() {
-				go func() {
-					if err := u.App.Core.RestartCore(); err != nil {
-						u.App.NotifyErr(err.Error())
-					} else {
-						u.App.NotifyOK(u.T("toast.core_restarted"))
+		case PageCore:
+			ui.Show(func() bool {
+				u.FastRev.Get()
+				return !u.CoreSnap.Running
+			}, func() {
+				ui.PrimaryButton(u.T("core.start")).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+					go func() {
+						if err := u.App.Core.StartCore(); err != nil {
+							u.App.NotifyErr(err.Error())
+						} else {
+							u.App.NotifyOK(u.T("toast.core_started"))
+						}
+						u.Invalidate()
+					}()
+				})
+			}, func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					flatBtn(IconRotateCw, u.T("core.restart"), false, false).OnClick(func() {
+						go func() {
+							if err := u.App.Core.RestartCore(); err != nil {
+								u.App.NotifyErr(err.Error())
+							} else {
+								u.App.NotifyOK(u.T("toast.core_restarted"))
+							}
+							u.Invalidate()
+						}()
+					})
+					flatBtn(IconSquare, u.T("core.stop"), false, true).OnClick(func() {
+						go func() {
+							if err := u.App.Core.StopCore(true); err != nil {
+								u.App.NotifyErr(err.Error())
+							} else {
+								u.App.NotifyOK(u.T("toast.core_stopped"))
+							}
+							u.Invalidate()
+						}()
+					})
+				})
+			})
+		case PageBackends:
+			ui.PrimaryButton("+ " + u.T("backend.add_btn")).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+				u.AddBackendOpen.Set(!u.AddBackendOpen.Peek())
+			})
+		case PageSettings:
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text("v"+config.AppVersion).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+				ui.Dynamic(func() {
+					u.FastRev.Get()
+					if u.UpdateState.Phase == updater.PhaseAvailable && u.UpdateState.Release != nil && u.UpdateState.Release.Version != "" {
+						inlineTag(u.UpdateState.Release.Version, s.Palette.Success, s.Palette.Success.Alpha(0.14))
 					}
-					u.Invalidate()
-				}()
-			}
-			if flatBtn(c, IconSquare, u.T("core.stop"), false, true).Clicked() {
-				go func() {
-					if err := u.App.Core.StopCore(true); err != nil {
-						u.App.NotifyErr(err.Error())
-					} else {
-						u.App.NotifyOK(u.T("toast.core_stopped"))
-					}
-					u.Invalidate()
-				}()
-			}
+				})
+			})
 		}
-	case u.ActivePage == PageBackends:
-		if ui.PrimaryButton(c, "+ "+u.T("backend.add_btn")).Cursor(ui.CursorPointer).Clicked() {
-			u.AddBackendOpen = !u.AddBackendOpen
-		}
-	case u.ActivePage == PageSettings:
-		ui.Text(c, "v"+config.AppVersion).FontSize(11.5).FontFeatures("tnum").TextColor(t.TextMuted).NoWrap()
-		if u.UpdateState.Phase == updater.PhaseAvailable && u.UpdateState.Release != nil && u.UpdateState.Release.Version != "" {
-			inlineTag(c, u.UpdateState.Release.Version, t.Success, t.Success.Alpha(0.14))
-		}
-	}
+	})
 }
