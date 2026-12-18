@@ -296,18 +296,18 @@ func (u *AppUI) renderMonitorFilterControls(
 				})
 		})
 
-		// Native Switch for Hide DIRECT
-		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Tooltip(func() string { u.UIRev.Get(); return u.T("overview.filter_hide_direct") }).Children(func() {
-			ui.Switch(u.HideDirectSwitch, "").
-				Label(func() string { u.UIRev.Get(); return u.T("overview.filter_hide_direct") }).
+		// Native Switch for Show DIRECT (ON = include DIRECT traffic, OFF = proxy traffic only)
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Tooltip(func() string { u.UIRev.Get(); return u.T("overview.filter_show_direct") }).Children(func() {
+			ui.Switch(u.ShowDirectSwitch, "").
+				Label(func() string { u.UIRev.Get(); return u.T("overview.filter_show_direct") }).
 				OnChange(func() {
 					next := u.App.Core.Config()
-					next.Monitor.FilterDirectTraffic = u.HideDirectSwitch.Peek()
+					next.Monitor.FilterDirectTraffic = !u.ShowDirectSwitch.Peek()
 					_ = u.App.Core.SaveConfig(next)
 					u.bumpUI()
 					u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 				})
-			ui.Text(func() string { u.UIRev.Get(); return u.T("overview.filter_hide_direct") }).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			ui.Text(func() string { u.UIRev.Get(); return u.T("overview.filter_show_direct") }).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 		})
 
 		if showRefresh {

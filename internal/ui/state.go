@@ -139,14 +139,17 @@ type AppUI struct {
 	RuleTestResultScroll *ui.ScrollState
 
 	// MATCH fallback audit inbox state
-	MatchStatusSig   *ui.Signal[int] // 0: pending, 1: resolved, 2: ignored, 3: all
-	MatchSortSig     *ui.Signal[int] // 0: hits, 1: traffic, 2: recent
-	MatchGroupDomain *ui.Signal[bool]
-	MatchSearchQuery *ui.Signal[string]
-	MatchSearchEl    ui.Element
-	MatchExportProxy *ui.Signal[string]
-	MatchSelected    map[string]bool
-	MatchAuditSnap   storage.MatchAuditSnapshot
+	MatchDimSig        *ui.Signal[int] // 0: all, 1: domain, 2: process, 3: ip
+	MatchProcessFilter string
+	MatchPage          int
+	MatchStatusSig     *ui.Signal[int] // 0: pending, 1: resolved, 2: ignored, 3: all
+	MatchSortSig       *ui.Signal[int] // 0: hits, 1: traffic, 2: recent
+	MatchGroupDomain   *ui.Signal[bool]
+	MatchSearchQuery   *ui.Signal[string]
+	MatchSearchEl      ui.Element
+	MatchExportProxy   *ui.Signal[string]
+	MatchSelected      map[string]bool
+	MatchAuditSnap     storage.MatchAuditSnapshot
 
 	// Core & Backends form states
 	CoreSettingsOpen    *ui.Signal[bool]
@@ -192,7 +195,7 @@ type AppUI struct {
 	SysProxySwitch         *ui.Signal[bool]
 	TunSwitch              *ui.Signal[bool]
 	AutoStartCoreSwitch    *ui.Signal[bool]
-	HideDirectSwitch       *ui.Signal[bool]
+	ShowDirectSwitch       *ui.Signal[bool]
 	DomainGroupingSwitch   *ui.Signal[bool]
 	CloseToTraySwitch      *ui.Signal[bool]
 	AutostartToTraySwitch  *ui.Signal[bool]
@@ -281,6 +284,7 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		RuleTestPort:           ui.NewSignal(""),
 		RuleTestProcess:        ui.NewSignal(""),
 		RuleTestNetworkSig:     ui.NewSignal(0),
+		MatchDimSig:            ui.NewSignal(0),
 		MatchStatusSig:         ui.NewSignal(0),
 		MatchSortSig:           ui.NewSignal(0),
 		MatchGroupDomain:       ui.NewSignal(true),
@@ -317,7 +321,7 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		SysProxySwitch:         ui.NewSignal(false),
 		TunSwitch:              ui.NewSignal(false),
 		AutoStartCoreSwitch:    ui.NewSignal(cfg.Core.AutoStartCore),
-		HideDirectSwitch:       ui.NewSignal(cfg.Monitor.FilterDirectTraffic),
+		ShowDirectSwitch:       ui.NewSignal(!cfg.Monitor.FilterDirectTraffic),
 		DomainGroupingSwitch:   ui.NewSignal(cfg.Monitor.DomainGroupingEnabled),
 		CloseToTraySwitch:      ui.NewSignal(cfg.Ui.CloseToTray),
 		AutostartToTraySwitch:  ui.NewSignal(cfg.Ui.AutostartToTray),
@@ -416,7 +420,7 @@ func (u *AppUI) SyncConfigSwitches() {
 	tunOn := u.CoreSnap.TunEnabled != nil && *u.CoreSnap.TunEnabled
 	u.TunSwitch.Set(tunOn)
 	u.AutoStartCoreSwitch.Set(cfg.Core.AutoStartCore)
-	u.HideDirectSwitch.Set(cfg.Monitor.FilterDirectTraffic)
+	u.ShowDirectSwitch.Set(!cfg.Monitor.FilterDirectTraffic)
 	u.DomainGroupingSwitch.Set(cfg.Monitor.DomainGroupingEnabled)
 	u.CloseToTraySwitch.Set(cfg.Ui.CloseToTray)
 	u.AutostartToTraySwitch.Set(cfg.Ui.AutostartToTray)

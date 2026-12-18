@@ -634,6 +634,87 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 				})
 			}
 
+			// Detailed database size breakdown by table/segment (guides cleanup & VACUUM)
+			if len(stats.Breakdown) > 0 {
+				pal := u.pal()
+				var totalBytes int64
+				for _, item := range stats.Breakdown {
+					totalBytes += item.Bytes
+				}
+				segColor := func(key string) s.Color {
+					switch key {
+					case "traffic_detail":
+						return pal.Chart[0]
+					case "traffic_daily":
+						return pal.Chart[1]
+					case "rule_data":
+						return pal.Chart[2]
+					case "match_records":
+						return pal.Chart[3]
+					case "wal":
+						return pal.Info
+					case "freelist":
+						return pal.Warning
+					default:
+						return pal.Others
+					}
+				}
+				segLabel := func(key string) string {
+					return u.T("storage.seg_" + key)
+				}
+
+				ui.Divider()
+				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(u.T("storage.breakdown_title")).Style(s.FontSize(theme.TextXS), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+						ui.Spacer()
+						if stats.FreelistBytes > 0 {
+							inlineTag(u.T("storage.reclaimable_hint", "size", format.FormatBytes(stats.FreelistBytes)), pal.Warning, pal.Warning.Alpha(0.14))
+						}
+					})
+
+					// Stacked proportion bar
+					if totalBytes > 0 {
+						ui.Row().Style(s.Width(s.Fill), s.Height(7), s.Radius(3.5), s.Overflow(s.Clip), s.Gap(1), s.Background(pal.Muted)).Children(func() {
+							for _, item := range stats.Breakdown {
+								if item.Bytes <= 0 {
+									continue
+								}
+								pct := float32(item.Bytes) * 100 / float32(totalBytes)
+								if pct < 1.0 {
+									pct = 1.0
+								}
+								ui.Box().
+									Tooltip(fmt.Sprintf("%s: %s (%.1f%%)", segLabel(item.Key), format.FormatBytes(item.Bytes), float64(item.Bytes)*100/float64(totalBytes))).
+									Style(s.Width(s.Percent(pct)), s.Height(s.Fill), s.Background(segColor(item.Key)))
+							}
+						})
+					}
+
+					// Segment breakdown rows
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						for _, item := range stats.Breakdown {
+							var pct float64
+							if totalBytes > 0 {
+								pct = float64(item.Bytes) * 100 / float64(totalBytes)
+							}
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Box().Style(s.Width(8), s.Height(8), s.Radius(2), s.Background(segColor(item.Key)), s.NoShrink(true))
+								ui.Text(segLabel(item.Key)).Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextXS), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+								if item.Rows >= 0 {
+									ui.Text(u.T("storage.rows_count", "count", format.FormatCount(item.Rows))).
+										Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.NoShrink(true))
+								}
+								ui.Text(format.FormatBytes(item.Bytes)).
+									Style(s.Width(68), s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(500), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.TextAlign(s.End), s.NoWrap(true), s.NoShrink(true))
+								ui.Text(format.FormatShare(pct)).
+									Style(s.Width(44), s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.End), s.NoWrap(true), s.NoShrink(true))
+							})
+						}
+					})
+				})
+			}
+
 			ui.Divider()
 
 			spanStr := "-"
