@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/appstate"
 	"github.com/tom2almighty/mipulse/internal/collector"
@@ -44,13 +43,21 @@ const (
 type AppUI struct {
 	App *appstate.AppState
 
+	// PreviewMode disables side effects against live local core/system proxy
+	// and allows overriding rule evaluation for offline UI previews.
+	PreviewMode          bool
+	RuleTestEvalOverride func(req rulematch.EvalRequest) rulematch.EvalResult
+	PreviewSyncSnapshots func(u *AppUI)
+
 	winMu sync.Mutex
 	win   *mygo.Window
 
 	// Reactive version ticks
-	FastRev *ui.Signal[uint64] // 1s live status / speed / notifications
-	DataRev *ui.Signal[uint64] // async SQLite query & backend cache updates
-	UIRev   *ui.Signal[uint64] // filter, tab, theme, locale, config changes
+	FastRev  *ui.Signal[uint64] // 1s live status / speed / notifications
+	DataRev  *ui.Signal[uint64] // async SQLite query & backend cache updates
+	UIRev    *ui.Signal[uint64] // filter, tab, locale, config changes
+	ThemeRev *ui.Signal[uint64] // appearance-only changes (theme, skin, accent, density, radius, font)
+	PalMemo  *ui.Memo[theme.Palette]
 
 	ActivePage           string
 	ActivePageSig        *ui.Signal[string]
@@ -58,6 +65,10 @@ type AppUI struct {
 	SidebarCollapsedSig  *ui.Signal[bool]
 	SettingsSubTab       int // 0: General, 1: Appearance, 2: Storage, 3: About
 	SettingsSubTabSig    *ui.Signal[int]
+	ExplorerSplitW       *ui.Signal[float32]
+	RulesSplitW          *ui.Signal[float32]
+	ExplorerSearchEl     ui.Element
+	RulesSearchEl        ui.Element
 	MainScroll           *ui.ScrollState
 	BreakdownScroll      *ui.ScrollState
 	DrillScroll          *ui.ScrollState
@@ -65,6 +76,7 @@ type AppUI struct {
 
 	// Shared Monitor Filters
 	Range              TimeRange
+	RangeSig           *ui.Signal[int]
 	CustomStartStr     *ui.Signal[string]
 	CustomEndStr       *ui.Signal[string]
 	CustomStartDate    *ui.Signal[time.Time]
@@ -76,31 +88,42 @@ type AppUI struct {
 	BackendPopoverOpen *ui.Signal[bool]
 
 	// Trends state
-	TrendChartType int // 0: Bar, 1: Curve
-	TrendMetric    int // 0: Total, 1: Down, 2: Up
-	BreakdownTab   int // 0: Outbounds, 1: Processes, 2: Hosts
-	TrendHoverIdx  *ui.Signal[int]
-	DonutHoverIdx  *ui.Signal[int]
+	TrendChartType    int // 0: Bar, 1: Curve
+	TrendChartTypeSig *ui.Signal[int]
+	TrendMetric       int // 0: Total, 1: Down, 2: Up
+	TrendMetricSig    *ui.Signal[int]
+	BreakdownTab      int // 0: Outbounds, 1: Processes, 2: Hosts
+	BreakdownTabSig   *ui.Signal[int]
+	TrendHoverIdx     *ui.Signal[int]
+	DonutHoverIdx     *ui.Signal[int]
 
 	// Explorer & Flow state
-	AnalyticsDimIdx int // 0: Process, 1: Host, 2: Outbound, 3: Rule, 4: Device, 5: DNS
-	SearchQuery     *ui.Signal[string]
-	SortBy          storage.SortBy
-	RankingMetric   int // 0: Total, 1: Down, 2: Up
-	ScaleBalanced   bool
-	SelectedEntity  string
-	DrillDim        storage.Dimension
-	EntityHoverIdx  *ui.Signal[int]
-	FlowKindIdx     int             // 0: Proc->Out, 1: Rule->Out, 2: Host->Out, 3: Proc->Host
-	SankeyHoverSide *ui.Signal[int] // -1 none, 0 src, 1 dst
-	SankeyHoverIdx  *ui.Signal[int]
+	AnalyticsDimIdx   int // 0: Process, 1: Host, 2: Outbound, 3: Rule, 4: Device, 5: DNS
+	AnalyticsDimSig   *ui.Signal[int]
+	SearchQuery       *ui.Signal[string]
+	SortBy            storage.SortBy
+	RankingMetric     int // 0: Total, 1: Down, 2: Up
+	RankingMetricSig  *ui.Signal[int]
+	ScaleBalanced     bool
+	ScaleBalancedSig  *ui.Signal[int]
+	SelectedEntity    string
+	SelectedEntitySig *ui.Signal[string]
+	DrillDim          storage.Dimension
+	EntityHoverIdx    *ui.Signal[int]
+	FlowKindIdx       int // 0: Proc->Out, 1: Rule->Out, 2: Host->Out, 3: Proc->Host
+	FlowKindSig       *ui.Signal[int]
+	SankeyHoverSide   *ui.Signal[int] // -1 none, 0 src, 1 dst
+	SankeyHoverIdx    *ui.Signal[int]
 
 	// Rules analytics state
-	RuleFilterIdx        int // 0: All, 1: Hit, 2: ZeroHit, 3: Disabled
+	RulesSubTabSig       *ui.Signal[int] // 0: Rules analytics, 1: MATCH fallback inbox
+	RuleFilterIdx        int             // 0: All, 1: Hit, 2: ZeroHit, 3: Disabled
+	RuleFilterSig        *ui.Signal[int]
 	RuleProxyFilter      string
 	RuleSortBy           storage.RuleSortBy
 	RuleSearchQuery      *ui.Signal[string]
 	SelectedRuleKey      string
+	SelectedRuleKeySig   *ui.Signal[string]
 	RuleDetailSubTab     int // 0: Hosts, 1: Processes
 	RuleTrendHoverIdx    *ui.Signal[int]
 	RuleSyncing          atomic.Bool
@@ -109,10 +132,21 @@ type AppUI struct {
 	RuleTestPort         *ui.Signal[string]
 	RuleTestProcess      *ui.Signal[string]
 	RuleTestNetworkIdx   int // 0: TCP, 1: UDP
+	RuleTestNetworkSig   *ui.Signal[int]
 	RuleTestRunning      atomic.Bool
 	RuleTestHasResult    bool
 	RuleTestResult       rulematch.EvalResult
 	RuleTestResultScroll *ui.ScrollState
+
+	// MATCH fallback audit inbox state
+	MatchStatusSig   *ui.Signal[int] // 0: pending, 1: resolved, 2: ignored, 3: all
+	MatchSortSig     *ui.Signal[int] // 0: hits, 1: traffic, 2: recent
+	MatchGroupDomain *ui.Signal[bool]
+	MatchSearchQuery *ui.Signal[string]
+	MatchSearchEl    ui.Element
+	MatchExportProxy *ui.Signal[string]
+	MatchSelected    map[string]bool
+	MatchAuditSnap   storage.MatchAuditSnapshot
 
 	// Core & Backends form states
 	CoreSettingsOpen    *ui.Signal[bool]
@@ -138,9 +172,13 @@ type AppUI struct {
 	AutostartDelaySynced bool
 	FontOptions          []string
 	FontsLoaded          bool
-	CustomColorOpen      *ui.Signal[bool]
-	CustomColorVal       *ui.Signal[style.Color]
-	CustomColorSynced    bool
+	ThemeImportOpen      *ui.Signal[bool]
+	ThemeImportTabSig    *ui.Signal[int] // 0 = CSS/JSON paste, 1 = URL fetch
+	ThemeImportName      *ui.Signal[string]
+	ThemeImportCSS       *ui.Signal[string]
+	ThemeImportURL       *ui.Signal[string]
+	ThemeImportErr       *ui.Signal[string]
+	ThemeImportBusy      *ui.Signal[bool]
 	CleanupScopeIdx      int
 	CleanupStartStr      *ui.Signal[string]
 	CleanupEndStr        *ui.Signal[string]
@@ -180,6 +218,7 @@ type AppUI struct {
 	statsSeq       atomic.Uint64
 	lastStatsAt    time.Time
 	lastMyGoLocale string
+	lastThemeKey   *theme.Key
 }
 
 func NewAppUI(app *appstate.AppState) *AppUI {
@@ -194,38 +233,60 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		FastRev:                ui.NewSignal(uint64(0)),
 		DataRev:                ui.NewSignal(uint64(0)),
 		UIRev:                  ui.NewSignal(uint64(0)),
+		ThemeRev:               ui.NewSignal(uint64(0)),
 		ActivePage:             PageTrends,
 		ActivePageSig:          ui.NewSignal(PageTrends),
 		SidebarCollapsed:       cfg.Ui.SidebarCollapsed,
 		SidebarCollapsedSig:    ui.NewSignal(cfg.Ui.SidebarCollapsed),
 		SettingsSubTabSig:      ui.NewSignal(0),
+		ExplorerSplitW:         ui.NewSignal(float32(360)),
+		RulesSplitW:            ui.NewSignal(float32(360)),
 		MainScroll:             ui.NewScrollState(),
 		BreakdownScroll:        ui.NewScrollState(),
 		DrillScroll:            ui.NewScrollState(),
 		RulesInspectorScroll:   ui.NewScrollState(),
 		RuleTestResultScroll:   ui.NewScrollState(),
 		Range:                  Range24H,
+		RangeSig:               ui.NewSignal(1),
 		CustomStartStr:         ui.NewSignal(""),
 		CustomEndStr:           ui.NewSignal(""),
 		CustomStartDate:        ui.NewSignal(now.AddDate(0, 0, -7)),
 		CustomEndDate:          ui.NewSignal(now),
 		CustomRangeOpen:        ui.NewSignal(false),
 		BackendPopoverOpen:     ui.NewSignal(false),
+		TrendChartTypeSig:      ui.NewSignal(0),
+		TrendMetricSig:         ui.NewSignal(0),
+		BreakdownTabSig:        ui.NewSignal(0),
 		TrendHoverIdx:          ui.NewSignal(-1),
 		DonutHoverIdx:          ui.NewSignal(-1),
+		AnalyticsDimSig:        ui.NewSignal(0),
 		SearchQuery:            ui.NewSignal(""),
 		SortBy:                 storage.SortTotal,
+		RankingMetricSig:       ui.NewSignal(0),
+		ScaleBalancedSig:       ui.NewSignal(0),
+		SelectedEntitySig:      ui.NewSignal(""),
 		DrillDim:               storage.DimHost,
 		EntityHoverIdx:         ui.NewSignal(-1),
+		FlowKindSig:            ui.NewSignal(0),
 		SankeyHoverSide:        ui.NewSignal(-1),
 		SankeyHoverIdx:         ui.NewSignal(-1),
+		RulesSubTabSig:         ui.NewSignal(0),
+		RuleFilterSig:          ui.NewSignal(0),
 		RuleSortBy:             storage.RuleSortIndex,
 		RuleSearchQuery:        ui.NewSignal(""),
+		SelectedRuleKeySig:     ui.NewSignal(""),
 		RuleTrendHoverIdx:      ui.NewSignal(-1),
 		RuleTestModalOpen:      ui.NewSignal(false),
 		RuleTestTarget:         ui.NewSignal(""),
 		RuleTestPort:           ui.NewSignal(""),
 		RuleTestProcess:        ui.NewSignal(""),
+		RuleTestNetworkSig:     ui.NewSignal(0),
+		MatchStatusSig:         ui.NewSignal(0),
+		MatchSortSig:           ui.NewSignal(0),
+		MatchGroupDomain:       ui.NewSignal(true),
+		MatchSearchQuery:       ui.NewSignal(""),
+		MatchExportProxy:       ui.NewSignal("PROXY"),
+		MatchSelected:          make(map[string]bool),
 		CoreSettingsOpen:       ui.NewSignal(cfg.Core.Path == ""),
 		CorePathInput:          ui.NewSignal(cfg.Core.Path),
 		SysProxyDrawerOpen:     ui.NewSignal(false),
@@ -241,8 +302,13 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		AddBackendURL:          ui.NewSignal(""),
 		AddBackendSecret:       ui.NewSignal(""),
 		AutostartDelay:         ui.NewSignal(float64(15)),
-		CustomColorOpen:        ui.NewSignal(false),
-		CustomColorVal:         ui.NewSignal(style.Hex("#2563EB")),
+		ThemeImportOpen:        ui.NewSignal(false),
+		ThemeImportTabSig:      ui.NewSignal(0),
+		ThemeImportName:        ui.NewSignal(""),
+		ThemeImportCSS:         ui.NewSignal(""),
+		ThemeImportURL:         ui.NewSignal(""),
+		ThemeImportErr:         ui.NewSignal(""),
+		ThemeImportBusy:        ui.NewSignal(false),
 		CleanupStartStr:        ui.NewSignal(""),
 		CleanupEndStr:          ui.NewSignal(""),
 		CleanupStartDate:       ui.NewSignal(now.AddDate(0, 0, -30)),
@@ -287,6 +353,50 @@ func (u *AppUI) bumpData() {
 func (u *AppUI) bumpUI() {
 	u.SyncConfigSwitches()
 	u.UIRev.Set(u.UIRev.Peek() + 1)
+}
+
+func (u *AppUI) setSelectedEntity(label string) {
+	u.SelectedEntity = label
+	u.SelectedEntitySig.Set(label)
+}
+
+func (u *AppUI) setSelectedRuleKey(key string) {
+	u.SelectedRuleKey = key
+	u.SelectedRuleKeySig.Set(key)
+}
+
+func (u *AppUI) pal() theme.Palette {
+	if u.PalMemo != nil {
+		return u.PalMemo.Get()
+	}
+	return theme.Resolve(u.App.Core.Config().Ui)
+}
+
+func (u *AppUI) copyWithToast(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	ui.Current().WriteClipboard(text)
+	u.App.NotifyOK(u.T("common.copied") + ": " + text)
+	u.bumpFast()
+}
+
+func (u *AppUI) openRuleTesterWith(target, process string) {
+	if target != "" {
+		u.RuleTestTarget.Set(target)
+	}
+	if process != "" {
+		u.RuleTestProcess.Set(process)
+	}
+	u.RuleTestModalOpen.Set(true)
+	if strings.TrimSpace(u.RuleTestTarget.Peek()) != "" {
+		u.runRuleMatchTest()
+	}
+}
+
+func (u *AppUI) bumpTheme() {
+	u.ThemeRev.Set(u.ThemeRev.Peek() + 1)
+	u.bumpUI()
 }
 
 // Invalidate schedules a snapshot sync and reactive refresh on the UI thread.
@@ -343,6 +453,11 @@ func (u *AppUI) navigateTo(page string) {
 }
 
 func (u *AppUI) SyncFastSnapshots() {
+	if u.PreviewSyncSnapshots != nil {
+		u.PreviewSyncSnapshots(u)
+		u.SyncConfigSwitches()
+		return
+	}
 	u.CoreSnap = u.App.Core.Snapshot()
 	u.AggStatus = u.App.Collector.AggregatedStatus(u.SelectedBackendID)
 	u.SpeedHistory = u.App.Collector.SpeedHistory(u.SelectedBackendID)
@@ -538,17 +653,23 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 		rFilter := u.ruleFilter()
 		rSort := u.RuleSortBy
 		rSel := u.SelectedRuleKey
-		rSupport := u.App.Collector.RulesSupported(u.SelectedBackendID)
+		rSupport := u.PreviewMode || u.App.Collector.RulesSupported(u.SelectedBackendID)
+		matchOpts := u.buildMatchAuditQuery(ruleOpts.TrafficBuffer)
 
 		go func() {
 			snap, err := u.App.Store.QueryRuleAnalyticsSnapshot(ruleOpts, bucketMs, rFilter, rSort, rSel, rSupport)
 			if err != nil || seq != u.querySeq.Load() {
 				return
 			}
+			mSnap, _ := u.App.Store.QueryMatchAudit(matchOpts)
+			if seq != u.querySeq.Load() {
+				return
+			}
 			if w := u.Window(); w != nil && !w.IsDestroyed() {
 				w.Update(func() {
 					u.RuleSnap = snap
-					u.SelectedRuleKey = snap.SelectedKey
+					u.MatchAuditSnap = mSnap
+					u.setSelectedRuleKey(snap.SelectedKey)
 					u.bumpData()
 				})
 			}
@@ -595,7 +716,7 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 		if w := u.Window(); w != nil && !w.IsDestroyed() {
 			w.Update(func() {
 				u.AnalyticsSnap = snap
-				u.SelectedEntity = snap.SelectedLabel
+				u.setSelectedEntity(snap.SelectedLabel)
 				if snap.ActiveDrillDim != "" {
 					u.DrillDim = snap.ActiveDrillDim
 				}
@@ -657,5 +778,7 @@ func (u *AppUI) SyncThemeAndLocale() theme.Palette {
 	theme.SyncSource(cfg.Ui.Theme)
 	pal := theme.Resolve(cfg.Ui)
 	c.SetTheme(pal.UI)
+	k := pal.Key
+	u.lastThemeKey = &k
 	return pal
 }

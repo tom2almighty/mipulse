@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"strings"
@@ -18,7 +19,7 @@ import (
 	"github.com/tom2almighty/mipulse/internal/updater"
 )
 
-func (u *AppUI) renderSettingsPage(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderSettingsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().
 		Style(
 			s.Width(s.Fill),
@@ -34,32 +35,29 @@ func (u *AppUI) renderSettingsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 		Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(760), s.Gap(18)).Children(func() {
-					ui.Dynamic(func() {
-						u.UIRev.Get()
-						subTab := u.SettingsSubTabSig.Get()
-						flatTabs(subTab, func(idx int) {
+					ui.DynamicOn(u.Locale, func(_ string) {
+						u.shTabs(u.SettingsSubTabSig, false, func(idx int) {
 							u.SettingsSubTab = idx
-							u.SettingsSubTabSig.Set(idx)
 							if idx == 2 {
 								u.RefreshStorageStatsAsync()
 								u.RefreshBackendsAsync()
 							}
 						},
-							u.T("settings.tab_general"),
-							u.T("settings.tab_appearance"),
-							u.T("settings.tab_storage"),
-							u.T("settings.tab_about"),
+							TabItem{Label: u.T("settings.tab_general")},
+							TabItem{Label: u.T("settings.tab_appearance")},
+							TabItem{Label: u.T("settings.tab_storage")},
+							TabItem{Label: u.T("settings.tab_about")},
 						)
 					})
 
 					ui.DynamicOn(u.SettingsSubTabSig.Get, func(subTab int) {
 						switch subTab {
 						case 0:
-							u.renderSettingsGeneral(palMemo)
+							u.renderSettingsGeneral()
 						case 1:
-							u.renderSettingsAppearance(palMemo)
+							u.renderSettingsAppearance(palMemo, sizeReader, isCompactMemo)
 						case 2:
-							u.renderSettingsStorage(palMemo, isCompactMemo)
+							u.renderSettingsStorage(sizeReader, isCompactMemo)
 						default:
 							u.renderSettingsAbout(isCompactMemo)
 						}
@@ -69,7 +67,7 @@ func (u *AppUI) renderSettingsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 		})
 }
 
-func (u *AppUI) renderSettingsGeneral(palMemo *ui.Memo[theme.Palette]) {
+func (u *AppUI) renderSettingsGeneral() {
 	saveDelay := func() {
 		snap := u.CoreSnap
 		if snap.Autostart.Level == platform.AutostartOff {
@@ -97,12 +95,10 @@ func (u *AppUI) renderSettingsGeneral(palMemo *ui.Memo[theme.Palette]) {
 		}).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
 				ui.Dynamic(func() {
-					u.FastRev.Get()
 					u.UIRev.Get()
-					pal := palMemo.Get()
 					snap := u.CoreSnap
 					caps := snap.Capabilities
 					loc := u.Locale()
@@ -122,9 +118,15 @@ func (u *AppUI) renderSettingsGeneral(palMemo *ui.Memo[theme.Palette]) {
 					}
 
 					settingRow(u.T("settings.autostart_title"), "", func() {
-						flatSegmented(pal, curIdx, func(idx int) {
+						u.flatSegmented(curIdx, func(idx int) {
 							chosen := levels[idx]
 							delay := uint32(u.AutostartDelay.Peek())
+							if u.PreviewMode {
+								u.CoreSnap.Autostart.Level = chosen
+								u.App.NotifyOK(i18n.FmtAutostartUpdated(loc, string(chosen), delay))
+								u.bumpUI()
+								return
+							}
 							go func() {
 								if err := u.App.Core.SetAutostart(chosen, delay); err != nil {
 									u.App.NotifyErr(err.Error())
@@ -184,7 +186,7 @@ func (u *AppUI) renderSettingsGeneral(palMemo *ui.Memo[theme.Palette]) {
 			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center), s.Gap(16)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -249,23 +251,34 @@ func (u *AppUI) renderSettingsGeneral(palMemo *ui.Memo[theme.Palette]) {
 	})
 }
 
-func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
-	syncCustomColor := func() {
-		cfg := u.App.Core.Config()
-		u.CustomColorVal.Set(theme.AccentFor(cfg.Ui, palMemo.Peek().Dark))
-	}
-
-	// 1. Theme & Accent
+func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette], sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
+	// 1. Theme Palette & Color Mode
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_preset") }).
-			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 2), s.Gap(8)).Children(func() {
+			ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_preset") }).
+				Style(s.FontSize(theme.TextSM), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+
+			ui.DynamicOn(u.Locale, func(_ string) {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					u.shBtn(BtnGhost, IconExternalLink, u.T("settings.theme_open_tweakcn")).OnClick(func() {
+						_ = mygo.Shell.OpenExternal("https://tweakcn.com/editor/theme")
+					})
+					u.shBtn(BtnSecondary, IconPlus, u.T("settings.theme_import_btn")).OnClick(func() {
+						u.ThemeImportErr.Set("")
+						u.ThemeImportBusy.Set(false)
+						u.ThemeImportOpen.Set(true)
+					})
+				})
+			})
+		})
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
+				// Light / Dark / System mode
 				ui.Dynamic(func() {
+					u.ThemeRev.Get()
 					u.UIRev.Get()
-					pal := palMemo.Get()
 					cfg := u.App.Core.Config()
 					modes := []config.ThemeSetting{config.ThemeSystem, config.ThemeLight, config.ThemeDark}
 					modeIdx := 0
@@ -276,143 +289,204 @@ func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
 						}
 					}
 					settingRow(u.T("settings.theme"), "", func() {
-						flatSegmented(pal, modeIdx, func(idx int) {
+						u.flatSegmented(modeIdx, func(idx int) {
 							next := u.App.Core.Config()
 							next.Ui.Theme = modes[idx]
 							_ = u.App.Core.SaveConfig(next)
 							theme.SyncSource(next.Ui.Theme)
-							u.bumpUI()
+							u.bumpTheme()
 						}, u.T("settings.theme_system"), u.T("settings.theme_light"), u.T("settings.theme_dark"))
 					})
 				})
 
 				ui.Divider()
 
-				// Preset swatches + Custom Color Picker Popover (kept stable so ColorPicker stays open while dragging!)
-				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center), s.Gap(16)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_preset") }).
-							Style(s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
-					})
+				// Built-in Shadcn/tweakcn presets + User-imported Custom Themes (3-col wide, 2-col compact)
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(10)).Children(func() {
+					ui.Dynamic(func() {
+						u.ThemeRev.Get()
+						u.UIRev.Get()
+						compact := isCompactMemo.Get()
+						cfg := u.App.Core.Config()
+						allThemes := theme.AllThemes(cfg.Ui.CustomThemes)
+						activeID := theme.FindTheme(cfg.Ui.ThemePreset, cfg.Ui.CustomThemes).ID
 
-					ui.Row().Style(s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
-						for i, pr := range theme.Presets {
-							preset := pr
-							isSelected := func() bool {
-								u.UIRev.Get()
-								return u.App.Core.Config().Ui.ThemePreset == preset.ID
+						renderCard := func(st theme.ShadcnTheme) {
+							th := st
+							isSelected := activeID == th.ID
+							toneOf := func() theme.ShadcnTone {
+								if palMemo.Get().Dark {
+									return th.Dark
+								}
+								return th.Light
 							}
-							sw := ui.ButtonBase().
-								Style(
-									s.Width(22),
-									s.Height(22),
-									s.Radius(11),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Cursor(s.CursorPointer),
-									s.Background(func() s.Color {
-										if palMemo.Get().Dark {
-											return preset.DarkAccent
-										}
-										return preset.LightAccent
-									}),
-									s.Dynamic(func() s.Attr {
-										if isSelected() {
-											return s.Of(s.BorderWidth(2), s.BorderColor(s.Palette.Text))
-										}
-										return s.Of(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
-									}),
-								).
-								Key(i)
-							sw.Children(func() {
-								ui.Show(isSelected, func() {
-									ui.Icon(IconCheck).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.AccentText))
-								})
-							})
-							sw.OnClick(func() {
+							previewRad := th.Light.RadiusPx * 0.55
+							if previewRad > 10 {
+								previewRad = 10
+							}
+
+							borderAttr := s.Of(s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+							bgAttr := s.Background(func() s.Color { return u.pal().CardBg })
+							if isSelected {
+								borderAttr = s.Of(s.BorderWidth(1.5), s.BorderColor(s.Palette.Accent))
+								bgAttr = s.Background(s.Palette.Accent.Alpha(0.06))
+							}
+
+							selectTheme := func() {
 								next := u.App.Core.Config()
-								next.Ui.ThemePreset = preset.ID
+								next.Ui.ThemePreset = th.ID
 								_ = u.App.Core.SaveConfig(next)
-								u.bumpUI()
-							})
-						}
-
-						isCustom := func() bool {
-							u.UIRev.Get()
-							return u.App.Core.Config().Ui.ThemePreset == config.PresetCustom
-						}
-						customBtn := ui.ButtonBase().
-							Style(
-								s.Height(28),
-								s.Padding(0, 10),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.NoShrink(true),
-								s.Cursor(s.CursorPointer),
-								s.BorderWidth(1),
-								s.Radius(6),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-								s.Pressed(s.Background(s.Palette.SurfacePressed)),
-								s.Dynamic(func() s.Attr {
-									if isCustom() {
-										return s.Of(s.Background(s.Palette.Accent.Alpha(0.12)), s.BorderColor(s.Palette.Accent.Alpha(0.45)))
-									}
-									return s.Of(s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border))
-								}),
-							)
-						customBtn.Children(func() {
-							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								ui.Icon(IconPalette).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
-									if isCustom() {
-										return s.Palette.Accent
-									}
-									return s.Palette.Text
-								}))
-								ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_custom") }).
-									Style(s.FontSize(12), s.FontWeight(500), s.NoWrap(true), s.TextColor(func() s.Color {
-										if isCustom() {
-											return s.Palette.Accent
-										}
-										return s.Palette.Text
-									}))
-							})
-						})
-						customBtn.OnClick(func() {
-							next := !u.CustomColorOpen.Peek()
-							if next {
-								syncCustomColor()
+								u.bumpTheme()
 							}
-							u.CustomColorOpen.Set(next)
-						})
 
-						ui.Popover(customBtn, u.CustomColorOpen, func(panel ui.Element) {
-							ui.Column().Style(s.Width(240), s.Padding(10), s.Gap(8)).Children(func() {
-								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-									ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_custom_color") }).
-										Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1))
-									ui.Row().
-										Style(s.Height(19), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(s.Palette.Accent.Alpha(0.12)), s.Radius(4)).
-										Children(func() {
-											ui.Text(func() string {
-												col := u.CustomColorVal.Get()
-												return fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
-											}).Style(s.FontSize(10.5), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Accent), s.NoWrap(true))
+							ui.Column().
+								Style(
+									s.Grow(1),
+									s.MinWidth(0),
+									s.Padding(8),
+									s.Gap(7),
+									s.Radius(func() float32 { return u.pal().RadiusLG }),
+									bgAttr,
+									borderAttr,
+									s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.65))),
+								).
+								Children(func() {
+									// Clickable miniature window preview (--sidebar + --background + --card + --primary + --chart-1..5)
+									previewBtn := ui.ButtonBase().
+										Style(
+											s.Width(s.Fill),
+											s.Height(48),
+											s.Radius(previewRad),
+											s.BorderWidth(1),
+											s.BorderColor(func() s.Color { return toneOf().Border }),
+											s.Overflow(s.Clip),
+											s.Cursor(s.CursorPointer),
+										)
+									previewBtn.Children(func() {
+										ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+											// Mini sidebar (--sidebar + --sidebar-accent + --primary)
+											ui.Column().
+												Style(
+													s.Width(34),
+													s.Height(s.Fill),
+													s.Background(func() s.Color { return toneOf().Sidebar }),
+													s.BorderColor(func() s.Color { return toneOf().Border }),
+													s.BorderWidth(0, 1, 0, 0),
+													s.Padding(6, 5),
+													s.Gap(4),
+												).
+												Children(func() {
+													ui.Box().Style(s.Width(s.Fill), s.Height(5), s.Radius(2), s.Background(func() s.Color { return toneOf().Primary }))
+													ui.Box().Style(s.Width(s.Percent(78)), s.Height(4), s.Radius(2), s.Background(func() s.Color { return toneOf().SidebarAccent }))
+													ui.Box().Style(s.Width(s.Percent(60)), s.Height(4), s.Radius(2), s.Background(func() s.Color { return toneOf().SidebarForeground.Alpha(0.32) }))
+												})
+											// Mini main canvas (--background + --card + --chart-1..5)
+											ui.Column().
+												Style(
+													s.Grow(1),
+													s.Height(s.Fill),
+													s.Background(func() s.Color { return toneOf().Background }),
+													s.Padding(6, 7),
+													s.Gap(5),
+												).
+												Children(func() {
+													ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+														ui.Box().Style(s.Width(28), s.Height(5), s.Radius(2), s.Background(func() s.Color { return toneOf().Foreground.Alpha(0.78) }))
+														ui.Spacer()
+														ui.Box().Style(s.Width(14), s.Height(5), s.Radius(2), s.Background(func() s.Color { return toneOf().Primary }))
+													})
+													ui.Row().
+														Style(
+															s.Width(s.Fill),
+															s.Grow(1),
+															s.Padding(4, 5),
+															s.Gap(3),
+															s.Align(s.End),
+															s.Radius(min(previewRad*0.6, 5)),
+															s.Background(func() s.Color { return toneOf().Card }),
+															s.BorderWidth(1),
+															s.BorderColor(func() s.Color { return toneOf().Border.Alpha(0.85) }),
+														).
+														Children(func() {
+															ui.Box().Style(s.Grow(1), s.Height(s.Percent(78)), s.Radius(1.5), s.Background(func() s.Color { return toneOf().Chart[0] }))
+															ui.Box().Style(s.Grow(1), s.Height(s.Percent(52)), s.Radius(1.5), s.Background(func() s.Color { return toneOf().Chart[1] }))
+															ui.Box().Style(s.Grow(1), s.Height(s.Percent(92)), s.Radius(1.5), s.Background(func() s.Color { return toneOf().Chart[2] }))
+															ui.Box().Style(s.Grow(1), s.Height(s.Percent(64)), s.Radius(1.5), s.Background(func() s.Color { return toneOf().Chart[3] }))
+															ui.Box().Style(s.Grow(1), s.Height(s.Percent(44)), s.Radius(1.5), s.Background(func() s.Color { return toneOf().Chart[4] }))
+														})
+												})
 										})
+									})
+									previewBtn.OnClick(selectTheme)
+
+									// Card footer: Clickable Name/Subtitle + sibling delete button + active check
+									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+										titleBtn := ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer))
+										titleBtn.Children(func() {
+											ui.Column().Style(s.Width(s.Fill), s.Gap(1)).Children(func() {
+												ui.Text(th.Name).Style(s.FontSize(theme.TextSM), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+												ui.Text(fmt.Sprintf("%s · %.0fpx", th.Subtitle, th.Light.RadiusPx)).
+													Style(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
+											})
+										})
+										titleBtn.OnClick(selectTheme)
+										if !th.BuiltIn {
+											delBtn := u.iconBtn(IconTrash, 20, false, s.Palette.Danger, u.T("settings.theme_delete_tip"))
+											delBtn.OnClick(func() {
+												next := u.App.Core.Config()
+												filtered := make([]config.CustomTheme, 0, len(next.Ui.CustomThemes))
+												for _, ct := range next.Ui.CustomThemes {
+													if config.ThemePreset(ct.ID) != th.ID {
+														filtered = append(filtered, ct)
+													}
+												}
+												next.Ui.CustomThemes = filtered
+												if next.Ui.ThemePreset == th.ID {
+													next.Ui.ThemePreset = config.PresetDefault
+												}
+												_ = u.App.Core.SaveConfig(next)
+												u.App.NotifyOK(u.T("settings.theme_deleted_ok"))
+												u.bumpTheme()
+												u.bumpUI()
+											})
+										}
+										if isSelected {
+											ui.Box().
+												Style(s.Width(16), s.Height(16), s.Radius(8), s.Background(s.Palette.Accent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+												Children(func() {
+													ui.Icon(IconCheck).Style(s.Width(10), s.Height(10), s.TextColor(s.Palette.AccentText))
+												})
+										}
+									})
 								})
-								ui.ColorPicker(u.CustomColorVal).OnChange(func() {
-									col := u.CustomColorVal.Peek()
-									next := u.App.Core.Config()
-									next.Ui.ThemePreset = config.PresetCustom
-									next.Ui.CustomPrimaryHex = fmt.Sprintf("#%02X%02X%02X", col.R, col.G, col.B)
-									_ = u.App.Core.SaveConfig(next)
-									u.bumpUI()
+						}
+
+						cols := 3
+						if compact {
+							cols = 2
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+							for r := 0; r < len(allThemes); r += cols {
+								ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+									for c := 0; c < cols; c++ {
+										if r+c < len(allThemes) {
+											renderCard(allThemes[r+c])
+										} else {
+											ui.Box().Style(s.Grow(1), s.MinWidth(0))
+										}
+									}
 								})
-							})
+							}
 						})
 					})
+
+					ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_radius_follow") }).
+						Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 	})
+
+	u.renderThemeImportDialog(sizeReader)
 
 	// 2. Language & Font
 	if !u.FontsLoaded {
@@ -420,7 +494,7 @@ func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
 		sysDefault := u.T("settings.font_system_default")
 		opts := []string{sysDefault}
 		for _, ff := range ui.FontFamilies() {
-			if !strings.HasPrefix(ff.Name, "@") && ff.Name != "" {
+			if !strings.HasPrefix(ff.Name, "@") && ff.Name != "" && !strings.EqualFold(ff.Name, theme.WindowsFlagFontFamily) {
 				opts = append(opts, ff.Name)
 			}
 		}
@@ -449,11 +523,10 @@ func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
 			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
 				ui.Dynamic(func() {
 					u.UIRev.Get()
-					pal := palMemo.Get()
 					cfg := u.App.Core.Config()
 					langs := []config.LanguageSetting{config.LangAuto, config.LangZhCN, config.LangEnUS}
 					langIdx := 0
@@ -464,7 +537,7 @@ func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
 						}
 					}
 					settingRow(u.T("settings.language"), "", func() {
-						flatSegmented(pal, langIdx, func(idx int) {
+						u.flatSegmented(langIdx, func(idx int) {
 							next := u.App.Core.Config()
 							next.Ui.Language = langs[idx]
 							_ = u.App.Core.SaveConfig(next)
@@ -478,7 +551,7 @@ func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center), s.Gap(16)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Text(func() string { u.UIRev.Get(); return u.T("settings.font") }).
-							Style(s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+							Style(s.FontSize(theme.TextBase), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 					})
 					ui.Combobox(fontSig, func() []string {
 						u.UIRev.Get()
@@ -500,24 +573,23 @@ func (u *AppUI) renderSettingsAppearance(palMemo *ui.Memo[theme.Palette]) {
 								next.Ui.FontFamily = chosen
 							}
 							_ = u.App.Core.SaveConfig(next)
-							u.bumpUI()
+							u.bumpTheme()
 						})
 				})
 			})
 	})
 }
 
-func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
 	// 1. SQLite Storage Stats & Retention
 	ui.Dynamic(func() {
 		u.DataRev.Get()
 		u.UIRev.Get()
-		pal := palMemo.Get()
 		isCompact := isCompactMemo.Get()
 		cfg := u.App.Core.Config()
 		stats := u.StorageStats
 
-		flatSection(u.T("storage.title"), "", func() {
+		u.flatSection(u.T("storage.title"), "", func() {
 			renderStatCell := func(label, mainVal, subVal string) {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(12, 14), s.Gap(3)).Children(func() {
 					ui.Text(label).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
@@ -582,7 +654,7 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 			ui.Divider()
 
 			settingRow(u.T("storage.db_path"), u.App.Paths.DBPath, func() {
-				iconBtn(IconFolderOpen, 28, false, s.Palette.Accent, u.App.Paths.DataDir).OnClick(func() {
+				u.iconBtn(IconFolderOpen, theme.ControlMD, false, s.Palette.Accent, u.App.Paths.DataDir).OnClick(func() {
 					_ = platform.OpenInFileManager(u.App.Paths.DataDir)
 				})
 			})
@@ -599,7 +671,7 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 				}
 			}
 			settingRow(u.T("storage.retention_title"), "", func() {
-				flatSegmented(pal, retIdx, func(idx int) {
+				u.flatSegmented(retIdx, func(idx int) {
 					next := u.App.Core.Config()
 					next.Monitor.RetentionDays = retOpts[idx]
 					_ = u.App.Core.SaveConfig(next)
@@ -610,7 +682,7 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 			ui.Divider()
 
 			ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
-				flatBtn(IconRotateCw, u.T("storage.flush"), false, false).OnClick(func() {
+				u.flatBtn(IconRotateCw, u.T("storage.flush"), false, false).OnClick(func() {
 					go func() {
 						if err := u.App.Collector.FlushAllBuckets(); err != nil {
 							u.App.NotifyErr(err.Error())
@@ -621,7 +693,7 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 						u.Invalidate()
 					}()
 				})
-				flatBtn(IconSparkles, u.T("storage.vacuum"), false, false).OnClick(func() {
+				u.flatBtn(IconSparkles, u.T("storage.vacuum"), false, false).OnClick(func() {
 					go func() {
 						before, after, err := u.App.Store.Vacuum()
 						if err != nil {
@@ -642,12 +714,11 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 		ui.Text(func() string { u.UIRev.Get(); return u.T("storage.cleanup_title") }).
 			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.35)), s.Radius(6), s.Padding(14), s.Gap(10)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.35)), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Padding(14), s.Gap(10)).
 			Children(func() {
 				ui.Dynamic(func() {
 					u.DataRev.Get()
 					u.UIRev.Get()
-					pal := palMemo.Get()
 					if len(u.BackendsCache) > 1 {
 						scopeLabels := []string{u.T("common.all_backends")}
 						for _, b := range u.BackendsCache {
@@ -657,8 +728,8 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 							u.CleanupScopeIdx = 0
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-							ui.Text(u.T("storage.cleanup_scope")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-							flatSegmented(pal, u.CleanupScopeIdx, func(idx int) {
+							ui.Text(u.T("storage.cleanup_scope")).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
+							u.flatSegmented(u.CleanupScopeIdx, func(idx int) {
 								u.CleanupScopeIdx = idx
 								u.bumpUI()
 							}, scopeLabels...)
@@ -691,7 +762,7 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 					ui.Spacer()
 					ui.Dynamic(func() {
 						u.UIRev.Get()
-						flatBtn(IconTrash, u.T("storage.clear_all"), false, true).OnClick(func() {
+						u.flatBtn(IconTrash, u.T("storage.clear_all"), false, true).OnClick(func() {
 							u.ConfirmKind = "all"
 							u.bumpUI()
 							u.ConfirmModalOpen.Set(true)
@@ -708,7 +779,7 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 					ui.DateInput(u.CleanupEndDate).Style(s.Cursor(s.CursorPointer))
 					ui.Dynamic(func() {
 						u.UIRev.Get()
-						flatBtn(IconTrash, u.T("storage.clear_range"), false, true).OnClick(func() {
+						u.flatBtn(IconTrash, u.T("storage.clear_range"), false, true).OnClick(func() {
 							if u.CleanupEndDate.Peek().Before(u.CleanupStartDate.Peek()) {
 								u.App.NotifyErr(u.T("storage.range_required"))
 								u.bumpFast()
@@ -730,8 +801,8 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 			})
 	})
 
-	// Confirmation Dialog
-	ui.Dialog(u.ConfirmModalOpen, func(panel ui.Element) {
+	// Confirmation Dialog (overflow-safe responsive modal)
+	u.shDialog(u.ConfirmModalOpen, sizeReader, 400, func() {
 		ui.Dynamic(func() {
 			u.UIRev.Get()
 			u.DataRev.Get()
@@ -759,17 +830,17 @@ func (u *AppUI) renderSettingsStorage(palMemo *ui.Memo[theme.Palette], isCompact
 				desc = u.T("storage.confirm_clear_removed_rules_desc") + " (" + scopeName + ")"
 			}
 
-			ui.Column().Style(s.Width(360), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Icon(IconAlertTriangle).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.Danger))
-					ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(theme.Space3)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
+					ui.Icon(IconAlertTriangle).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.Danger), s.NoShrink(true))
+					ui.Text(title).Style(s.FontSize(theme.TextMD), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
 				})
-				ui.Text(desc).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Text(desc).Style(s.Width(s.Fill), s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space2), s.Justify(s.End)).Children(func() {
 					ui.Button(u.T("common.cancel")).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
 						u.ConfirmModalOpen.Set(false)
 					})
-					flatBtn(IconTrash, u.T("common.delete"), false, true).OnClick(func() {
+					u.flatBtn(IconTrash, u.T("common.delete"), false, true).OnClick(func() {
 						kind := u.ConfirmKind
 						days := u.ConfirmDays
 						sStr, eStr := u.CleanupStartStr.Peek(), u.CleanupEndStr.Peek()
@@ -838,7 +909,7 @@ func (u *AppUI) renderSettingsAbout(isCompactMemo *ui.Memo[bool]) {
 	ui.Dynamic(func() {
 		u.UIRev.Get()
 		isCompact := isCompactMemo.Get()
-		flatSection("", "", func() {
+		u.flatSection("", "", func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(12)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
 					ui.Box().Style(s.Width(44), s.Height(44), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
@@ -847,11 +918,11 @@ func (u *AppUI) renderSettingsAbout(isCompactMemo *ui.Memo[bool]) {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 							ui.Text("mipulse").Style(s.FontSize(15), s.FontWeight(600), s.TextColor(s.Palette.Text))
-							inlineTag("v"+config.AppVersion, s.Palette.Accent, s.Palette.Accent.Alpha(0.12))
+							monoTag("v"+config.AppVersion, s.Palette.Accent, s.Palette.Accent.Alpha(0.12), 0)
 						})
-						ui.Text(u.T("app.subtitle")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
+						ui.Text(u.T("app.subtitle")).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
 					})
-					flatBtn(IconExternalLink, u.T("about.open_github"), false, false).OnClick(func() {
+					u.flatBtn(IconExternalLink, u.T("about.open_github"), false, false).OnClick(func() {
 						_ = mygo.Shell.OpenExternal("https://github.com/" + updater.RepoSlug)
 					})
 				})
@@ -886,7 +957,7 @@ func (u *AppUI) renderSettingsAbout(isCompactMemo *ui.Memo[bool]) {
 			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center), s.Gap(16)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -937,7 +1008,7 @@ func (u *AppUI) renderSettingsAbout(isCompactMemo *ui.Memo[bool]) {
 
 						ui.Spacer()
 
-						flatBtn(IconRotateCw, u.T("update.check_btn"), false, false).Disabled(busy).OnClick(func() {
+						u.flatBtn(IconRotateCw, u.T("update.check_btn"), false, false).Disabled(busy).OnClick(func() {
 							if busy {
 								return
 							}
@@ -966,7 +1037,7 @@ func (u *AppUI) renderSettingsAbout(isCompactMemo *ui.Memo[bool]) {
 									}()
 								})
 							}
-							flatBtn(IconExternalLink, u.T("update.open_release_btn"), false, false).OnClick(func() {
+							u.flatBtn(IconExternalLink, u.T("update.open_release_btn"), false, false).OnClick(func() {
 								target := rel.HTMLURL
 								if target == "" {
 									target = updater.ReleasesPageURL
@@ -1021,4 +1092,163 @@ func truncateReleaseNotes(raw string) string {
 		return joined[:600] + "..."
 	}
 	return joined
+}
+
+func (u *AppUI) renderThemeImportDialog(sizeReader ui.Reader[ui.Size]) {
+	applyImported := func(name, sourceURL, raw string, parsed theme.ShadcnTheme) {
+		finalName := strings.TrimSpace(name)
+		if finalName == "" {
+			finalName = parsed.Name
+		}
+		id := fmt.Sprintf("custom:%d", time.Now().UnixMilli())
+		next := u.App.Core.Config()
+		next.Ui.CustomThemes = append(next.Ui.CustomThemes, config.CustomTheme{
+			ID:        id,
+			Name:      finalName,
+			SourceURL: sourceURL,
+			Raw:       raw,
+		})
+		next.Ui.ThemePreset = config.ThemePreset(id)
+		_ = u.App.Core.SaveConfig(next)
+
+		u.ThemeImportBusy.Set(false)
+		u.ThemeImportErr.Set("")
+		u.ThemeImportName.Set("")
+		u.ThemeImportCSS.Set("")
+		u.ThemeImportURL.Set("")
+		u.ThemeImportOpen.Set(false)
+		u.App.NotifyOK(u.T("settings.theme_imported_ok", "name", finalName))
+		u.bumpTheme()
+		u.bumpUI()
+	}
+
+	submitImport := func() {
+		if u.ThemeImportBusy.Peek() {
+			return
+		}
+		u.ThemeImportErr.Set("")
+		customName := strings.TrimSpace(u.ThemeImportName.Peek())
+
+		if u.ThemeImportTabSig.Peek() == 0 {
+			raw := strings.TrimSpace(u.ThemeImportCSS.Peek())
+			parsed, err := theme.ParseTheme(raw, customName)
+			if err != nil {
+				u.ThemeImportErr.Set(err.Error())
+				return
+			}
+			applyImported(customName, "", raw, parsed)
+			return
+		}
+
+		rawURL := strings.TrimSpace(u.ThemeImportURL.Peek())
+		u.ThemeImportBusy.Set(true)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			resolvedURL, raw, parsed, err := theme.FetchThemeFromURL(ctx, rawURL)
+			if w := u.Window(); w != nil && !w.IsDestroyed() {
+				w.Update(func() {
+					if err != nil {
+						u.ThemeImportBusy.Set(false)
+						u.ThemeImportErr.Set(err.Error())
+						return
+					}
+					applyImported(customName, resolvedURL, raw, parsed)
+				})
+			}
+		}()
+	}
+
+	u.shDialog(u.ThemeImportOpen, sizeReader, 540, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			// Header
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_import_title") }).
+					Style(s.FontSize(theme.TextMD), s.FontWeight(600), s.TextColor(s.Palette.Text))
+				ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_import_desc") }).
+					Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted))
+			})
+
+			// Mode switch: Paste CSS / JSON vs Fetch URL
+			ui.DynamicOn(u.Locale, func(_ string) {
+				u.shSegmented(u.ThemeImportTabSig, func(_ int) {
+					u.ThemeImportErr.Set("")
+				}, u.T("settings.theme_import_tab_css"), u.T("settings.theme_import_tab_url"))
+			})
+
+			// Optional Name input
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(func() string { u.UIRev.Get(); return u.T("settings.theme_name_label") }).
+					Style(s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+				ui.TextInput(u.ThemeImportName).
+					Placeholder(func() string { u.UIRev.Get(); return u.T("settings.theme_name_placeholder") }).
+					Style(s.Width(s.Fill))
+			})
+
+			// Tab 0: Paste CSS / JSON
+			ui.Show(func() bool { return u.ThemeImportTabSig.Get() == 0 }, func() {
+				ui.TextArea(u.ThemeImportCSS).
+					Placeholder(func() string { u.UIRev.Get(); return u.T("settings.theme_css_placeholder") }).
+					Style(
+						s.Width(s.Fill),
+						s.Height(180),
+						s.Font(theme.MonoFont),
+						s.FontSize(theme.TextXS),
+					)
+			}, func() {
+				// Tab 1: Fetch URL
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.TextInput(u.ThemeImportURL).
+						Placeholder(func() string { u.UIRev.Get(); return u.T("settings.theme_url_placeholder") }).
+						Style(s.Width(s.Fill), s.Font(theme.MonoFont), s.FontSize(theme.TextSM)).
+						OnKey(func(ev ui.KeyEvent) bool {
+							if ev.Key == ui.KeyEnter && ev.Mods == 0 {
+								submitImport()
+								return true
+							}
+							return false
+						})
+					ui.Text("https://tweakcn.com/r/themes/<slug>.json").
+						Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted))
+				})
+			})
+
+			// Inline validation / fetch error banner
+			ui.Show(func() bool { return u.ThemeImportErr.Get() != "" }, func() {
+				ui.Box().
+					Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Radius(func() float32 { return u.pal().Radius }),
+						s.Background(s.Palette.Danger.Alpha(0.10)),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Danger.Alpha(0.35)),
+					).
+					Children(func() {
+						ui.Text(u.ThemeImportErr).
+							Style(s.Width(s.Fill), s.FontSize(theme.TextXS), s.TextColor(s.Palette.Danger))
+					})
+			})
+
+			// Footer actions
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Spacer()
+				u.shBtn(BtnSecondary, nil, u.T("common.cancel")).
+					Disabled(u.ThemeImportBusy).
+					OnClick(func() {
+						u.ThemeImportOpen.Set(false)
+					})
+				ui.PrimaryButton(func() string {
+					u.UIRev.Get()
+					if u.ThemeImportBusy.Get() {
+						return u.T("settings.theme_fetching")
+					}
+					return u.T("settings.theme_import_confirm")
+				}).
+					Disabled(u.ThemeImportBusy).
+					Style(s.Cursor(s.CursorPointer)).
+					OnClick(submitImport)
+			})
+		})
+	})
 }

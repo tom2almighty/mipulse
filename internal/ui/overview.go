@@ -12,9 +12,9 @@ import (
 )
 
 func (u *AppUI) workspaceWidth(winW float32, isCompact bool) float32 {
-	var side float32 = 205
+	side := theme.SidebarExpandedWidth + 1
 	if u.SidebarCollapsed || isCompact {
-		side = 53
+		side = theme.SidebarCompactWidth + 1
 	}
 	w := winW - side
 	if w < 280 {
@@ -23,115 +23,61 @@ func (u *AppUI) workspaceWidth(winW float32, isCompact bool) float32 {
 	return w
 }
 
-func (u *AppUI) renderMonitorSubToolbar(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderMonitorSubToolbar(isCompactMemo *ui.Memo[bool]) {
 	ui.Row().
 		Style(s.Width(s.Fill), s.Padding(6, 16), s.Background(s.Palette.Background), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.NoShrink(true)).
 		Children(func() {
-			u.renderMonitorFilterControls(palMemo, false, isCompactMemo)
+			u.renderMonitorFilterControls(false, isCompactMemo)
 		})
 }
 
-func (u *AppUI) renderMonitorHeaderFilters(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
-	u.renderMonitorFilterControls(palMemo, true, isCompactMemo)
+func (u *AppUI) renderMonitorHeaderFilters(isCompactMemo *ui.Memo[bool]) {
+	u.renderMonitorFilterControls(true, isCompactMemo)
 }
 
 func (u *AppUI) renderMonitorFilterControls(
-	palMemo *ui.Memo[theme.Palette],
 	showRefresh bool,
 	isCompactMemo *ui.Memo[bool],
 ) {
-	rangeTabs := []struct {
-		r   TimeRange
-		key string
-	}{
-		{Range1H, "range.h1"},
-		{Range24H, "range.h24"},
-		{Range7D, "range.d7"},
-		{Range30D, "range.d30"},
-		{RangeAll, "range.all"},
-	}
+	rangeValues := []TimeRange{Range1H, Range24H, Range7D, Range30D, RangeAll}
 
 	ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.NoShrink(true)).Children(func() {
-		// Compact range switcher
-		ui.Row().
-			Style(
-				s.Height(28),
-				s.Background(s.Palette.Surface),
-				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border.Alpha(0.75)),
-				s.Radius(7),
-				s.Padding(2.5),
-				s.Gap(2),
-				s.Align(s.Center),
-			).
-			Children(func() {
-				for i, rt := range rangeTabs {
-					tab := rt
-					isActive := func() bool {
-						u.UIRev.Get()
-						return u.Range == tab.r
-					}
-					btn := ui.ButtonBase().
-						Style(
-							s.Height(23),
-							s.Radius(5),
-							s.Padding(0, 9),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.7)), s.TextColor(s.Palette.Text)),
-							s.Dynamic(func() s.Attr {
-								if isActive() {
-									return s.Of(
-										s.Background(palMemo.Get().SegmentThumb),
-										s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}),
-										s.TextColor(s.Palette.Text),
-									)
-								}
-								return s.Of(
-									s.Background(s.Transparent),
-									s.TextColor(s.Palette.TextMuted),
-								)
-							}),
-						).
-						Key(i)
-					btn.Children(func() {
-						ui.Text(func() string { u.UIRev.Get(); return u.T(tab.key) }).Style(
-							s.FontSize(11.5),
-							s.NoWrap(true),
-							s.Dynamic(func() s.Attr {
-								if isActive() {
-									return s.FontWeight(600)
-								}
-								return s.FontWeight(500)
-							}),
-						)
-					})
-					btn.OnClick(func() {
-						u.Range = tab.r
-						u.CustomStartStr.Set("")
-						u.CustomEndStr.Set("")
-						u.CustomRangeOpen.Set(false)
-						u.bumpUI()
-						u.TriggerOverviewQuery(true, isCompactMemo.Peek())
-					})
+		// Unified skin-aware range switcher
+		ui.DynamicOn(u.Locale, func(_ string) {
+			u.shSegmented(u.RangeSig, func(idx int) {
+				if idx < 0 || idx >= len(rangeValues) {
+					return
 				}
-			})
+				u.Range = rangeValues[idx]
+				u.CustomStartStr.Set("")
+				u.CustomEndStr.Set("")
+				u.CustomRangeOpen.Set(false)
+				u.bumpUI()
+				u.TriggerOverviewQuery(true, isCompactMemo.Peek())
+			},
+				u.T("range.h1"),
+				u.T("range.h24"),
+				u.T("range.d7"),
+				u.T("range.d30"),
+				u.T("range.all"),
+			)
+		})
 
-		// Custom date range trigger + popover
+		// Custom date range trigger + popover (with quick presets)
 		hasCustomRange := func() bool {
 			u.UIRev.Get()
 			return u.Range == RangeCustom && (u.CustomStartStr.Get() != "" || u.CustomEndStr.Get() != "")
 		}
 		dateBtn := ui.ButtonBase().
 			Style(
-				s.Height(28),
+				s.Height(func() s.Length { return s.Px(u.pal().ControlH) }),
+				s.HitSlop(3),
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.NoShrink(true),
 				s.Cursor(s.CursorPointer),
 				s.BorderWidth(1),
-				s.Radius(6),
+				s.Radius(func() float32 { return u.pal().Radius }),
 				s.Hover(s.Background(s.Palette.SurfaceHover)),
 				s.Pressed(s.Background(s.Palette.SurfacePressed)),
 				s.Dynamic(func() s.Attr {
@@ -143,7 +89,7 @@ func (u *AppUI) renderMonitorFilterControls(
 						)
 					}
 					return s.Of(
-						s.Width(28),
+						s.Width(u.pal().ControlH),
 						s.Background(s.Transparent),
 						s.BorderColor(s.Transparent),
 					)
@@ -167,7 +113,7 @@ func (u *AppUI) renderMonitorFilterControls(
 				ui.Show(hasCustomRange, func() {
 					ui.Text(func() string {
 						return fmt.Sprintf("%s → %s", u.CustomStartDate.Get().Format("01-02"), u.CustomEndDate.Get().Format("01-02"))
-					}).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(s.Palette.Accent), s.NoWrap(true))
+					}).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.Accent), s.NoWrap(true))
 				})
 			})
 		})
@@ -182,15 +128,58 @@ func (u *AppUI) renderMonitorFilterControls(
 			}
 		})
 
+		applyQuickRange := func(daysBack int) {
+			now := time.Now()
+			start := now.AddDate(0, 0, -daysBack)
+			u.CustomStartDate.Set(start)
+			u.CustomEndDate.Set(now)
+			u.CustomStartStr.Set(start.Format("2006-01-02"))
+			u.CustomEndStr.Set(now.Format("2006-01-02"))
+			u.Range = RangeCustom
+			u.RangeSig.Set(-1)
+			u.CustomRangeOpen.Set(false)
+			u.bumpUI()
+			u.TriggerOverviewQuery(true, isCompactMemo.Peek())
+		}
+
 		ui.Popover(dateBtn, u.CustomRangeOpen, func(panel ui.Element) {
+			panel.Style(s.Background(func() s.Color { return u.pal().PopoverBg }), s.BorderColor(s.Palette.BorderStrong), s.Shadow(theme.ShadowMD))
 			ui.Column().Style(s.Padding(10), s.Gap(10)).Children(func() {
+				// Quick presets strip
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+					quickPill := func(key string, days int) {
+						b := ui.ButtonBase().
+							Style(
+								s.Grow(1),
+								s.Height(24),
+								s.Padding(0, 8),
+								s.Radius(func() float32 { return u.pal().Radius }),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(s.Palette.Border),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.Palette.SurfaceHover)),
+							).
+							Children(func() {
+								ui.Text(func() string { u.UIRev.Get(); return u.T(key) }).
+									Style(s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.Text), s.NoWrap(true))
+							})
+						b.OnClick(func() { applyQuickRange(days) })
+					}
+					quickPill("range.quick_today", 0)
+					quickPill("range.quick_3d", 2)
+					quickPill("range.quick_7d", 6)
+				})
+
 				renderSlot := func(titleKey string, dateSig *ui.Signal[time.Time], step int) {
 					slot := ui.ButtonBase().
 						Style(
 							s.Grow(1),
 							s.Padding(5, 8),
 							s.BorderWidth(1),
-							s.Radius(6),
+							s.Radius(func() float32 { return u.pal().Radius }),
 							s.Cursor(s.CursorPointer),
 							s.Dynamic(func() s.Attr {
 								if stepSig.Get() == step {
@@ -202,7 +191,7 @@ func (u *AppUI) renderMonitorFilterControls(
 						Children(func() {
 							ui.Column().Style(s.Gap(1)).Children(func() {
 								ui.Text(func() string { u.UIRev.Get(); return u.T(titleKey) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-								ui.Text(func() string { return dateSig.Get().Format("2006-01-02") }).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
+								ui.Text(func() string { return dateSig.Get().Format("2006-01-02") }).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
 							})
 						})
 					slot.OnClick(func() {
@@ -213,7 +202,7 @@ func (u *AppUI) renderMonitorFilterControls(
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					renderSlot("range.start_date", u.CustomStartDate, 0)
-					ui.Text("→").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					ui.Text("→").Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted))
 					renderSlot("range.end_date", u.CustomEndDate, 1)
 				})
 
@@ -241,6 +230,7 @@ func (u *AppUI) renderMonitorFilterControls(
 						u.CustomEndStr.Set("")
 						if u.Range == RangeCustom {
 							u.Range = Range24H
+							u.RangeSig.Set(1)
 						}
 						u.CustomRangeOpen.Set(false)
 						u.bumpUI()
@@ -250,6 +240,7 @@ func (u *AppUI) renderMonitorFilterControls(
 						u.CustomStartStr.Set(u.CustomStartDate.Peek().Format("2006-01-02"))
 						u.CustomEndStr.Set(u.CustomEndDate.Peek().Format("2006-01-02"))
 						u.Range = RangeCustom
+						u.RangeSig.Set(-1)
 						u.CustomRangeOpen.Set(false)
 						u.bumpUI()
 						u.TriggerOverviewQuery(true, isCompactMemo.Peek())
@@ -316,11 +307,11 @@ func (u *AppUI) renderMonitorFilterControls(
 					u.bumpUI()
 					u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 				})
-			ui.Text(func() string { u.UIRev.Get(); return u.T("overview.filter_hide_direct") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			ui.Text(func() string { u.UIRev.Get(); return u.T("overview.filter_hide_direct") }).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 		})
 
 		if showRefresh {
-			iconBtn(IconRotateCw, 28, false, s.Palette.Accent, u.T("common.refresh")).OnClick(func() {
+			u.iconBtn(IconRotateCw, theme.ControlMD, false, s.Palette.Accent, u.T("common.refresh")).OnClick(func() {
 				isCompact := isCompactMemo.Peek()
 				if u.ActivePage == PageRules {
 					u.syncRulesManual(isCompact)
@@ -343,11 +334,11 @@ func (u *AppUI) renderMetricRibbon(palMemo *ui.Memo[theme.Palette], isCompactMem
 	}
 
 	renderCell := func(labelKey string, mainVal, subVal func() string, footer func()) {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(16, 20), s.Gap(4)).Children(func() {
-			ui.Text(func() string { u.UIRev.Get(); return u.T(labelKey) }).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
-			ui.Text(mainVal).Style(s.FontSize(20), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.SingleLine(true))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(14, 18), s.Gap(4)).Children(func() {
+			ui.Text(func() string { u.UIRev.Get(); return u.T(labelKey) }).Style(s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
+			ui.Text(mainVal).Style(s.FontSize(theme.TextKPI), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			if subVal != nil {
-				ui.Text(subVal).Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
+				ui.Text(subVal).Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
 			}
 			if footer != nil {
 				footer()
@@ -453,29 +444,31 @@ func (u *AppUI) renderMetricRibbon(palMemo *ui.Memo[theme.Palette], isCompactMem
 		)
 	}
 
-	ui.Show(isCompactMemo, func() {
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+	ui.Box().Style(s.Width(s.Fill), s.Background(func() s.Color { return palMemo.Get().CardBg })).Children(func() {
+		ui.Show(isCompactMemo, func() {
+			ui.Column().Style(s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+					renderSpeed()
+					ui.Divider()
+					renderTotal()
+				})
+				ui.Divider()
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+					renderFakeIP()
+					ui.Divider()
+					renderConns()
+				})
+			})
+		}, func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
 				renderSpeed()
 				ui.Divider()
 				renderTotal()
-			})
-			ui.Divider()
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+				ui.Divider()
 				renderFakeIP()
 				ui.Divider()
 				renderConns()
 			})
-		})
-	}, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
-			renderSpeed()
-			ui.Divider()
-			renderTotal()
-			ui.Divider()
-			renderFakeIP()
-			ui.Divider()
-			renderConns()
 		})
 	})
 }

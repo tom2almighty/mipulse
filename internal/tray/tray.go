@@ -160,6 +160,7 @@ func New(initial RenderState, h Handlers) (*Controller, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.SetAccessibilityLabel(c.curTooltip)
 	c.tray = t
 
 	if runtime.GOOS != "linux" {
@@ -240,6 +241,7 @@ func (c *Controller) Update(s RenderState) {
 	}
 	if updateTip {
 		c.tray.SetToolTip(nextTip)
+		c.tray.SetAccessibilityLabel(nextTip)
 	}
 	if updateMenu && runtime.GOOS == "linux" {
 		c.tray.SetMenu(rebuiltMenu)

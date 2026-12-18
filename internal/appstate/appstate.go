@@ -4,6 +4,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tom2almighty/mipulse/internal/collector"
 	"github.com/tom2almighty/mipulse/internal/config"
@@ -15,8 +16,9 @@ import (
 )
 
 type ToastMessage struct {
-	Text    string
-	IsError bool
+	Text      string
+	IsError   bool
+	CreatedAt time.Time
 }
 
 type AppState struct {
@@ -88,15 +90,22 @@ func Bootstrap() (*AppState, error) {
 	}, nil
 }
 
+const toastTTL = 8 * time.Second
+
 func (a *AppState) NotifyOK(msg string) {
-	a.toastMu.Lock()
-	a.toasts = append(a.toasts, ToastMessage{Text: msg, IsError: false})
-	a.toastMu.Unlock()
+	a.pushToast(ToastMessage{Text: msg, IsError: false, CreatedAt: time.Now()})
 }
 
 func (a *AppState) NotifyErr(msg string) {
+	a.pushToast(ToastMessage{Text: msg, IsError: true, CreatedAt: time.Now()})
+}
+
+func (a *AppState) pushToast(m ToastMessage) {
 	a.toastMu.Lock()
-	a.toasts = append(a.toasts, ToastMessage{Text: msg, IsError: true})
+	a.toasts = append(a.toasts, m)
+	if len(a.toasts) > 12 {
+		a.toasts = a.toasts[len(a.toasts)-12:]
+	}
 	a.toastMu.Unlock()
 }
 
@@ -106,7 +115,19 @@ func (a *AppState) DrainNotifications() []ToastMessage {
 	if len(a.toasts) == 0 {
 		return nil
 	}
-	out := a.toasts
+	cutoff := time.Now().Add(-toastTTL)
+	out := make([]ToastMessage, 0, len(a.toasts))
+	for _, m := range a.toasts {
+		if m.CreatedAt.IsZero() || m.CreatedAt.After(cutoff) {
+			out = append(out, m)
+		}
+	}
 	a.toasts = nil
 	return out
+}
+
+func (a *AppState) ClearNotifications() {
+	a.toastMu.Lock()
+	a.toasts = nil
+	a.toastMu.Unlock()
 }

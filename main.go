@@ -57,6 +57,7 @@ func main() {
 
 	mode := parseLaunchMode(os.Args[1:])
 	cfg := app.Core.Config()
+	theme.EnsurePlatformFonts()
 	theme.SyncSource(cfg.Ui.Theme)
 
 	mygo.App.SetName(config.AppName)
@@ -108,6 +109,9 @@ func main() {
 			return
 		}
 
+		// Discard any notifications queued while the window was closed so opening the window never replays stale tray toasts.
+		app.ClearNotifications()
+
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:          config.AppName,
 			Width:          1200,
@@ -116,8 +120,6 @@ func main() {
 			MinHeight:      580,
 			TitleBarStyle:  mygo.TitleBarHidden,
 			TitleBarHeight: 44,
-			Transparent:    true,
-			Vibrancy:       mygo.VibrancyMica,
 			Content:        ui.View(uiState.Render),
 		})
 		if runtime.GOOS != "darwin" {
@@ -126,6 +128,12 @@ func main() {
 			}
 		}
 		uiState.SetWindow(win)
+		win.OnClose(func(ev *mygo.CloseEvent) {
+			if ev.Quitting {
+				return
+			}
+			// Let window close naturally; OnClosed handles entering tray idle or quitting.
+		})
 		win.OnClosed(func() {
 			uiState.SetWindow(nil)
 			c := app.Core.Config()
@@ -166,6 +174,19 @@ func main() {
 		if mode == launchAutostart {
 			attempts = 6
 		}
+		notifyIfVisible := func(isErr bool, msg string) {
+			w := uiState.Window()
+			if w == nil || w.IsDestroyed() {
+				return
+			}
+			if isErr {
+				app.NotifyErr(msg)
+			} else {
+				app.NotifyOK(msg)
+			}
+			uiState.Invalidate()
+		}
+
 		handlers := tray.Handlers{
 			OnOpenWindow: func() {
 				mygo.RunOnMain(openMainWindow)
@@ -173,75 +194,68 @@ func main() {
 			OnStartCore: func() {
 				go func() {
 					if err := app.Core.StartCore(); err != nil {
-						app.NotifyErr(err.Error())
+						notifyIfVisible(true, err.Error())
 					} else {
-						app.NotifyOK(uiState.T("toast.core_started"))
+						notifyIfVisible(false, uiState.T("toast.core_started"))
 					}
-					uiState.Invalidate()
 				}()
 			},
 			OnRestartCore: func() {
 				go func() {
 					if err := app.Core.RestartCore(); err != nil {
-						app.NotifyErr(err.Error())
+						notifyIfVisible(true, err.Error())
 					} else {
-						app.NotifyOK(uiState.T("toast.core_restarted"))
+						notifyIfVisible(false, uiState.T("toast.core_restarted"))
 					}
-					uiState.Invalidate()
 				}()
 			},
 			OnStopCore: func() {
 				go func() {
 					if err := app.Core.StopCore(true); err != nil {
-						app.NotifyErr(err.Error())
+						notifyIfVisible(true, err.Error())
 					} else {
-						app.NotifyOK(uiState.T("toast.core_stopped"))
+						notifyIfVisible(false, uiState.T("toast.core_stopped"))
 					}
-					uiState.Invalidate()
 				}()
 			},
 			OnToggleSystemProxy: func() {
 				go func() {
 					on, err := app.Core.ToggleSystemProxy()
 					if err != nil {
-						app.NotifyErr(err.Error())
+						notifyIfVisible(true, err.Error())
 					} else if on {
-						app.NotifyOK(uiState.T("toast.proxy_enabled"))
+						notifyIfVisible(false, uiState.T("toast.proxy_enabled"))
 					} else {
-						app.NotifyOK(uiState.T("toast.proxy_disabled"))
+						notifyIfVisible(false, uiState.T("toast.proxy_disabled"))
 					}
-					uiState.Invalidate()
 				}()
 			},
 			OnToggleTun: func() {
 				go func() {
 					on, err := app.Core.ToggleTun()
 					if err != nil {
-						app.NotifyErr(err.Error())
+						notifyIfVisible(true, err.Error())
 					} else if on {
-						app.NotifyOK(uiState.T("toast.tun_enabled"))
+						notifyIfVisible(false, uiState.T("toast.tun_enabled"))
 					} else {
-						app.NotifyOK(uiState.T("toast.tun_disabled"))
+						notifyIfVisible(false, uiState.T("toast.tun_disabled"))
 					}
-					uiState.Invalidate()
 				}()
 			},
 			OnSwitchProfile: func(name string) {
 				go func() {
 					if err := app.Core.SwitchProfile(name); err != nil {
-						app.NotifyErr(err.Error())
+						notifyIfVisible(true, err.Error())
 					} else {
-						app.NotifyOK(uiState.T("toast.switched_profile", "name", name))
+						notifyIfVisible(false, uiState.T("toast.switched_profile", "name", name))
 					}
-					uiState.Invalidate()
 				}()
 			},
 			OnCopyProxyEnv: func(shell string) {
 				host, port := app.Core.EffectiveProxyHostPort()
 				snippet := platform.ProxyEnvSnippet(shell, host, port)
 				mygo.Clipboard.WriteText(snippet)
-				app.NotifyOK(uiState.T("toast.copied_proxy_env", "shell", shell))
-				uiState.Invalidate()
+				notifyIfVisible(false, uiState.T("toast.copied_proxy_env", "shell", shell))
 			},
 			OnOpenYAML: func() {
 				uiState.OpenActiveYAML()

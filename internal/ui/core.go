@@ -18,7 +18,7 @@ import (
 	"github.com/tom2almighty/mipulse/internal/theme"
 )
 
-func (u *AppUI) renderCorePage(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderCorePage(isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().
 		Style(
 			s.Width(s.Fill),
@@ -34,28 +34,27 @@ func (u *AppUI) renderCorePage(palMemo *ui.Memo[theme.Palette], isCompactMemo *u
 		Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(820), s.Gap(20)).Children(func() {
-					u.renderCoreRuntimeSection(palMemo, isCompactMemo)
-					u.renderProfilesSection(palMemo, isCompactMemo)
+					u.renderCoreRuntimeSection(isCompactMemo)
+					u.renderProfilesSection(isCompactMemo)
 				})
 			})
 		})
 }
 
-func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderCoreRuntimeSection(isCompactMemo *ui.Memo[bool]) {
 	c := ui.Current()
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Text(func() string { u.UIRev.Get(); return u.T("nav.local_core") }).
-			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+			Style(s.FontSize(theme.TextSM), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
 				// 1. Status summary row (subscribes to FastRev + UIRev)
 				ui.Dynamic(func() {
 					u.FastRev.Get()
 					u.UIRev.Get()
-					pal := palMemo.Get()
 					cfg := u.App.Core.Config()
 					snap := u.CoreSnap
 
@@ -73,7 +72,7 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 					}
 					portStr := mihomo.FormatPort(snap.ProxyPort)
 
-					dotCol := pal.TextDim
+					dotCol := u.pal().TextDim
 					statusLabel := u.T("common.stopped")
 					if snap.Running {
 						dotCol = s.Palette.Success
@@ -84,14 +83,14 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 						statusDot(dotCol)
 						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-								ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+								ui.Text(title).Style(s.FontSize(theme.TextBase), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 								inlineTag(statusLabel, dotCol, s.Palette.Surface)
 								if cfg.Core.ActiveProfile != "" {
 									inlineTag(cfg.Core.ActiveProfile, s.Palette.Accent, s.Palette.Accent.Alpha(0.12))
 								}
 							})
 							ui.Textf("PID %s · %s · Port %s", pidStr, epStr, portStr).
-								Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
+								Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
 						})
 					})
 				})
@@ -137,24 +136,14 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 						ui.Dynamic(func() {
 							u.UIRev.Get()
 							open := u.SysProxyDrawerOpen.Get()
-							flatBtn(nil, u.T("core.sys_proxy_customize"), open, false).OnClick(func() {
+							u.flatBtn(nil, u.T("core.sys_proxy_customize"), open, false).OnClick(func() {
 								u.SysProxyDrawerOpen.Set(!u.SysProxyDrawerOpen.Peek())
 							})
 						})
 						ui.Switch(u.SysProxySwitch, "").
 							Label(func() string { u.UIRev.Get(); return u.T("core.system_proxy") }).
 							OnChange(func() {
-								go func() {
-									res, err := u.App.Core.ToggleSystemProxy()
-									if err != nil {
-										u.App.NotifyErr(err.Error())
-									} else if res {
-										u.App.NotifyOK(u.T("toast.proxy_enabled"))
-									} else {
-										u.App.NotifyOK(u.T("toast.proxy_disabled"))
-									}
-									u.Invalidate()
-								}()
+								u.toggleSystemProxyAction()
 							})
 					})
 
@@ -166,13 +155,17 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 								ui.Spacer()
 								ui.Dynamic(func() {
 									u.UIRev.Get()
-									pal := palMemo.Get()
-									flatSegmented(pal, u.SysProxyUseCustom, func(idx int) {
+									u.flatSegmented(u.SysProxyUseCustom, func(idx int) {
 										u.SysProxyUseCustom = idx
 										u.bumpUI()
 										if idx == 0 {
 											next := u.App.Core.Config()
 											next.SystemProxy.UseCustom = false
+											if u.PreviewMode {
+												_ = u.App.Core.SaveConfig(next)
+												u.App.NotifyOK(u.T("toast.saved_sys_proxy"))
+												return
+											}
 											go func() {
 												if err := u.App.Core.ApplySystemProxyConfig(next.SystemProxy); err != nil {
 													u.App.NotifyErr(err.Error())
@@ -331,17 +324,7 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 					ui.Switch(u.TunSwitch, "").
 						Label(func() string { u.UIRev.Get(); return u.T("core.tun_mode") }).
 						OnChange(func() {
-							go func() {
-								res, err := u.App.Core.ToggleTun()
-								if err != nil {
-									u.App.NotifyErr(err.Error())
-								} else if res {
-									u.App.NotifyOK(u.T("toast.tun_enabled"))
-								} else {
-									u.App.NotifyOK(u.T("toast.tun_disabled"))
-								}
-								u.Invalidate()
-							}()
+							u.toggleTunAction()
 						})
 				})
 
@@ -354,13 +337,13 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 						u.UIRev.Get()
 						return u.HasWebUI()
 					}, func() {
-						flatBtn(IconExternalLink, u.T("core.open_webui"), false, false).OnClick(func() {
+						u.flatBtn(IconExternalLink, u.T("core.open_webui"), false, false).OnClick(func() {
 							u.OpenExternalWebUI()
 						})
 					})
 					ui.Dynamic(func() {
 						u.UIRev.Get()
-						flatBtn(IconFileCode, u.T("core.open_yaml"), false, false).OnClick(func() {
+						u.flatBtn(IconFileCode, u.T("core.open_yaml"), false, false).OnClick(func() {
 							u.OpenActiveYAML()
 						})
 					})
@@ -404,6 +387,7 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 						u.ProxyEnvPopoverOpen.Set(!u.ProxyEnvPopoverOpen.Peek())
 					})
 					ui.Popover(envBtn, u.ProxyEnvPopoverOpen, func(panel ui.Element) {
+						panel.Style(s.Background(func() s.Color { return u.pal().PopoverBg }), s.BorderColor(s.Palette.BorderStrong), s.Shadow(theme.ShadowMD))
 						ui.Column().Style(s.Width(164), s.Padding(6), s.Gap(4)).Children(func() {
 							for _, item := range []struct {
 								shell string
@@ -431,7 +415,7 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 					ui.Dynamic(func() {
 						u.UIRev.Get()
 						open := u.CoreSettingsOpen.Get()
-						flatBtn(IconSettings, u.T("core.settings_toggle"), open, false).OnClick(func() {
+						u.flatBtn(IconSettings, u.T("core.settings_toggle"), open, false).OnClick(func() {
 							u.CoreSettingsOpen.Set(!u.CoreSettingsOpen.Peek())
 						})
 					})
@@ -449,7 +433,7 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 								Style(s.Grow(1), s.MinWidth(0)).
 								Label(func() string { u.UIRev.Get(); return u.T("core.binary_path") })
 
-							flatBtn(IconFolderOpen, u.T("core.browse"), false, false).OnClick(func() {
+							u.flatBtn(IconFolderOpen, u.T("core.browse"), false, false).OnClick(func() {
 								win := u.Window()
 								title := u.T("pick.core_binary_prompt")
 								go func() {
@@ -536,13 +520,13 @@ func (u *AppUI) renderCoreRuntimeSection(palMemo *ui.Memo[theme.Palette], isComp
 	})
 }
 
-func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderProfilesSection(isCompactMemo *ui.Memo[bool]) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		ui.Text(func() string { u.UIRev.Get(); return u.T("profile.title") }).
-			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+			Style(s.FontSize(theme.TextSM), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 			Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center)).Children(func() {
 					ui.Dynamic(func() {
@@ -555,7 +539,7 @@ func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompact
 								lbl = u.T("common.cancel")
 								icon = IconClose
 							}
-							flatBtn(icon, lbl, open, false).OnClick(func() {
+							u.flatBtn(icon, lbl, open, false).OnClick(func() {
 								u.AddProfileOpen.Set(!u.AddProfileOpen.Peek())
 							})
 						})
@@ -567,11 +551,10 @@ func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompact
 					ui.Divider()
 					ui.Column().Style(s.Width(s.Fill), s.Background(s.Palette.Surface), s.Padding(12, 14), s.Gap(8)).Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Text(func() string { u.UIRev.Get(); return u.T("profile.type_label") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							ui.Text(func() string { u.UIRev.Get(); return u.T("profile.type_label") }).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
 							ui.Dynamic(func() {
 								u.UIRev.Get()
-								pal := palMemo.Get()
-								flatSegmented(pal, u.AddProfileKind, func(idx int) {
+								u.flatSegmented(u.AddProfileKind, func(idx int) {
 									u.AddProfileKind = idx
 									u.bumpUI()
 								}, u.T("profile.local"), u.T("profile.url"))
@@ -599,7 +582,7 @@ func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompact
 								u.UIRev.Get()
 								return u.AddProfileKind == 0
 							}, func() {
-								flatBtn(IconFolderOpen, u.T("core.browse"), false, false).OnClick(func() {
+								u.flatBtn(IconFolderOpen, u.T("core.browse"), false, false).OnClick(func() {
 									win := u.Window()
 									title := u.T("pick.yaml_prompt")
 									go func() {
@@ -659,10 +642,9 @@ func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompact
 
 				ui.Divider()
 
-				// Profiles list
+				// Profiles list (subscribes to UIRev only, not FastRev)
 				ui.Dynamic(func() {
 					u.UIRev.Get()
-					u.FastRev.Get()
 					cfg := u.App.Core.Config()
 					names := cfg.SortedProfileNames()
 
@@ -710,7 +692,7 @@ func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompact
 										}()
 									})
 								}
-								iconBtn(IconTrash, 28, false, s.Palette.Danger, u.T("common.delete")).OnClick(func() {
+								u.iconBtn(IconTrash, theme.ControlMD, false, s.Palette.Danger, u.T("common.delete")).OnClick(func() {
 									next := u.App.Core.Config()
 									delete(next.Profiles, profileName)
 									if next.Core.ActiveProfile == profileName {
@@ -727,7 +709,7 @@ func (u *AppUI) renderProfilesSection(palMemo *ui.Memo[theme.Palette], isCompact
 	})
 }
 
-func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderBackendsPage(isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().
 		Style(
 			s.Width(s.Fill),
@@ -745,10 +727,10 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(820), s.Gap(16)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						ui.Text(func() string { u.UIRev.Get(); return u.T("backend.title") }).
-							Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+							Style(s.FontSize(theme.TextSM), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
 
 						ui.Column().
-							Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+							Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Overflow(s.Clip)).
 							Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center)).Children(func() {
 									ui.Dynamic(func() {
@@ -761,7 +743,7 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 												lbl = u.T("common.cancel")
 												icon = IconClose
 											}
-											flatBtn(icon, lbl, open, false).OnClick(func() {
+											u.flatBtn(icon, lbl, open, false).OnClick(func() {
 												u.AddBackendOpen.Set(!u.AddBackendOpen.Peek())
 											})
 										})
@@ -821,12 +803,10 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 
 								ui.Divider()
 
-								// Backend list
+								// Backend list (rebuilds on DataRev/UIRev only; live speed/status subscribe locally to FastRev)
 								ui.Dynamic(func() {
 									u.DataRev.Get()
-									u.FastRev.Get()
 									u.UIRev.Get()
-									pal := palMemo.Get()
 									isCompact := isCompactMemo.Get()
 
 									if len(u.BackendsCache) == 0 {
@@ -834,9 +814,13 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 										return
 									}
 
-									statusByID := make(map[int64]int)
-									for i, st := range u.BackendStatuses {
-										statusByID[st.BackendID] = i
+									findStatus := func(id int64) (int, bool) {
+										for i, st := range u.BackendStatuses {
+											if st.BackendID == id {
+												return i, true
+											}
+										}
+										return -1, false
 									}
 
 									ui.Column().Style(s.Width(s.Fill)).Children(func() {
@@ -845,41 +829,80 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 												ui.Divider()
 											}
 											rec := b
-											idx, hasSt := statusByID[rec.ID]
-											connected := hasSt && u.BackendStatuses[idx].Connected
-											dotCol := pal.TextDim
-											if connected {
-												dotCol = s.Palette.Success
-											}
-											sub := rec.URL
-											if hasSt && u.BackendStatuses[idx].MihomoVersion != "" {
-												sub += " · " + u.BackendStatuses[idx].MihomoVersion
-											}
 											isSelected := u.SelectedBackendID != nil && *u.SelectedBackendID == rec.ID
 
 											ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(10), s.Align(s.Center)).Children(func() {
-												statusDot(dotCol)
+												ui.Box().Style(
+													s.Width(6.5),
+													s.Height(6.5),
+													s.Radius(4),
+													s.NoShrink(true),
+													s.Background(func() s.Color {
+														u.FastRev.Get()
+														if idx, ok := findStatus(rec.ID); ok && u.BackendStatuses[idx].Connected {
+															return s.Palette.Success
+														}
+														return u.pal().TextDim
+													}),
+												)
 												ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 													ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-														ui.Text(rec.Name).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+														ui.Text(rec.Name).Style(s.FontSize(theme.TextBase), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 														if rec.IsManaged {
 															inlineTag(u.T("common.managed_core_badge"), s.Palette.Success, s.Palette.Success.Alpha(0.14))
 														}
-														if connected {
-															tr := strings.ToUpper(u.BackendStatuses[idx].Transport)
-															inlineTag(tr, s.Palette.TextMuted, s.Palette.Surface)
-														}
+														ui.Show(func() bool {
+															u.FastRev.Get()
+															idx, ok := findStatus(rec.ID)
+															return ok && u.BackendStatuses[idx].Connected && u.BackendStatuses[idx].Transport != ""
+														}, func() {
+															ui.Row().
+																Style(s.Height(20), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(s.Palette.Surface), s.Radius(theme.RadiusSM)).
+																Children(func() {
+																	ui.Text(func() string {
+																		u.FastRev.Get()
+																		if idx, ok := findStatus(rec.ID); ok {
+																			return strings.ToUpper(u.BackendStatuses[idx].Transport)
+																		}
+																		return ""
+																	}).Style(s.FontSize(theme.TextXS), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+																})
+														})
 													})
-													ui.Text(sub).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
+													ui.Text(func() string {
+														u.FastRev.Get()
+														sub := rec.URL
+														if idx, ok := findStatus(rec.ID); ok && u.BackendStatuses[idx].MihomoVersion != "" {
+															sub += " · " + u.BackendStatuses[idx].MihomoVersion
+														}
+														return sub
+													}).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("..."))
 												})
 
-												if !isCompact && connected {
-													st := u.BackendStatuses[idx]
-													ui.Column().Style(s.Align(s.End), s.Gap(1), s.NoShrink(true)).Children(func() {
-														ui.Text("↓ "+format.FormatSpeed(st.DownloadSpeed)+" ↑ "+format.FormatSpeed(st.UploadSpeed)).
-															Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
-														ui.Textf("%d %s", st.ActiveConnections, u.T("overview.kpi_active_connections")).
-															Style(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+												if !isCompact {
+													ui.Show(func() bool {
+														u.FastRev.Get()
+														idx, ok := findStatus(rec.ID)
+														return ok && u.BackendStatuses[idx].Connected
+													}, func() {
+														ui.Column().Style(s.Align(s.End), s.Gap(1), s.NoShrink(true)).Children(func() {
+															ui.Text(func() string {
+																u.FastRev.Get()
+																if idx, ok := findStatus(rec.ID); ok {
+																	st := u.BackendStatuses[idx]
+																	return "↓ " + format.FormatSpeed(st.DownloadSpeed) + " ↑ " + format.FormatSpeed(st.UploadSpeed)
+																}
+																return ""
+															}).Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
+															ui.Text(func() string {
+																u.FastRev.Get()
+																u.UIRev.Get()
+																if idx, ok := findStatus(rec.ID); ok {
+																	return fmt.Sprintf("%d %s", u.BackendStatuses[idx].ActiveConnections, u.T("overview.kpi_active_connections"))
+																}
+																return ""
+															}).Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+														})
 													})
 												}
 
@@ -887,7 +910,7 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 												if isSelected {
 													chipLbl = u.T("backend.active_view")
 												}
-												flatBtn(nil, chipLbl, isSelected, false).OnClick(func() {
+												u.flatBtn(nil, chipLbl, isSelected, false).OnClick(func() {
 													if isSelected {
 														u.SelectedBackendID = nil
 													} else {
@@ -899,7 +922,7 @@ func (u *AppUI) renderBackendsPage(palMemo *ui.Memo[theme.Palette], isCompactMem
 												})
 
 												if !rec.IsManaged {
-													iconBtn(IconTrash, 28, false, s.Palette.Danger, u.T("common.delete")).OnClick(func() {
+													u.iconBtn(IconTrash, theme.ControlMD, false, s.Palette.Danger, u.T("common.delete")).OnClick(func() {
 														id := rec.ID
 														go func() {
 															_ = u.App.Store.DeleteBackend(id)

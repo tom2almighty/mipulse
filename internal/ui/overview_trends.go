@@ -11,7 +11,7 @@ import (
 func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(u.MainScroll).Children(func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
-			// 1. Hairline Metric Ribbon (Zero cards)
+			// 1. Subtle elevated Metric Ribbon
 			u.renderMetricRibbon(palMemo, isCompactMemo)
 
 			ui.Divider()
@@ -66,32 +66,32 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 					trendH = 195
 				}
 
-				ui.Column().Style(s.Width(s.Fill), s.Padding(18, hPad), s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(18, hPad), s.Gap(theme.Space3)).Children(func() {
 					sectionTitleRow(u.T("overview.chart_traffic_trend"), func() {
 						ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Wrap(true)).Children(func() {
 							if len(snap.Trend) > 0 {
 								ui.Textf("%s %s · %s %s", u.T("overview.chart_peak"), format.FormatBytes(peak), u.T("overview.chart_avg"), format.FormatBytes(avg)).
-									Style(s.FontSize(11.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+									Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 							}
 							if !isNarrow {
 								if u.TrendMetric != 2 {
 									ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 										statusDot(pal.Down)
-										ui.Text(u.T("common.download")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+										ui.Text(u.T("common.download")).Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 									})
 								}
 								if u.TrendMetric != 1 {
 									ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 										statusDot(pal.Up)
-										ui.Text(u.T("common.upload")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+										ui.Text(u.T("common.upload")).Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 									})
 								}
 							}
-							flatSegmented(pal, u.TrendChartType, func(idx int) {
+							u.shSegmented(u.TrendChartTypeSig, func(idx int) {
 								u.TrendChartType = idx
 								u.bumpUI()
 							}, u.T("overview.chart_type_bar"), u.T("overview.chart_type_area"))
-							flatSegmented(pal, u.TrendMetric, func(idx int) {
+							u.shSegmented(u.TrendMetricSig, func(idx int) {
 								u.TrendMetric = idx
 								u.bumpUI()
 							}, u.T("overview.metric_both"), u.T("overview.metric_download"), u.T("overview.metric_upload"))
@@ -103,11 +103,11 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 
 				ui.Divider()
 
-				// 3. Insights Split (62% Breakdown / 38% DNS Resolution, divided by 1px line)
+				// 3. Insights Split (Breakdown / DNS Resolution with subtle tonal separation)
 				renderBreakdownSection := func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(18, hPad), s.Gap(10)).Children(func() {
 						sectionTitleRow(u.T("overview.traffic_breakdown_title"), func() {
-							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
 								if u.BreakdownTab == 2 {
 									ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 										ui.Switch(u.DomainGroupingSwitch, "").
@@ -119,10 +119,10 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 												u.bumpUI()
 												u.TriggerOverviewQuery(true, isCompact)
 											})
-										ui.Text(u.T("overview.toggle_domain_grouping_short")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+										ui.Text(u.T("overview.toggle_domain_grouping_short")).Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 									})
 								}
-								flatBtn(IconArrowRight, u.T("overview.view_full_ranking"), false, false).OnClick(func() {
+								u.shBtn(BtnSecondary, IconArrowRight, u.T("overview.view_full_ranking")).OnClick(func() {
 									switch u.BreakdownTab {
 									case 1:
 										u.AnalyticsDimIdx = 0
@@ -131,17 +131,22 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 									default:
 										u.AnalyticsDimIdx = 2
 									}
+									u.AnalyticsDimSig.Set(u.AnalyticsDimIdx)
 									u.navigateTo(PageExplorer)
 									u.TriggerOverviewQuery(true, isCompact)
 								})
 							})
 						})
 
-						flatTabs(u.BreakdownTab, func(idx int) {
+						u.shTabs(u.BreakdownTabSig, false, func(idx int) {
 							u.BreakdownTab = idx
 							u.bumpUI()
 							u.TriggerOverviewQuery(true, isCompact)
-						}, u.T("overview.chart_top_outbounds"), u.T("overview.chart_top_processes"), u.T("overview.chart_top_hosts"))
+						},
+							TabItem{Label: u.T("overview.chart_top_outbounds")},
+							TabItem{Label: u.T("overview.chart_top_processes")},
+							TabItem{Label: u.T("overview.chart_top_hosts")},
+						)
 
 						if len(snap.BreakdownRows) == 0 {
 							emptyState(IconLayers, u.T("common.no_data"), "")
@@ -184,7 +189,8 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 										default:
 											u.AnalyticsDimIdx = 2
 										}
-										u.SelectedEntity = rowLabel
+										u.AnalyticsDimSig.Set(u.AnalyticsDimIdx)
+										u.setSelectedEntity(rowLabel)
 										u.navigateTo(PageExplorer)
 										u.TriggerOverviewQuery(true, isCompact)
 									})
@@ -199,7 +205,7 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 					if isNarrow {
 						donutSize = 112
 					}
-					ui.Column().Style(s.Width(s.Fill), s.Padding(18, hPad), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.InspectorBg), s.Padding(18, hPad), s.Gap(theme.Space3)).Children(func() {
 						sectionTitleRow(u.T("overview.chart_dns_breakdown"), nil)
 						renderDNSDonut(pal, u, snap.DNSRows, snap.Overview.FakeIPRatio, donutSize)
 					})

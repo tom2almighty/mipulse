@@ -293,13 +293,13 @@ func renderTrendChart(
 			chart.Anchor(xs[idx], 1, hAlign, style.Start, func() {
 				ui.Column().
 					Style(
-						style.Background(style.Palette.Surface),
+						style.Background(p.PopoverBg),
 						style.BorderWidth(1),
-						style.BorderColor(style.Palette.Border),
-						style.Radius(6),
+						style.BorderColor(style.Palette.BorderStrong),
+						style.Radius(p.Radius),
 						style.Padding(6, 10),
 						style.Gap(3),
-						style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)}),
+						style.Shadow(theme.ShadowMD),
 					).
 					Children(func() {
 						ui.Text(format.FormatTimestampTooltip(pt.Timestamp, daily)).Style(style.FontSize(11), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
@@ -579,7 +579,7 @@ func renderCompositionBar(p theme.Palette, u *AppUI, rows []storage.AggregatedRo
 	var segs []seg
 	var topSum int64
 	for i := range limit {
-		segs = append(segs, seg{label: rows[i].Label, total: rows[i].Total, color: p.Chart[i%len(p.Chart)]})
+		segs = append(segs, seg{label: rows[i].Label, total: rows[i].Total, color: p.ChartColor(i)})
 		topSum += rows[i].Total
 	}
 	if grand > topSum {
@@ -758,7 +758,7 @@ func renderFlowSankey(p theme.Palette, u *AppUI, edges []storage.FlowEdge, heigh
 						h = 10
 					}
 				}
-				col := p.Chart[(i+paletteOffset)%len(p.Chart)]
+				col := p.ChartColor(i + paletteOffset)
 				if name == othersName {
 					col = p.Others
 				}
@@ -892,6 +892,7 @@ func renderFlowSankey(p theme.Palette, u *AppUI, edges []storage.FlowEdge, heigh
 		}
 
 		// Paint node bars and outer labels.
+		fontAttr := style.Font(p.UI.Font)
 		drawSide := func(boxes []nodeBox, x float32, isLeft bool, sideID int) {
 			for i, nb := range boxes {
 				col := nb.color
@@ -909,39 +910,39 @@ func renderFlowSankey(p theme.Palette, u *AppUI, edges []storage.FlowEdge, heigh
 				subText := format.FormatBytes(nb.bytes)
 				if isLeft {
 					if twoLine {
-						nameTxt := truncateTextToWidth(painter, lblText, labelW, 11, 600)
-						tw := painter.ShapeText(nameTxt, style.Of(style.FontSize(11), style.FontWeight(600)), 0).Width
+						nameTxt := truncateTextToWidth(painter, lblText, p.UI.Font, labelW, 11, 600)
+						tw := painter.ShapeText(nameTxt, style.Of(fontAttr, style.FontSize(11), style.FontWeight(600)), 0).Width
 						tx := leftX - 8 - tw
-						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(11), style.FontWeight(600), style.TextColor(p.UI.Text))})
-						sw := painter.ShapeText(subText, style.FontSize(10), 0).Width
-						painter.RichText(leftX-8-sw, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))})
+						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Style: style.Of(fontAttr, style.FontSize(11), style.FontWeight(600), style.TextColor(style.Palette.Text))})
+						sw := painter.ShapeText(subText, style.Of(fontAttr, style.FontSize(10)), 0).Width
+						painter.RichText(leftX-8-sw, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Style: style.Of(fontAttr, style.FontSize(10), style.TextColor(style.Palette.TextMuted))})
 					} else {
-						subSpan := ui.Span{Text: " " + subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))}
-						subW := painter.ShapeText(" "+subText, style.FontSize(10), 0).Width
+						subSpan := ui.Span{Text: " " + subText, Style: style.Of(fontAttr, style.FontSize(10), style.TextColor(style.Palette.TextMuted))}
+						subW := painter.ShapeText(" "+subText, style.Of(fontAttr, style.FontSize(10)), 0).Width
 						nameMaxW := labelW - subW
 						if nameMaxW < 24 {
 							nameMaxW = 24
 						}
-						nameTxt := truncateTextToWidth(painter, lblText, nameMaxW, 10, 0)
-						nameSpan := ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.Text))}
-						tw := painter.ShapeText(nameTxt, style.FontSize(10), 0).Width + subW
+						nameTxt := truncateTextToWidth(painter, lblText, p.UI.Font, nameMaxW, 10, 0)
+						nameSpan := ui.Span{Text: nameTxt, Style: style.Of(fontAttr, style.FontSize(10), style.TextColor(style.Palette.Text))}
+						tw := painter.ShapeText(nameTxt, style.Of(fontAttr, style.FontSize(10)), 0).Width + subW
 						painter.RichText(leftX-8-tw, nb.y+nb.h/2-6, 0, nameSpan, subSpan)
 					}
 				} else {
 					tx := rightX + nodeW + 8
 					if twoLine {
-						nameTxt := truncateTextToWidth(painter, lblText, labelW, 11, 600)
-						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(11), style.FontWeight(600), style.TextColor(p.UI.Text))})
-						painter.RichText(tx, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))})
+						nameTxt := truncateTextToWidth(painter, lblText, p.UI.Font, labelW, 11, 600)
+						painter.RichText(tx, nb.y+nb.h/2-12, 0, ui.Span{Text: nameTxt, Style: style.Of(fontAttr, style.FontSize(11), style.FontWeight(600), style.TextColor(style.Palette.Text))})
+						painter.RichText(tx, nb.y+nb.h/2+1, 0, ui.Span{Text: subText, Style: style.Of(fontAttr, style.FontSize(10), style.TextColor(style.Palette.TextMuted))})
 					} else {
-						subSpan := ui.Span{Text: " " + subText, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.TextMuted))}
-						subW := painter.ShapeText(" "+subText, style.FontSize(10), 0).Width
+						subSpan := ui.Span{Text: " " + subText, Style: style.Of(fontAttr, style.FontSize(10), style.TextColor(style.Palette.TextMuted))}
+						subW := painter.ShapeText(" "+subText, style.Of(fontAttr, style.FontSize(10)), 0).Width
 						nameMaxW := labelW - subW
 						if nameMaxW < 24 {
 							nameMaxW = 24
 						}
-						nameTxt := truncateTextToWidth(painter, lblText, nameMaxW, 10, 0)
-						nameSpan := ui.Span{Text: nameTxt, Style: style.Of(style.FontSize(10), style.TextColor(p.UI.Text))}
+						nameTxt := truncateTextToWidth(painter, lblText, p.UI.Font, nameMaxW, 10, 0)
+						nameSpan := ui.Span{Text: nameTxt, Style: style.Of(fontAttr, style.FontSize(10), style.TextColor(style.Palette.Text))}
 						painter.RichText(tx, nb.y+nb.h/2-6, 0, nameSpan, subSpan)
 					}
 				}
@@ -971,20 +972,55 @@ func renderFlowSankey(p theme.Palette, u *AppUI, edges []storage.FlowEdge, heigh
 	})
 }
 
-func truncateTextToWidth(painter *ui.Painter, text string, maxW, size float32, weight int) string {
+func isRegionalIndicator(r rune) bool {
+	return r >= 0x1F1E6 && r <= 0x1F1FF
+}
+
+// safeClusterEnds returns valid rune-slice end indices that never bisect
+// regional-indicator flag pairs, variation selectors, ZWJ sequences, or tag flags.
+func safeClusterEnds(runes []rune) []int {
+	var ends []int
+	n := len(runes)
+	i := 0
+	for i < n {
+		r := runes[i]
+		if isRegionalIndicator(r) && i+1 < n && isRegionalIndicator(runes[i+1]) {
+			i += 2
+		} else {
+			i++
+		}
+		for i < n {
+			next := runes[i]
+			if next == 0xFE0F || next == 0xFE0E || (next >= 0xE0020 && next <= 0xE007F) {
+				i++
+				continue
+			}
+			if next == 0x200D && i+1 < n {
+				i += 2
+				continue
+			}
+			break
+		}
+		ends = append(ends, i)
+	}
+	return ends
+}
+
+func truncateTextToWidth(painter *ui.Painter, text, fontFamily string, maxW, size float32, weight int) string {
 	if maxW <= 0 || text == "" {
 		return text
 	}
-	st := style.Of(style.FontSize(size), style.FontWeight(style.Weight(weight)))
+	st := style.Of(style.Font(fontFamily), style.FontSize(size), style.FontWeight(style.Weight(weight)))
 	if painter.ShapeText(text, st, 0).Width <= maxW {
 		return text
 	}
 	runes := []rune(text)
-	lo, hi := 0, len(runes)
+	ends := safeClusterEnds(runes)
+	lo, hi := 0, len(ends)-1
 	best := "..."
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		cand := string(runes[:mid]) + "..."
+		cand := string(runes[:ends[mid]]) + "..."
 		if painter.ShapeText(cand, st, 0).Width <= maxW {
 			best = cand
 			lo = mid + 1

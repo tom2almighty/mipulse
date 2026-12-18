@@ -6,23 +6,62 @@ import (
 	"github.com/tom2almighty/mipulse/internal/theme"
 )
 
-func flatSection(title, footer string, fn func()) {
+// TabItem defines a single tab entry with an optional tabular count badge.
+type TabItem struct {
+	Label string
+	Badge string
+}
+
+// BtnVariant enumerates the unified button styles.
+type BtnVariant uint8
+
+const (
+	BtnSecondary BtnVariant = iota
+	BtnPrimary
+	BtnActive
+	BtnGhost
+	BtnDanger
+)
+
+func (u *AppUI) flatSection(title, footer string, fn func()) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 		if title != "" {
-			ui.Text(title).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+			ui.Text(title).Style(
+				s.FontSize(theme.TextSM),
+				s.FontWeight(600),
+				s.TextColor(s.Palette.TextMuted),
+				s.Padding(0, 2),
+			)
 		}
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6)).
+			Style(
+				s.Width(s.Fill),
+				s.Background(func() s.Color { return u.pal().CardBg }),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+				s.Radius(func() float32 { return u.pal().RadiusLG }),
+				s.Overflow(s.Clip),
+			).
 			Children(fn)
 		if footer != "" {
-			ui.Text(footer).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+			ui.Text(footer).Style(
+				s.FontSize(theme.TextXS),
+				s.TextColor(s.Palette.TextMuted),
+				s.Padding(0, 2),
+			)
 		}
 	})
 }
 
 func sectionTitleRow(title string, trailing func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-		ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space2), s.NoShrink(true)).Children(func() {
+		ui.Text(title).Style(
+			s.FontSize(theme.TextBase),
+			s.FontWeight(600),
+			s.TextColor(s.Palette.Text),
+			s.SingleLine(true),
+			s.Ellipsis("..."),
+		)
 		ui.Spacer()
 		if trailing != nil {
 			trailing()
@@ -30,140 +69,344 @@ func sectionTitleRow(title string, trailing func()) {
 	})
 }
 
-func flatTabs(selected int, onSelect func(int), labels ...string) {
-	bar := ui.Row().Style(s.Width(s.Fill), s.Height(34), s.Gap(4), s.Align(s.Center), s.NoShrink(true))
+// shTabs renders an accessible, keyboard-navigable underline tab strip.
+func (u *AppUI) shTabs(selected *ui.Signal[int], scrollable bool, onSelect func(int), items ...TabItem) {
+	if len(items) == 0 {
+		return
+	}
+	barAttrs := []s.Attr{
+		s.Width(s.Fill),
+		s.Height(theme.ControlLG),
+		s.Gap(2),
+		s.Align(s.Stretch),
+		s.NoShrink(true),
+	}
+	if scrollable {
+		barAttrs = append(barAttrs, s.Overflow(s.ScrollX))
+	}
+
+	bar := ui.Row().Role(ui.RoleTabList).Style(barAttrs...)
 	bar.Draw(func(painter *ui.Painter, r ui.Rect) {
 		painter.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, s.Palette.Border, 0)
 	})
+
+	selectIdx := func(next int) {
+		if next < 0 || next >= len(items) || next == selected.Peek() {
+			return
+		}
+		selected.Set(next)
+		if onSelect != nil {
+			onSelect(next)
+		}
+	}
+
 	bar.Children(func() {
-		for i, lbl := range labels {
+		for i, item := range items {
 			idx := i
-			active := selected == idx
-			fg := s.Palette.TextMuted
-			fw := s.Weight(500)
-			if active {
-				fg = s.Palette.Text
-				fw = s.Weight(600)
-			}
-			attrs := []s.Attr{
-				s.Height(34),
-				s.Padding(0, 12),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Radius(5),
-				s.Cursor(s.CursorPointer),
-				s.TextColor(fg),
-			}
-			if !active {
-				attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.65)), s.TextColor(s.Palette.Text)))
-			}
-			btn := ui.ButtonBase().Style(attrs...).Key(idx)
-			if active {
-				btn.Draw(func(painter *ui.Painter, r ui.Rect) {
-					if r.W > 12 {
-						painter.Fill(ui.Rect{X: r.X + 6, Y: r.Y + r.H - 2, W: r.W - 12, H: 2}, s.Palette.Accent, 1)
-					}
-				})
-			}
-			btn.Children(func() {
-				ui.Text(lbl).Style(s.FontSize(12.5), s.FontWeight(fw), s.NoWrap(true))
-			})
-			btn.OnClick(func() {
-				if !active && onSelect != nil {
-					onSelect(idx)
+			curItem := item
+			isActive := func() bool { return selected.Get() == idx }
+
+			btn := ui.ButtonBase().
+				Role(ui.RoleTab).
+				Checked(isActive).
+				Style(
+					s.Height(theme.ControlLG),
+					s.Padding(0, 2),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+					s.Cursor(s.CursorPointer),
+					s.Dynamic(func() s.Attr {
+						if isActive() {
+							return s.TextColor(s.Palette.Text)
+						}
+						return s.TextColor(s.Palette.TextMuted)
+					}),
+				).
+				Key(idx)
+
+			btn.Draw(func(painter *ui.Painter, r ui.Rect) {
+				if ui.Untrack(isActive) && r.W > 12 {
+					painter.Fill(ui.Rect{X: r.X + 8, Y: r.Y + r.H - 2, W: r.W - 16, H: 2}, s.Palette.Accent, 1)
 				}
+			})
+			ui.Effect(func() {
+				_ = isActive()
+				btn.Repaint()
+			})
+
+			btn.Children(func() {
+				ui.Row().
+					Style(
+						s.Height(26),
+						s.Padding(0, 10),
+						s.Margin(0, 0, 2, 0),
+						s.Gap(6),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(func() float32 { return u.pal().Radius }),
+						s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.75)), s.TextColor(s.Palette.Text)),
+						s.Pressed(s.Background(s.Palette.SurfacePressed)),
+					).
+					Children(func() {
+						ui.Text(curItem.Label).Style(
+							s.FontSize(theme.TextSM),
+							s.NoWrap(true),
+							s.Dynamic(func() s.Attr {
+								if isActive() {
+									return s.Of(s.FontWeight(600), s.TextColor(s.Palette.Text))
+								}
+								return s.Of(s.FontWeight(500), s.TextColor(s.Palette.TextMuted))
+							}),
+						)
+						if curItem.Badge != "" {
+							ui.Row().
+								Style(
+									s.Height(17),
+									s.Padding(0, 5),
+									s.Align(s.Center),
+									s.Justify(s.Center),
+									s.Radius(theme.RadiusSM),
+									s.NoShrink(true),
+									s.Dynamic(func() s.Attr {
+										if isActive() {
+											return s.Background(s.Palette.Accent.Alpha(0.16))
+										}
+										return s.Background(s.Palette.Surface)
+									}),
+								).
+								Children(func() {
+									ui.Text(curItem.Badge).Style(
+										s.FontSize(10.5),
+										s.FontWeight(600),
+										s.FontFeatures("tnum"),
+										s.NoWrap(true),
+										s.Dynamic(func() s.Attr {
+											if isActive() {
+												return s.TextColor(s.Palette.Accent)
+											}
+											return s.TextColor(s.Palette.TextMuted)
+										}),
+									)
+								})
+						}
+					})
+			})
+
+			btn.OnClick(func() {
+				selectIdx(idx)
+			})
+			btn.OnKey(func(ev ui.KeyEvent) bool {
+				switch ev.Key {
+				case ui.KeyRight:
+					selectIdx((selected.Peek() + 1) % len(items))
+					return true
+				case ui.KeyLeft:
+					selectIdx((selected.Peek() - 1 + len(items)) % len(items))
+					return true
+				case ui.KeyHome:
+					selectIdx(0)
+					return true
+				case ui.KeyEnd:
+					selectIdx(len(items) - 1)
+					return true
+				}
+				return false
 			})
 		}
 	})
 }
 
-func flatSegmented(pal theme.Palette, selected int, onSelect func(int), labels ...string) {
+// shSegmented renders a skin-aware segmented pill control with optional count badges.
+func (u *AppUI) shSegmentedItems(selected *ui.Signal[int], onSelect func(int), items ...TabItem) {
+	if len(items) == 0 {
+		return
+	}
+	selectIdx := func(next int) {
+		if next < 0 || next >= len(items) || next == selected.Peek() {
+			return
+		}
+		selected.Set(next)
+		if onSelect != nil {
+			onSelect(next)
+		}
+	}
+
 	ui.Row().
+		Role(ui.RoleRadioGroup).
 		Style(
-			s.Height(28),
-			s.Background(s.Palette.Surface),
+			s.Height(func() s.Length { return s.Px(u.pal().ControlH) }),
+			s.Background(func() s.Color { return u.pal().SegmentTrack }),
 			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border.Alpha(0.75)),
-			s.Radius(7),
-			s.Padding(2.5),
+			s.BorderColor(s.Palette.Border.Alpha(0.85)),
+			s.Radius(func() float32 { return u.pal().Radius + 1 }),
+			s.Padding(2),
 			s.Gap(2),
 			s.Align(s.Center),
 			s.NoShrink(true),
 		).
 		Children(func() {
-			for i, lbl := range labels {
+			for i, it := range items {
 				idx := i
-				active := selected == idx
-				fg := s.Palette.TextMuted
-				fw := s.Weight(500)
-				attrs := []s.Attr{
-					s.Height(23),
-					s.Padding(0, 10),
-					s.Radius(5),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Cursor(s.CursorPointer),
-				}
-				if active {
-					fg = s.Palette.Text
-					fw = s.Weight(600)
-					attrs = append(attrs,
-						s.Background(pal.SegmentThumb),
-						s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}),
-					)
-				} else {
-					attrs = append(attrs,
-						s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.7)), s.TextColor(s.Palette.Text)),
-					)
-				}
-				attrs = append(attrs, s.TextColor(fg))
+				item := it
+				isActive := func() bool { return selected.Get() == idx }
 
-				btn := ui.ButtonBase().Style(attrs...).Key(idx)
+				btn := ui.ButtonBase().
+					Role(ui.RoleRadio).
+					Checked(isActive).
+					Style(
+						s.Height(func() s.Length { return s.Px(u.pal().ControlH - 6) }),
+						s.Padding(0, 9),
+						s.Radius(func() float32 {
+							r := u.pal().Radius - 1
+							if r < 0 {
+								return 0
+							}
+							return r
+						}),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Cursor(s.CursorPointer),
+						s.BorderWidth(1),
+						s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.70)), s.TextColor(s.Palette.Text)),
+						s.Dynamic(func() s.Attr {
+							if isActive() {
+								return s.Of(
+									s.Background(u.pal().SegmentThumb),
+									s.BorderColor(s.Palette.Border.Alpha(0.85)),
+									s.Shadow(theme.ShadowSM),
+									s.TextColor(s.Palette.Text),
+								)
+							}
+							return s.Of(
+								s.Background(s.Transparent),
+								s.BorderColor(s.Transparent),
+								s.TextColor(s.Palette.TextMuted),
+							)
+						}),
+					).
+					Key(idx)
+
 				btn.Children(func() {
-					ui.Text(lbl).Style(s.FontSize(11.5), s.FontWeight(fw), s.NoWrap(true))
+					ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+						ui.Text(item.Label).Style(
+							s.FontSize(theme.TextXS),
+							s.NoWrap(true),
+							s.Dynamic(func() s.Attr {
+								if isActive() {
+									return s.FontWeight(600)
+								}
+								return s.FontWeight(500)
+							}),
+						)
+						if item.Badge != "" {
+							ui.Text(item.Badge).Style(
+								s.FontSize(10),
+								s.FontWeight(600),
+								s.FontFeatures("tnum"),
+								s.NoWrap(true),
+								s.Dynamic(func() s.Attr {
+									if isActive() {
+										return s.TextColor(s.Palette.Accent)
+									}
+									return s.TextColor(s.Palette.TextMuted)
+								}),
+							)
+						}
+					})
 				})
+
 				btn.OnClick(func() {
-					if !active && onSelect != nil {
-						onSelect(idx)
+					selectIdx(idx)
+				})
+				btn.OnKey(func(ev ui.KeyEvent) bool {
+					switch ev.Key {
+					case ui.KeyRight:
+						selectIdx((selected.Peek() + 1) % len(items))
+						return true
+					case ui.KeyLeft:
+						selectIdx((selected.Peek() - 1 + len(items)) % len(items))
+						return true
 					}
+					return false
 				})
 			}
 		})
 }
 
-func flatBtn(svg *ui.SVG, label string, active, danger bool) ui.Element {
-	base, hover, pressed, border, fg := s.Palette.Surface, s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Palette.Border, s.Palette.Text
-	if danger {
-		base = s.Palette.Danger.Alpha(0.10)
+func (u *AppUI) shSegmented(selected *ui.Signal[int], onSelect func(int), labels ...string) {
+	items := make([]TabItem, len(labels))
+	for i, lbl := range labels {
+		items[i] = TabItem{Label: lbl}
+	}
+	u.shSegmentedItems(selected, onSelect, items...)
+}
+
+func (u *AppUI) flatSegmented(selected int, onSelect func(int), labels ...string) {
+	sig := ui.NewSignal(selected)
+	u.shSegmented(sig, onSelect, labels...)
+}
+
+func (u *AppUI) shBtn(variant BtnVariant, svg *ui.SVG, label string) ui.Element {
+	var hover, pressed, border, fg s.Color
+	useCardBg := false
+	var staticBase s.Color
+
+	switch variant {
+	case BtnPrimary:
+		staticBase = s.Palette.Accent
+		hover = s.Palette.AccentHover
+		pressed = s.Palette.AccentPressed
+		border = s.Palette.Accent
+		fg = s.Palette.AccentText
+	case BtnDanger:
+		staticBase = s.Palette.Danger.Alpha(0.10)
 		hover = s.Palette.Danger.Alpha(0.18)
 		pressed = s.Palette.Danger.Alpha(0.24)
 		border = s.Palette.Danger.Alpha(0.35)
 		fg = s.Palette.Danger
-	} else if active {
-		base = s.Palette.Accent.Alpha(0.12)
+	case BtnActive:
+		staticBase = s.Palette.Accent.Alpha(0.12)
 		hover = s.Palette.Accent.Alpha(0.18)
 		pressed = s.Palette.Accent.Alpha(0.24)
 		border = s.Palette.Accent.Alpha(0.45)
 		fg = s.Palette.Accent
+	case BtnGhost:
+		staticBase = s.Transparent
+		hover = s.Palette.SurfaceHover
+		pressed = s.Palette.SurfacePressed
+		border = s.Transparent
+		fg = s.Palette.TextMuted
+	default: // BtnSecondary
+		useCardBg = true
+		hover = s.Palette.SurfaceHover
+		pressed = s.Palette.SurfacePressed
+		border = s.Palette.Border
+		fg = s.Palette.Text
+	}
+
+	bgAttr := s.Background(staticBase)
+	if useCardBg {
+		bgAttr = s.Background(func() s.Color { return u.pal().CardBg })
 	}
 
 	b := ui.ButtonBase().
 		Style(
-			s.Height(28),
+			s.Height(func() s.Length { return s.Px(u.pal().ControlH) }),
 			s.Padding(0, 10),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
-			s.Background(base),
+			bgAttr,
 			s.Hover(s.Background(hover)),
 			s.Pressed(s.Background(pressed)),
 			s.BorderWidth(1),
 			s.BorderColor(border),
-			s.Radius(6),
+			s.Radius(func() float32 { return u.pal().Radius }),
 		)
 
-	if active {
+	if variant == BtnActive {
 		b.Checked(true)
 	}
 
@@ -173,14 +416,24 @@ func flatBtn(svg *ui.SVG, label string, active, danger bool) ui.Element {
 				ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(fg), s.NoShrink(true))
 			}
 			if label != "" {
-				ui.Text(label).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(fg), s.NoWrap(true))
+				ui.Text(label).Style(s.FontSize(theme.TextSM), s.FontWeight(500), s.TextColor(fg), s.NoWrap(true))
 			}
 		})
 	})
 	return b
 }
 
-func iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Color, tooltip string) ui.Element {
+func (u *AppUI) flatBtn(svg *ui.SVG, label string, active, danger bool) ui.Element {
+	v := BtnSecondary
+	if danger {
+		v = BtnDanger
+	} else if active {
+		v = BtnActive
+	}
+	return u.shBtn(v, svg, label)
+}
+
+func (u *AppUI) iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Color, tooltip string) ui.Element {
 	base, hover, pressed, border, fg := s.Transparent, s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Transparent, s.Palette.TextMuted
 	if active {
 		base = activeColor.Alpha(0.12)
@@ -194,6 +447,7 @@ func iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Color, toolti
 		Style(
 			s.Width(size),
 			s.Height(size),
+			s.HitSlop(4),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.NoShrink(true),
@@ -203,7 +457,7 @@ func iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Color, toolti
 			s.Pressed(s.Background(pressed)),
 			s.BorderWidth(1),
 			s.BorderColor(border),
-			s.Radius(6),
+			s.Radius(func() float32 { return u.pal().Radius }),
 		)
 
 	if tooltip != "" {
@@ -219,11 +473,113 @@ func iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Color, toolti
 	return b
 }
 
+// shDialog renders a responsive, overflow-safe modal dialog styled by the active theme skin.
+func (u *AppUI) shDialog(open *ui.Signal[bool], sizeReader ui.Reader[ui.Size], maxW float32, fn func()) {
+	ui.Dialog(open, func(panel ui.Element) {
+		panel.Style(
+			s.Background(func() s.Color { return u.pal().PopoverBg }),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.BorderStrong),
+			s.Radius(func() float32 { return u.pal().RadiusLG + 2 }),
+			s.Padding(theme.Space5),
+			s.Shadow(theme.ShadowLG),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				sz := sizeReader.Get()
+				availW := sz.Width - 48
+				if availW < 280 {
+					availW = 280
+				}
+				w := maxW
+				if w > availW {
+					w = availW
+				}
+				maxH := sz.Height - 64
+				if maxH < 240 {
+					maxH = 240
+				}
+				return s.Of(s.Width(w), s.MaxWidth(w), s.MaxHeight(maxH))
+			}),
+		)
+		fn()
+	})
+}
+
 func inlineTag(label string, fg, bg s.Color) ui.Element {
 	return ui.Row().
-		Style(s.Height(19), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Background(bg), s.Radius(4)).
+		Style(
+			s.Height(20),
+			s.Padding(0, 6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.Background(bg),
+			s.Radius(theme.RadiusSM),
+		).
 		Children(func() {
-			ui.Text(label).Style(s.FontSize(10.5), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(fg), s.NoWrap(true))
+			ui.Text(label).Style(
+				s.FontSize(theme.TextXS),
+				s.FontWeight(600),
+				s.FontFeatures("tnum"),
+				s.TextColor(fg),
+				s.NoWrap(true),
+			)
+		})
+}
+
+func monoTag(label string, fg, bg s.Color, maxW float32) ui.Element {
+	attrs := []s.Attr{
+		s.Height(20),
+		s.Padding(0, 6),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.NoShrink(true),
+		s.Background(bg),
+		s.Radius(theme.RadiusSM),
+		s.Overflow(s.Clip),
+	}
+	if maxW > 0 {
+		attrs = append(attrs, s.MaxWidth(maxW))
+	}
+	return ui.Row().
+		Tooltip(label).
+		Style(attrs...).
+		Children(func() {
+			ui.Text(label).Style(
+				s.Font(theme.MonoFont),
+				s.FontSize(10.5),
+				s.FontWeight(600),
+				s.FontFeatures("tnum"),
+				s.TextColor(fg),
+				s.SingleLine(true),
+				s.Ellipsis("..."),
+			)
+		})
+}
+
+func inlineTagMax(label string, fg, bg s.Color, maxW float32) ui.Element {
+	return ui.Row().
+		Tooltip(label).
+		Style(
+			s.Height(20),
+			s.MaxWidth(maxW),
+			s.Padding(0, 6),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.Background(bg),
+			s.Radius(theme.RadiusSM),
+			s.Overflow(s.Clip),
+		).
+		Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(theme.TextXS),
+				s.FontWeight(600),
+				s.FontFeatures("tnum"),
+				s.TextColor(fg),
+				s.SingleLine(true),
+				s.Ellipsis("..."),
+			)
 		})
 }
 
@@ -232,27 +588,33 @@ func statusDot(color s.Color) ui.Element {
 }
 
 func settingRow(label, desc string, control func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Align(s.Center), s.Gap(16)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(11, 14), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(label).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+			ui.Text(label).Style(
+				s.FontSize(theme.TextBase),
+				s.FontWeight(500),
+				s.TextColor(s.Palette.Text),
+				s.SingleLine(true),
+				s.Ellipsis("..."),
+			)
 			if desc != "" {
-				ui.Text(desc).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+				ui.Text(desc).Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted))
 			}
 		})
 		if control != nil {
-			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(control)
+			ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(theme.Space2)).Children(control)
 		}
 	})
 }
 
 func emptyState(icon *ui.SVG, title, subtitle string) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(32, 16), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(32, 16), s.Align(s.Center), s.Justify(s.Center), s.Gap(theme.Space2)).Children(func() {
 		if icon != nil {
 			ui.Icon(icon).Style(s.Width(24), s.Height(24), s.TextColor(s.Palette.TextMuted.Alpha(0.50)), s.NoShrink(true))
 		}
-		ui.Text(title).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(s.Palette.Text))
+		ui.Text(title).Style(s.FontSize(theme.TextBase), s.FontWeight(600), s.TextColor(s.Palette.Text))
 		if subtitle != "" {
-			ui.Text(subtitle).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
+			ui.Text(subtitle).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
 		}
 	})
 }
@@ -269,7 +631,7 @@ func proportionalRow(
 	attrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Height(32),
-		s.Radius(6),
+		s.Radius(theme.RadiusMD),
 		s.Cursor(s.CursorPointer),
 	}
 	if active {
@@ -294,7 +656,7 @@ func proportionalRow(
 				if active {
 					alpha = 0.16
 				}
-				painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, barColor.Alpha(alpha), 6)
+				painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, barColor.Alpha(alpha), theme.RadiusMD)
 			}
 		}
 		if active {
@@ -303,20 +665,20 @@ func proportionalRow(
 	})
 
 	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10), s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
 			if rank > 0 {
-				ui.Textf("%d", rank).Style(s.Width(20), s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+				ui.Textf("%d", rank).Style(s.Width(20), s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			}
-			lblStyle := []s.Attr{s.Grow(1), s.MinWidth(0), s.FontSize(12.5), s.SingleLine(true), s.Ellipsis("...")}
+			lblStyle := []s.Attr{s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextBase), s.SingleLine(true), s.Ellipsis("...")}
 			if active {
 				lblStyle = append(lblStyle, s.FontWeight(600), s.TextColor(s.Palette.Accent))
 			} else {
 				lblStyle = append(lblStyle, s.TextColor(s.Palette.Text))
 			}
 			ui.Text(label).Style(lblStyle...)
-			ui.Text(valueText).Style(s.FontSize(12), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true))
+			ui.Text(valueText).Style(s.FontSize(theme.TextSM), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true))
 			if pctText != "" {
-				ui.Text(pctText).Style(s.Width(42), s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.End), s.NoWrap(true), s.NoShrink(true))
+				ui.Text(pctText).Style(s.Width(42), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.End), s.NoWrap(true), s.NoShrink(true))
 			}
 		})
 	})

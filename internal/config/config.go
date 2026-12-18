@@ -25,25 +25,6 @@ const (
 // AppVersion can be overridden at build time via -ldflags "-X github.com/tom2almighty/mipulse/internal/config.AppVersion=..."
 var AppVersion = "2.4.0"
 
-type UiDensity string
-
-const (
-	DensityCompact     UiDensity = "compact"
-	DensityStandard    UiDensity = "standard"
-	DensityComfortable UiDensity = "comfortable"
-)
-
-func (d UiDensity) MaxControlRadius() float32 {
-	switch d {
-	case DensityCompact:
-		return 8
-	case DensityComfortable:
-		return 12
-	default:
-		return 10
-	}
-}
-
 type LanguageSetting string
 
 const (
@@ -63,52 +44,19 @@ const (
 type ThemePreset string
 
 const (
-	PresetPulseCobalt   ThemePreset = "pulse-cobalt"
-	PresetShadcnZinc    ThemePreset = "shadcn-zinc"
-	PresetOceanSlate    ThemePreset = "ocean-slate"
-	PresetEmeraldForest ThemePreset = "emerald-forest"
-	PresetVioletDusk    ThemePreset = "violet-dusk"
-	PresetWarmAmber     ThemePreset = "warm-amber"
-	PresetCustom        ThemePreset = "custom"
+	PresetDefault       ThemePreset = "default"
+	PresetClaude        ThemePreset = "claude"
+	PresetModernMinimal ThemePreset = "modern-minimal"
+	PresetVercel        ThemePreset = "vercel"
+	PresetTwitter       ThemePreset = "twitter"
 )
 
-type RadiusPreset string
-
-const (
-	RadiusNone    RadiusPreset = "none"
-	RadiusSharp   RadiusPreset = "sharp"
-	RadiusDefault RadiusPreset = "default"
-	RadiusRounded RadiusPreset = "rounded"
-	RadiusCustom  RadiusPreset = "custom"
-)
-
-func (r RadiusPreset) ResolvePx(customPx uint8, maxControl float32) (base float32, lg float32) {
-	switch r {
-	case RadiusNone:
-		return 0, 0
-	case RadiusSharp:
-		return minFloat32(4, maxControl), 6
-	case RadiusRounded:
-		return minFloat32(10, maxControl), 14
-	case RadiusCustom:
-		raw := float32(customPx)
-		if raw > 14 {
-			raw = 14
-		}
-		if raw == 0 {
-			return 0, 0
-		}
-		return minFloat32(raw, maxControl), minFloat32(raw+4, 18)
-	default:
-		return minFloat32(6, maxControl), 10
-	}
-}
-
-func minFloat32(a, b float32) float32 {
-	if a < b {
-		return a
-	}
-	return b
+// CustomTheme stores a user-imported Shadcn / tweakcn theme (raw CSS or Registry JSON).
+type CustomTheme struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	SourceURL string `json:"source_url,omitempty"`
+	Raw       string `json:"raw"`
 }
 
 type ProfileKind string
@@ -135,10 +83,7 @@ type UiConfig struct {
 	Language         LanguageSetting `json:"language" toml:"language"`
 	Theme            ThemeSetting    `json:"theme" toml:"theme"`
 	ThemePreset      ThemePreset     `json:"theme_preset" toml:"theme_preset"`
-	CustomPrimaryHex string          `json:"custom_primary_hex" toml:"custom_primary_hex"`
-	RadiusPreset     RadiusPreset    `json:"radius_preset" toml:"radius_preset"`
-	CustomRadiusPx   uint8           `json:"custom_radius_px" toml:"custom_radius_px"`
-	UiDensity        UiDensity       `json:"ui_density" toml:"ui_density"`
+	CustomThemes     []CustomTheme   `json:"custom_themes,omitempty" toml:"custom_themes"`
 	ShadowEnabled    bool            `json:"shadow_enabled" toml:"shadow_enabled"`
 	FontFamily       string          `json:"font_family,omitempty" toml:"font_family"`
 	AutostartToTray  bool            `json:"autostart_to_tray" toml:"autostart_to_tray"`
@@ -182,11 +127,7 @@ func DefaultAppConfig() AppConfig {
 		Ui: UiConfig{
 			Language:         LangAuto,
 			Theme:            ThemeSystem,
-			ThemePreset:      PresetPulseCobalt,
-			CustomPrimaryHex: "#34619B",
-			RadiusPreset:     RadiusDefault,
-			CustomRadiusPx:   6,
-			UiDensity:        DensityStandard,
+			ThemePreset:      PresetDefault,
 			ShadowEnabled:    true,
 			AutostartToTray:  true,
 			CloseToTray:      true,
@@ -213,12 +154,6 @@ func (c *AppConfig) Normalize() {
 	}
 	c.SystemProxy.Bypass = strings.TrimSpace(c.SystemProxy.Bypass)
 
-	if c.Ui.CustomRadiusPx > 14 {
-		c.Ui.CustomRadiusPx = 14
-	}
-	if strings.TrimSpace(c.Ui.CustomPrimaryHex) == "" {
-		c.Ui.CustomPrimaryHex = "#34619B"
-	}
 	if c.Ui.Language == "" {
 		c.Ui.Language = LangAuto
 	}
@@ -226,13 +161,7 @@ func (c *AppConfig) Normalize() {
 		c.Ui.Theme = ThemeSystem
 	}
 	if c.Ui.ThemePreset == "" {
-		c.Ui.ThemePreset = PresetPulseCobalt
-	}
-	if c.Ui.RadiusPreset == "" {
-		c.Ui.RadiusPreset = RadiusDefault
-	}
-	if c.Ui.UiDensity == "" {
-		c.Ui.UiDensity = DensityStandard
+		c.Ui.ThemePreset = PresetDefault
 	}
 
 	if c.Monitor.RetentionDays < 1 {

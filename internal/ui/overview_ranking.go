@@ -37,7 +37,6 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 		ui.Dynamic(func() {
 			u.DataRev.Get()
 			u.UIRev.Get()
-			pal := palMemo.Get()
 			isCompact := isCompactMemo.Get()
 			ov := u.AnalyticsSnap.Overview
 			showGrouping := u.FlowKindIdx == 2 || u.FlowKindIdx == 3
@@ -45,7 +44,8 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 			ui.Row().
 				Style(
 					style.Width(style.Fill),
-					style.Padding(10, 20),
+					style.Padding(9, 20),
+					style.Background(u.pal().CardBg),
 					style.BorderColor(style.Palette.Border),
 					style.Gap(10),
 					style.Align(style.Center),
@@ -54,7 +54,7 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 					style.BorderWidth(0, 0, 1, 0),
 				).
 				Children(func() {
-					flatSegmented(pal, u.FlowKindIdx, func(idx int) {
+					u.shSegmented(u.FlowKindSig, func(idx int) {
 						u.FlowKindIdx = idx
 						u.bumpUI()
 						u.TriggerOverviewQuery(true, isCompact)
@@ -76,11 +76,11 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 									u.bumpUI()
 									u.TriggerOverviewQuery(true, isCompact)
 								})
-							ui.Text(u.T("overview.toggle_domain_grouping_short")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+							ui.Text(u.T("overview.toggle_domain_grouping_short")).Style(style.FontSize(theme.TextSM), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 						})
 					}
 					ui.Text(u.T("common.total")+" "+format.FormatBytes(ov.TotalBytes)).
-						Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+						Style(style.FontSize(theme.TextSM), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 				})
 		})
 
@@ -103,72 +103,68 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 
 func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		// Sub-header bar: Dimensions + Search + Metric + Scale (keeps TextInput mounted)
+		// Compact sub-header bar: Dimensions + Search + Metric + Scale toggle (keeps TextInput mounted)
 		ui.Column().
 			Style(
 				style.Width(style.Fill),
-				style.Padding(4, 20, 8, 20),
+				style.Padding(2, 20, 8, 20),
+				style.Background(func() style.Color { return palMemo.Get().CardBg }),
 				style.BorderColor(style.Palette.Border),
-				style.Gap(8),
+				style.Gap(7),
 				style.NoShrink(true),
 				style.BorderWidth(0, 0, 1, 0),
 			).
 			Children(func() {
-				ui.Dynamic(func() {
-					u.UIRev.Get()
-					isCompact := isCompactMemo.Get()
-					curDim := u.analyticsDimension()
-
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-							flatTabs(u.AnalyticsDimIdx, func(idx int) {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+						ui.DynamicOn(u.Locale, func(_ string) {
+							u.shTabs(u.AnalyticsDimSig, true, func(idx int) {
 								u.AnalyticsDimIdx = idx
-								u.SelectedEntity = ""
+								u.setSelectedEntity("")
 								u.bumpUI()
-								u.TriggerOverviewQuery(true, isCompact)
+								u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 							},
-								u.T("explorer.dim_process"),
-								u.T("explorer.dim_host"),
-								u.T("explorer.dim_outbound"),
-								u.T("explorer.dim_rule"),
-								u.T("explorer.dim_source_ip"),
-								u.T("explorer.dim_dns_mode"),
+								TabItem{Label: u.T("explorer.dim_process")},
+								TabItem{Label: u.T("explorer.dim_host")},
+								TabItem{Label: u.T("explorer.dim_outbound")},
+								TabItem{Label: u.T("explorer.dim_rule")},
+								TabItem{Label: u.T("explorer.dim_source_ip")},
+								TabItem{Label: u.T("explorer.dim_dns_mode")},
 							)
 						})
-						if curDim == storage.DimHost {
-							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-								ui.Switch(u.DomainGroupingSwitch, "").
-									Label(u.T("overview.toggle_domain_grouping_short")).
-									OnChange(func() {
-										next := u.App.Core.Config()
-										next.Monitor.DomainGroupingEnabled = u.DomainGroupingSwitch.Peek()
-										_ = u.App.Core.SaveConfig(next)
-										u.bumpUI()
-										u.TriggerOverviewQuery(true, isCompact)
-									})
-								ui.Text(u.T("overview.toggle_domain_grouping_short")).Style(style.FontSize(11.5), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
-							})
-						}
+					})
+					ui.Show(func() bool {
+						return u.AnalyticsDimSig.Get() == 1 // storage.DimHost
+					}, func() {
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							ui.Switch(u.DomainGroupingSwitch, "").
+								Label(func() string { u.UIRev.Get(); return u.T("overview.toggle_domain_grouping_short") }).
+								OnChange(func() {
+									next := u.App.Core.Config()
+									next.Monitor.DomainGroupingEnabled = u.DomainGroupingSwitch.Peek()
+									_ = u.App.Core.SaveConfig(next)
+									u.bumpUI()
+									u.TriggerOverviewQuery(true, isCompactMemo.Peek())
+								})
+							ui.Text(func() string { u.UIRev.Get(); return u.T("overview.toggle_domain_grouping_short") }).
+								Style(style.FontSize(theme.TextXS), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+						})
 					})
 				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					ui.TextInput(u.SearchQuery).
+					u.ExplorerSearchEl = ui.TextInput(u.SearchQuery).
 						Placeholder(func() string { u.UIRev.Get(); return u.T("explorer.search_placeholder") }).
 						Style(style.Width(func() style.Length {
 							if isCompactMemo.Get() {
 								return style.Px(150)
 							}
-							return style.Px(210)
+							return style.Px(220)
 						})).
 						Label(func() string { u.UIRev.Get(); return u.T("explorer.search_placeholder") })
 
-					ui.Dynamic(func() {
-						u.UIRev.Get()
-						pal := palMemo.Get()
-						isCompact := isCompactMemo.Get()
-
-						flatSegmented(pal, u.RankingMetric, func(idx int) {
+					ui.DynamicOn(u.Locale, func(_ string) {
+						u.shSegmented(u.RankingMetricSig, func(idx int) {
 							u.RankingMetric = idx
 							switch idx {
 							case 1:
@@ -179,7 +175,7 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 								u.SortBy = storage.SortTotal
 							}
 							u.bumpUI()
-							u.TriggerOverviewQuery(true, isCompact)
+							u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 						},
 							u.T("overview.metric_both"),
 							u.T("overview.metric_download"),
@@ -189,86 +185,120 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 
 					ui.Spacer()
 
+					// Compact scale toggle button instead of a second segmented bar
 					ui.Dynamic(func() {
 						u.UIRev.Get()
-						pal := palMemo.Get()
-						scaleIdx := 0
-						if u.ScaleBalanced {
-							scaleIdx = 1
+						bal := u.ScaleBalanced
+						lbl := u.T("explorer.scale_linear")
+						if bal {
+							lbl = u.T("explorer.scale_sqrt")
 						}
-						ui.Box().Tooltip(u.T("explorer.scale_tooltip")).Children(func() {
-							flatSegmented(pal, scaleIdx, func(idx int) {
-								u.ScaleBalanced = idx == 1
+						u.flatBtn(IconGauge, lbl, bal, false).
+							Tooltip(u.T("explorer.scale_tooltip")).
+							OnClick(func() {
+								u.ScaleBalanced = !u.ScaleBalanced
+								if u.ScaleBalanced {
+									u.ScaleBalancedSig.Set(1)
+								} else {
+									u.ScaleBalancedSig.Set(0)
+								}
 								u.bumpUI()
-							}, u.T("explorer.scale_linear"), u.T("explorer.scale_sqrt"))
-						})
+							})
 					})
 				})
 			})
 
-		// Body: Ranking list + Inspector panel
+		// Body: Resizable Split with auto-collapsing Inspector (Scheme B: full-width table when nothing selected)
+		isNarrowMemo := ui.NewMemo(func() bool {
+			isCompact := isCompactMemo.Get()
+			wsW := u.workspaceWidth(sizeReader.Get().Width, isCompact)
+			return isCompact || wsW < 740
+		})
+
 		ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
-			ui.Dynamic(func() {
-				u.DataRev.Get()
-				u.UIRev.Get()
-				pal := palMemo.Get()
-				sz := sizeReader.Get()
-				winW, winH := sz.Width, sz.Height
-				isCompact := isCompactMemo.Get()
-				wsW := u.workspaceWidth(winW, isCompact)
-				isNarrow := isCompact || wsW < 740
-				snap := u.AnalyticsSnap
-				curDim := u.analyticsDimension()
+			ui.Show(isNarrowMemo, func() {
+				ui.Dynamic(func() {
+					u.DataRev.Get()
+					u.UIRev.Get()
+					pal := palMemo.Get()
+					isCompact := isCompactMemo.Get()
+					snap := u.AnalyticsSnap
+					curDim := u.analyticsDimension()
+					filtered := u.filterRankingRows(snap.Rows)
 
-				listH := winH - 220
-				if listH < 320 {
-					listH = 320
-				}
-
-				q := strings.ToLower(strings.TrimSpace(u.SearchQuery.Get()))
-				filtered := snap.Rows
-				if q != "" {
-					filtered = make([]storage.AggregatedRow, 0, len(snap.Rows))
-					for _, r := range snap.Rows {
-						if strings.Contains(strings.ToLower(r.Label), q) {
-							filtered = append(filtered, r)
-						}
-					}
-				}
-
-				if isNarrow {
-					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(u.MainScroll).Children(func() {
-						if u.SelectedEntity != "" {
+					if u.SelectedEntity != "" {
+						ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.InspectorBg)).TrackScroll(u.MainScroll).Children(func() {
 							u.renderInspectorSection(pal, snap, curDim, true, isCompact)
-						} else {
-							u.renderRankingSection(pal, filtered, isCompact, listH)
-						}
-					})
-					return
-				}
-
-				inspectorW := wsW * 0.36
-				if inspectorW < 310 {
-					inspectorW = 310
-				} else if inspectorW > 410 {
-					inspectorW = 410
-				}
-
-				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
-					ui.Box().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-						u.renderRankingSection(pal, filtered, isCompact, listH)
-					})
-					ui.Divider()
-					ui.ScrollView().Style(style.Width(inspectorW), style.NoShrink(true)).TrackScroll(u.DrillScroll).Children(func() {
-						u.renderInspectorSection(pal, snap, curDim, false, isCompact)
-					})
+						})
+					} else {
+						u.renderRankingSection(pal, filtered, curDim, isCompact)
+					}
 				})
+			}, func() {
+				ui.Split(u.ExplorerSplitW, func() {
+					ui.Dynamic(func() {
+						u.DataRev.Get()
+						u.UIRev.Get()
+						pal := palMemo.Get()
+						isCompact := isCompactMemo.Get()
+						filtered := u.filterRankingRows(u.AnalyticsSnap.Rows)
+						u.renderRankingSection(pal, filtered, u.analyticsDimension(), isCompact)
+					})
+				}, func() {
+					ui.ScrollView().
+						Style(
+							style.Width(style.Fill),
+							style.Height(style.Fill),
+							style.Background(func() style.Color { return palMemo.Get().InspectorBg }),
+						).
+						TrackScroll(u.DrillScroll).
+						Children(func() {
+							ui.Dynamic(func() {
+								u.DataRev.Get()
+								u.UIRev.Get()
+								pal := palMemo.Get()
+								isCompact := isCompactMemo.Get()
+								u.renderInspectorSection(pal, u.AnalyticsSnap, u.analyticsDimension(), false, isCompact)
+							})
+						})
+				}).
+					Second().
+					Collapsed(func() bool { return u.SelectedEntitySig.Get() == "" }).
+					Reset(360).
+					LimitsFunc(func(room float32) ui.SplitLimits {
+						maxInsp := room * 0.48
+						if maxInsp < 300 {
+							maxInsp = 300
+						} else if maxInsp > 480 {
+							maxInsp = 480
+						}
+						return ui.SplitLimits{
+							FirstMin:  360,
+							SecondMin: 290,
+							SecondMax: maxInsp,
+						}
+					}).
+					Style(style.Width(style.Fill), style.Height(style.Fill))
 			})
 		})
 	})
 }
 
-func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.AggregatedRow, isCompact bool, listH float32) {
+func (u *AppUI) filterRankingRows(rows []storage.AggregatedRow) []storage.AggregatedRow {
+	q := strings.ToLower(strings.TrimSpace(u.SearchQuery.Get()))
+	if q == "" {
+		return rows
+	}
+	filtered := make([]storage.AggregatedRow, 0, len(rows))
+	for _, r := range rows {
+		if strings.Contains(strings.ToLower(r.Label), q) {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
+}
+
+func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.AggregatedRow, curDim storage.Dimension, isCompact bool) {
 	var grand, top3 int64
 	var maxVal int64 = 1
 	for i, r := range rows {
@@ -292,12 +322,14 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 		top3Share = float64(top3) * 100 / float64(grand)
 	}
 
-	ui.Column().Style(style.Width(style.Fill), style.Padding(14, 20), style.Gap(8)).Children(func() {
+	useMono := curDim == storage.DimSourceIP || curDim == storage.DimHost
+
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Padding(12, 20), style.Gap(8)).Children(func() {
 		renderCompositionBar(pal, u, rows, u.SelectedEntity, 4)
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-			ui.Text(u.T("explorer.top3_concentration")+": "+format.FormatShare(top3Share)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Text(u.T("explorer.top3_concentration")+": "+format.FormatShare(top3Share)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			ui.Spacer()
-			ui.Text(u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+			ui.Text(u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 		})
 
 		if len(rows) == 0 {
@@ -312,36 +344,39 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 				fg = style.Palette.Accent
 				label = "↓ " + label
 			}
-			b := ui.ButtonBase().Style(style.Width(w), style.Height(22), style.Padding(0, 4), style.NoShrink(true), style.Cursor(style.CursorPointer)).Children(func() {
-				ui.Text(label).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.TextAlign(style.End), style.NoWrap(true))
+			b := ui.ButtonBase().Style(style.Width(w), style.Height(22), style.HitSlop(3), style.Padding(0, 4), style.NoShrink(true), style.Cursor(style.CursorPointer)).Children(func() {
+				ui.Text(label).Style(style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(fg), style.TextAlign(style.End), style.NoWrap(true))
 			})
 			b.OnClick(func() {
 				u.SortBy = target
 				switch target {
 				case storage.SortDownload:
 					u.RankingMetric = 1
+					u.RankingMetricSig.Set(1)
 				case storage.SortUpload:
 					u.RankingMetric = 2
+					u.RankingMetricSig.Set(2)
 				case storage.SortTotal:
 					u.RankingMetric = 0
+					u.RankingMetricSig.Set(0)
 				}
 				u.bumpUI()
 				u.TriggerOverviewQuery(true, isCompact)
 			})
 		}
 
-		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 10), style.BorderColor(style.Palette.Border), style.Gap(6), style.Align(style.Center), style.BorderWidth(0, 0, 1, 0)).Children(func() {
-			ui.Text("#").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
-			ui.Text(u.T("explorer.col_name")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0))
+		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 10), style.BorderColor(style.Palette.Border), style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+			ui.Text("#").Style(style.Font(theme.MonoFont), style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
+			ui.Text(u.T("explorer.col_name")).Style(style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0))
 			if !isCompact {
-				sortBtn(u.T("common.download"), storage.SortDownload, 72)
-				sortBtn(u.T("common.upload"), storage.SortUpload, 72)
+				sortBtn(u.T("common.download"), storage.SortDownload, 74)
+				sortBtn(u.T("common.upload"), storage.SortUpload, 74)
 			}
-			sortBtn(u.T("common.total"), storage.SortTotal, 76)
+			sortBtn(u.T("common.total"), storage.SortTotal, 78)
 			if !isCompact {
-				sortBtn(u.T("explorer.col_hits"), storage.SortHits, 50)
+				sortBtn(u.T("explorer.col_hits"), storage.SortHits, 52)
 			}
-			ui.Text(u.T("explorer.col_share")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End), style.NoShrink(true))
+			ui.Text(u.T("explorer.col_share")).Style(style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Width(46), style.TextAlign(style.End), style.NoShrink(true))
 		})
 
 		metric := u.RankingMetric
@@ -376,7 +411,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 				style.Width(style.Fill),
 				style.Height(32),
 				style.Margin(0, 0, 2, 0),
-				style.Radius(6),
+				style.Radius(pal.Radius),
 				style.Cursor(style.CursorPointer),
 			}
 			if selected {
@@ -392,11 +427,11 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 			btn.Draw(func(painter *ui.Painter, rect ui.Rect) {
 				fillW := rect.W * float32(ratio)
 				if fillW > 2 {
-					alpha := float32(0.09)
+					alpha := float32(0.10)
 					if selected {
-						alpha = 0.16
+						alpha = 0.17
 					}
-					painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, 6, func() {
+					painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Radius, func() {
 						if metric == 0 && r.Total > 0 {
 							dFrac := float32(r.Download) / float32(r.Total)
 							dw := fillW * dFrac
@@ -420,8 +455,11 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 
 			btn.Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(func() string { return fmt.Sprintf("%d", row.Index()+1) }).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
-					lblAttrs := []style.Attr{style.FontSize(12.5), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("...")}
+					ui.Text(func() string { return fmt.Sprintf("%d", row.Index()+1) }).Style(style.Font(theme.MonoFont), style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
+					lblAttrs := []style.Attr{style.FontSize(theme.TextBase), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("...")}
+					if useMono {
+						lblAttrs = append(lblAttrs, style.Font(theme.MonoFont), style.FontSize(theme.TextSM))
+					}
 					if selected {
 						lblAttrs = append(lblAttrs, style.FontWeight(600), style.TextColor(style.Palette.Accent))
 					} else {
@@ -429,31 +467,49 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 					}
 					ui.Text(r.Label).Style(lblAttrs...)
 					if !isCompact {
-						ui.Text(format.FormatBytes(r.Download)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(72), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
-						ui.Text(format.FormatBytes(r.Upload)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(72), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
+						ui.Text(format.FormatBytes(r.Download)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(74), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
+						ui.Text(format.FormatBytes(r.Upload)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(74), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
 					}
-					ui.Text(format.FormatBytes(r.Total)).Style(style.FontSize(12), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.Width(76), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
+					ui.Text(format.FormatBytes(r.Total)).Style(style.FontSize(theme.TextSM), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.Width(78), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
 					if !isCompact {
-						ui.Text(format.FormatCount(r.Count)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(50), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
+						ui.Text(format.FormatCount(r.Count)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(52), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
 					}
-					ui.Text(format.FormatShare(share)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
+					ui.Text(format.FormatShare(share)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(46), style.TextAlign(style.End), style.NoWrap(true), style.NoShrink(true))
 				})
 			})
 			rowLabel := r.Label
 			btn.OnClick(func() {
-				u.SelectedEntity = rowLabel
+				if u.SelectedEntity == rowLabel && !isCompact {
+					u.setSelectedEntity("")
+				} else {
+					u.setSelectedEntity(rowLabel)
+				}
 				u.EntityHoverIdx.Set(-1)
 				u.bumpUI()
 				u.TriggerOverviewQuery(true, isCompact)
 			})
-		}).KeepOffset(true).Style(style.Width(style.Fill), style.Height(listH))
+			btn.ContextMenu(func(m *ui.Menu) {
+				m.Item(u.T("common.copy")).OnClick(func() {
+					u.copyWithToast(rowLabel)
+				})
+				switch curDim {
+				case storage.DimHost, storage.DimSourceIP:
+					m.Item(u.T("explorer.test_rule")).OnClick(func() {
+						u.openRuleTesterWith(rowLabel, "")
+					})
+				case storage.DimProcess:
+					m.Item(u.T("explorer.test_rule")).OnClick(func() {
+						u.openRuleTesterWith("", rowLabel)
+					})
+				}
+			})
+		}).KeepOffset(true).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(120))
 	})
 }
 
 func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewAnalyticsSnapshot, parentDim storage.Dimension, showBack bool, isCompact bool) {
-	ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20), style.Gap(10)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(16, 18), style.Gap(10)).Children(func() {
 		if u.SelectedEntity == "" {
-			emptyState(IconCompass, u.T("explorer.substats_title"), u.T("explorer.select_item_hint"))
 			return
 		}
 
@@ -468,8 +524,8 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 
 		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 			if showBack {
-				flatBtn(IconArrowLeft, u.T("explorer.back_to_list"), false, false).OnClick(func() {
-					u.SelectedEntity = ""
+				u.shBtn(BtnSecondary, IconArrowLeft, u.T("explorer.back_to_list")).OnClick(func() {
+					u.setSelectedEntity("")
 					u.bumpUI()
 					u.TriggerOverviewQuery(true, isCompact)
 				})
@@ -482,23 +538,27 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 				inlineTag(format.FormatShare(share), style.Palette.Accent, style.Palette.Accent.Alpha(0.12))
 			}
 			if !showBack {
-				iconBtn(IconClose, 24, false, style.Palette.TextMuted, u.T("common.cancel")).OnClick(func() {
-					u.SelectedEntity = ""
+				u.iconBtn(IconClose, theme.ControlSM, false, style.Palette.TextMuted, u.T("common.cancel")).OnClick(func() {
+					u.setSelectedEntity("")
 					u.bumpUI()
 					u.TriggerOverviewQuery(true, isCompact)
 				})
 			}
 		})
 
-		ui.Text(u.SelectedEntity).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
+		titleAttrs := []style.Attr{style.FontSize(theme.TextMD), style.FontWeight(600), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("...")}
+		if parentDim == storage.DimHost || parentDim == storage.DimSourceIP {
+			titleAttrs = append(titleAttrs, style.Font(theme.MonoFont))
+		}
+		ui.Text(u.SelectedEntity).Tooltip(u.SelectedEntity).Style(titleAttrs...)
 
 		if selRow != nil {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
-					ui.Text(format.FormatBytes(selRow.Total)).Style(style.FontSize(13), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text))
+					ui.Text(format.FormatBytes(selRow.Total)).Style(style.FontSize(theme.TextBase), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text))
 					ui.Spacer()
 					ui.Text("↓ "+format.FormatBytes(selRow.Download)+" · ↑ "+format.FormatBytes(selRow.Upload)).
-						Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+						Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 				})
 				ratioBar(pal, selRow.Download, selRow.Upload, 3.5)
 			})
@@ -517,8 +577,8 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 				tss[i] = pt.Timestamp
 			}
 			daily := n >= 2 && snap.EntityTrend[1].Timestamp-snap.EntityTrend[0].Timestamp >= storage.DailyBucketMs
-			ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(10), style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
-				ui.Text(u.T("explorer.entity_trend")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(style.Palette.TextMuted))
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(pal.Radius)).Children(func() {
+				ui.Text(u.T("explorer.entity_trend")).Style(style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted))
 				renderSparklineSeries(pal, xs, downs, ups, tss, daily, 64, true, u.EntityHoverIdx)
 			})
 		}
@@ -526,7 +586,7 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 		ui.Divider()
 
 		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-			ui.Text(u.T("explorer.substats_title")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(style.Palette.Text))
+			ui.Text(u.T("explorer.substats_title")).Style(style.FontSize(theme.TextSM), style.FontWeight(600), style.TextColor(style.Palette.Text))
 			ui.Spacer()
 			if len(snap.AvailableDrillDims) > 0 {
 				dimLabels := make([]string, len(snap.AvailableDrillDims))
@@ -542,7 +602,7 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 					}
 				}
 				avail := snap.AvailableDrillDims
-				flatSegmented(pal, curIdx, func(idx int) {
+				u.flatSegmented(curIdx, func(idx int) {
 					if idx >= 0 && idx < len(avail) {
 						u.DrillDim = avail[idx]
 						u.bumpUI()
@@ -573,16 +633,22 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 
 		ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 			for i, sub := range snap.Substats {
+				subLabel := sub.Label
 				pct := float64(sub.Total) * 100 / float64(subTotal)
-				proportionalRow(
+				rowEl := proportionalRow(
 					i+1,
-					sub.Label,
+					subLabel,
 					format.FormatBytes(sub.Total),
 					format.FormatShare(pct),
 					float32(sub.Total)/float32(maxSub),
 					pal.Down,
 					false,
 				).Key(i)
+				rowEl.ContextMenu(func(m *ui.Menu) {
+					m.Item(u.T("common.copy")).OnClick(func() {
+						u.copyWithToast(subLabel)
+					})
+				})
 			}
 		})
 	})

@@ -10,19 +10,16 @@ import (
 func TestAppConfigNormalizeAndJSONRoundTrip(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.SystemProxy.Host = "  "
-	cfg.Ui.CustomRadiusPx = 99
 	cfg.Monitor.RetentionDays = 0
 	cfg.Monitor.PollIntervalMs = 100
 	cfg.Monitor.FlushIntervalMs = 1000
 	cfg.Profiles["b"] = ProfileConfig{Type: ProfileURL, URL: "https://example.com/sub.yaml"}
 	cfg.Profiles["a"] = ProfileConfig{Type: ProfileLocal, Path: "config.yaml"}
+	cfg.Ui.CustomThemes = []CustomTheme{{ID: "custom:demo", Name: "Demo", Raw: ":root { --background: #fff; --primary: #000; }"}}
 	cfg.Normalize()
 
 	if cfg.SystemProxy.Host != DefaultProxyHost {
 		t.Fatalf("host = %q", cfg.SystemProxy.Host)
-	}
-	if cfg.Ui.CustomRadiusPx != 14 {
-		t.Fatalf("radius = %d", cfg.Ui.CustomRadiusPx)
 	}
 	if cfg.Monitor.RetentionDays != 1 || cfg.Monitor.PollIntervalMs != 500 || cfg.Monitor.FlushIntervalMs != 10000 {
 		t.Fatalf("monitor clamps failed: %+v", cfg.Monitor)
@@ -39,7 +36,7 @@ func TestAppConfigNormalizeAndJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Ui.ThemePreset != PresetPulseCobalt || decoded.Profiles["b"].Type != ProfileURL {
+	if decoded.Ui.ThemePreset != PresetDefault || decoded.Profiles["b"].Type != ProfileURL || len(decoded.Ui.CustomThemes) != 1 {
 		t.Fatalf("roundtrip mismatch: %+v", decoded)
 	}
 }
