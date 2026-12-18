@@ -39,12 +39,12 @@ go test ./...
 
 ## 构建与部署
 
-Windows（移除 WebView2 依赖）：
+Windows：
 
 ```powershell
 $env:CGO_ENABLED="0"
 go generate .
-go build -tags=mygo_nowebview -ldflags="-s -w -H=windowsgui" -o mipulse.exe .
+go build -ldflags="-s -w -H=windowsgui" -o mipulse.exe .
 ```
 
 macOS / Linux：

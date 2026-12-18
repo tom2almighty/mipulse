@@ -6,7 +6,7 @@ These instructions apply to the entire `mipulse` repository (pure Go + MyGo nati
 
 ## Project Overview
 
-- `mipulse` is a native cross-platform Go desktop Mihomo controller & traffic monitor built with **MyGo (`github.com/egoist/mygo`)** native GPU UI (zero WebView, `CGO_ENABLED=0`) and embedded pure-Go **SQLite (`modernc.org/sqlite`)**.
+- `mipulse` is a native cross-platform Go desktop Mihomo controller & traffic monitor built with **MyGo (`github.com/egoist/mygo`)** native GPU UI (`CGO_ENABLED=0`) and embedded pure-Go **SQLite (`modernc.org/sqlite`)**.
 - Integrates local Mihomo core management (profiles, local/remote YAML caching without mutating user YAML, system proxy, TUN toggle, platform-native autostart, quick external WebUI launch) with deep traffic analytics (Fake-IP attribution, multi-backend monitoring, hourly buckets + permanent daily summaries) — redirecting live connection inspection directly to the external WebUI.
 - Canonical brand logo lives at `assets/logo.svg`, with 3-state tray variants at `assets/tray-stopped.svg`, `assets/tray-running.svg`, and `assets/tray-active.svg`.
 - Source packages live under `internal/` and `main.go`:
@@ -34,7 +34,7 @@ These instructions apply to the entire `mipulse` repository (pure Go + MyGo nati
 
 ```bash
 gofmt -l .
-go vet -tags=mygo_nowebview ./...
+go vet ./...
 go test ./...
-CGO_ENABLED=0 go build -tags=mygo_nowebview -ldflags="-s -w -H=windowsgui" .
+CGO_ENABLED=0 go build -ldflags="-s -w -H=windowsgui" .
 ```

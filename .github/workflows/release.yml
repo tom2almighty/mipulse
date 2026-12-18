@@ -22,21 +22,18 @@ jobs:
         include:
           - target_os: windows
             target_arch: amd64
-            build_tags: -tags=mygo_nowebview
             extra_ldflags: -H=windowsgui
             bin: dist/mipulse.exe
             archive: mipulse-windows-x86_64.zip
             pack: zip
           - target_os: darwin
             target_arch: arm64
-            build_tags: ""
             extra_ldflags: ""
             bin: dist/mipulse
             archive: mipulse-macos-arm64.tar.gz
             pack: targz
           - target_os: linux
             target_arch: amd64
-            build_tags: ""
             extra_ldflags: ""
             bin: dist/mipulse
             archive: mipulse-linux-x86_64.tar.gz
@@ -45,17 +42,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - name: Resolve release version
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF_NAME#v}"
-          else
-            VER="2.5.1"
-          fi
-          echo "MIPULSE_VERSION=${VER}" >> "$GITHUB_ENV"
-          echo "Building mipulse v${VER}"
 
       - uses: actions/setup-go@v7
         with:
@@ -75,8 +61,18 @@ jobs:
           GOARCH: ${{ matrix.target_arch }}
         run: |
           mkdir -p dist
-          LDFLAGS="-s -w -X github.com/tom2almighty/mipulse/internal/config.AppVersion=${MIPULSE_VERSION} ${{ matrix.extra_ldflags }}"
-          go build ${{ matrix.build_tags }} -ldflags="${LDFLAGS}" -o "${{ matrix.bin }}" .
+          LDFLAGS="-s -w"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+            LDFLAGS="${LDFLAGS} -X github.com/tom2almighty/mipulse/internal/config.AppVersion=${VER}"
+            echo "Building mipulse v${VER}"
+          else
+            echo "Building mipulse (source AppVersion)"
+          fi
+          if [[ -n "${{ matrix.extra_ldflags }}" ]]; then
+            LDFLAGS="${LDFLAGS} ${{ matrix.extra_ldflags }}"
+          fi
+          go build -ldflags="${LDFLAGS}" -o "${{ matrix.bin }}" .
 
       - name: Package release artifact
         shell: bash

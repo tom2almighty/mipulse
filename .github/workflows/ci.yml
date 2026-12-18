@@ -28,13 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            build_tags: -tags=mygo_nowebview
-          - os: macos-latest
-            build_tags: ""
-          - os: ubuntu-latest
-            build_tags: ""
+        os: [windows-latest, macos-latest, ubuntu-latest]
 
     runs-on: ${{ matrix.os }}
     env:
@@ -57,14 +51,14 @@ jobs:
           fi
 
       - name: Run go vet
-        run: go vet ${{ matrix.build_tags }} ./...
+        run: go vet ./...
 
       - name: Run unit tests
-        run: go test ${{ matrix.build_tags }} ./...
+        run: go test ./...
 
       - name: Generate Windows icon resource
         if: runner.os == 'Windows'
-        run: go run ${{ matrix.build_tags }} ./cmd/genwinres
+        run: go run ./cmd/genwinres
 
       - name: Build binary
-        run: go build ${{ matrix.build_tags }} ./...
+        run: go build ./...
