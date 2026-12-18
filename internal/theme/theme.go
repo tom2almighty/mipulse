@@ -327,6 +327,16 @@ func ResolveForMode(cfg config.UiConfig, dark bool, prefs ui.Preferences) Palett
 	t.Warning = tone.Warning
 	t.Inverse = tone.Foreground
 	t.InverseText = tone.Background
+	t.Scrollbar = tone.MutedForeground.Alpha(0.22)
+	t.ScrollbarWidth = 4
+	t.ScrollbarStyle = ui.ScrollbarStyle{
+		TrackWidth: 8,
+		ThumbWidth: 4,
+		MinLength:  28,
+		Thumb:      tone.MutedForeground.Alpha(0.22),
+		Hover:      tone.MutedForeground.Alpha(0.46),
+		Active:     tone.MutedForeground.Alpha(0.66),
+	}
 	t.Radius = radBase
 	t.Spacing = spacing
 	t.FontSize = TextBase

@@ -51,6 +51,18 @@ func TestBuiltInPresetsLoaded(t *testing.T) {
 	if palMM.Radius != 4 || palMM.RadiusLG != 6 {
 		t.Fatalf("modern-minimal radii = (base=%v, lg=%v), want (4, 6)", palMM.Radius, palMM.RadiusLG)
 	}
+
+	// Verify Default theme uses tweakcn blue-scale chart tokens and slim scrollbar style.
+	cfg.ThemePreset = config.PresetDefault
+	palDef := ResolveForMode(cfg, false, ui.Preferences{})
+	for i, c := range palDef.Chart {
+		if c.B <= c.R {
+			t.Fatalf("default chart[%d] = %+v, expected blue-hue chart token (B > R)", i, c)
+		}
+	}
+	if palDef.UI.ScrollbarStyle.ThumbWidth != 4 || palDef.UI.ScrollbarStyle.TrackWidth != 8 {
+		t.Fatalf("unexpected scrollbar style: %+v", palDef.UI.ScrollbarStyle)
+	}
 }
 
 func TestParseColorFormats(t *testing.T) {
