@@ -90,7 +90,11 @@ func renderTrendChart(
 
 	avgVal := sumVal / float64(n)
 	if metric == 0 && chartType == 1 {
-		avgVal /= 2
+		var downSum float64
+		for _, dv := range downVals {
+			downSum += dv
+		}
+		avgVal = downSum / float64(n)
 	}
 
 	y := chart.NewLinear(0, maxVal*1.12).Nice(4)
@@ -154,6 +158,12 @@ func renderTrendChart(
 				const maxBarW = float32(36)
 				const minSeg = float32(2.5)
 				baseY := chart.Y(r, y.At(0))
+				if hoverIdx >= 0 && hoverIdx < n {
+					hSpan := xBand.Band(hoverIdx)
+					hx := r.X + hSpan.Lo*r.W - 3
+					hw := (hSpan.Hi-hSpan.Lo)*r.W + 6
+					painter.Fill(ui.Rect{X: hx, Y: r.Y, W: hw, H: r.H}, p.Muted.Alpha(0.55), 4)
+				}
 				for i := range n {
 					if vals[i] <= 0 {
 						continue
@@ -168,7 +178,7 @@ func renderTrendChart(
 					if bw < 1.5 {
 						bw = 1.5
 					}
-					rad := minFloat32(3, bw/2)
+					rad := minFloat32(4, bw/2)
 					topY := chart.Y(r, y.At(vals[i]))
 					totalH := baseY - topY
 
@@ -235,16 +245,35 @@ func renderTrendChart(
 				if metric == 0 || metric == 1 {
 					painter.FillPathGradient(
 						chart.Area(r, xs, nil, ysDown, chart.CurveMonotone),
-						ui.LinearGradient{From: p.Down.Alpha(0.20), To: p.Down.Alpha(0.01), Angle: 180},
+						ui.LinearGradient{From: p.Down.Alpha(0.26), To: p.Down.Alpha(0.02), Angle: 180},
 					)
-					painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 1.6, p.Down)
+					painter.StrokePath(chart.Line(r, xs, ysDown, chart.CurveMonotone), 2.0, p.Down)
 				}
 				if metric == 0 || metric == 2 {
 					painter.FillPathGradient(
 						chart.Area(r, xs, nil, ysUp, chart.CurveMonotone),
-						ui.LinearGradient{From: p.Up.Alpha(0.20), To: p.Up.Alpha(0.01), Angle: 180},
+						ui.LinearGradient{From: p.Up.Alpha(0.24), To: p.Up.Alpha(0.02), Angle: 180},
 					)
-					painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 1.6, p.Up)
+					painter.StrokePath(chart.Line(r, xs, ysUp, chart.CurveMonotone), 2.0, p.Up)
+				}
+				if hoverIdx >= 0 && hoverIdx < n {
+					cx := chart.X(r, xs[hoverIdx])
+					var guide ui.Path
+					guide.MoveTo(cx, r.Y)
+					guide.LineTo(cx, r.Y+r.H)
+					guide.Dash(0, 3, 3)
+					painter.StrokePath(&guide, 1, p.UI.BorderStrong)
+
+					drawDot := func(cy float32, col style.Color) {
+						painter.Fill(ui.Rect{X: cx - 5, Y: cy - 5, W: 10, H: 10}, p.CardBg, 5)
+						painter.Fill(ui.Rect{X: cx - 3.5, Y: cy - 3.5, W: 7, H: 7}, col, 3.5)
+					}
+					if metric == 0 || metric == 1 {
+						drawDot(chart.Y(r, ysDown[hoverIdx]), p.Down)
+					}
+					if metric == 0 || metric == 2 {
+						drawDot(chart.Y(r, ysUp[hoverIdx]), p.Up)
+					}
 				}
 			}
 		})
@@ -456,109 +485,6 @@ func renderSparklineSeries(
 			})
 		}
 	}).Style(style.Width(style.Fill), style.Height(height))
-}
-
-func renderDNSDonut(p theme.Palette, u *AppUI, dnsRows []storage.AggregatedRow, fakeRatio float64, size float32) {
-	if len(dnsRows) == 0 {
-		emptyState(IconChartPie, u.T("common.no_data"), "")
-		return
-	}
-
-	type seg struct {
-		label string
-		bytes int64
-		color style.Color
-	}
-	labelFor := func(mode string) (string, style.Color) {
-		switch mode {
-		case "fake-ip":
-			return u.T("dns.fakeip_short"), p.Chart[2]
-		case "fake-ip-unresolved":
-			return u.T("dns.unresolved"), p.Chart[4]
-		case "redir-host":
-			return u.T("dns.redir_host"), p.Chart[3]
-		default:
-			return u.T("dns.normal"), p.Chart[0]
-		}
-	}
-
-	segs := make([]seg, 0, len(dnsRows))
-	vals := make([]float64, 0, len(dnsRows))
-	var totalBytes int64
-	for _, r := range dnsRows {
-		if r.Total <= 0 {
-			continue
-		}
-		lbl, col := labelFor(r.Label)
-		segs = append(segs, seg{label: lbl, bytes: r.Total, color: col})
-		vals = append(vals, float64(r.Total))
-		totalBytes += r.Total
-	}
-	if len(segs) == 0 || totalBytes <= 0 {
-		emptyState(IconChartPie, u.T("common.no_data"), "")
-		return
-	}
-
-	slices := chart.Pie(vals, 0.03)
-	outerR := size / 2
-	innerR := outerR * 0.62
-
-	ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Align(style.Center)).Children(func() {
-		ring := ui.Box().Style(style.Width(size), style.Height(size), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true))
-		ring.OnPointerMove(func(px, py float32) {
-			if idx, ok := chart.SliceAt(slices, px-outerR, py-outerR, innerR, outerR); ok {
-				u.DonutHoverIdx.Set(idx)
-			} else {
-				u.DonutHoverIdx.Set(-1)
-			}
-		})
-		ring.OnHover(func(in bool) {
-			if !in {
-				u.DonutHoverIdx.Set(-1)
-			}
-		})
-		ring.Draw(func(painter *ui.Painter, r ui.Rect) {
-			hoverIdx := u.DonutHoverIdx.Peek()
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			for i, sl := range slices {
-				col := segs[i].color
-				if hoverIdx >= 0 && hoverIdx != i {
-					col = col.Alpha(0.40)
-				}
-				painter.FillPath(chart.Sector(cx, cy, innerR, outerR, sl), col)
-			}
-		}).Children(func() {
-			ui.Column().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(1)).Children(func() {
-				ui.Text(format.FormatPercent(fakeRatio)).Style(style.FontSize(14), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
-				ui.Text(u.T("dns.fakeip_short")).Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
-			})
-		})
-		ui.Effect(func() {
-			u.DonutHoverIdx.Get()
-			ring.Repaint()
-		})
-		ring.Tooltip(func() string {
-			idx := u.DonutHoverIdx.Get()
-			if idx >= 0 && idx < len(segs) {
-				sg := segs[idx]
-				pct := float64(sg.bytes) * 100 / float64(totalBytes)
-				return fmt.Sprintf("%s: %s (%s)", sg.label, format.FormatBytes(sg.bytes), format.FormatShare(pct))
-			}
-			return ""
-		})
-
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(6)).Children(func() {
-			for i, sg := range segs {
-				pct := float64(sg.bytes) * 100 / float64(totalBytes)
-				ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(sg.color), style.NoShrink(true))
-					ui.Text(sg.label).Style(style.FontSize(12), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("..."))
-					ui.Text(format.FormatShare(pct)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true), style.NoShrink(true))
-					ui.Text(format.FormatBytes(sg.bytes)).Style(style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true), style.NoShrink(true))
-				}).Key(i)
-			}
-		})
-	})
 }
 
 func renderCompositionBar(p theme.Palette, u *AppUI, rows []storage.AggregatedRow, selectedLabel string, height float32) {

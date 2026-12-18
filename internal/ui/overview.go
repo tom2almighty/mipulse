@@ -39,7 +39,7 @@ func (u *AppUI) renderMonitorFilterControls(
 	showRefresh bool,
 	isCompactMemo *ui.Memo[bool],
 ) {
-	rangeValues := []TimeRange{Range1H, Range24H, Range7D, Range30D, RangeAll}
+	rangeValues := []TimeRange{Range24H, Range7D, Range30D, RangeAll}
 
 	ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true), s.NoShrink(true)).Children(func() {
 		// Unified skin-aware range switcher
@@ -55,8 +55,7 @@ func (u *AppUI) renderMonitorFilterControls(
 				u.bumpUI()
 				u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 			},
-				u.T("range.h1"),
-				u.T("range.h24"),
+				u.T("range.d1"),
 				u.T("range.d7"),
 				u.T("range.d30"),
 				u.T("range.all"),
@@ -230,7 +229,7 @@ func (u *AppUI) renderMonitorFilterControls(
 						u.CustomEndStr.Set("")
 						if u.Range == RangeCustom {
 							u.Range = Range24H
-							u.RangeSig.Set(1)
+							u.RangeSig.Set(0)
 						}
 						u.CustomRangeOpen.Set(false)
 						u.bumpUI()

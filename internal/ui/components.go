@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/theme"
@@ -86,6 +88,9 @@ func (u *AppUI) shTabs(selected *ui.Signal[int], scrollable bool, onSelect func(
 	}
 
 	bar := ui.Row().Role(ui.RoleTabList).Style(barAttrs...)
+	if scrollable {
+		bar.Scrollbars(false)
+	}
 	bar.Draw(func(painter *ui.Painter, r ui.Rect) {
 		painter.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 1, W: r.W, H: 1}, s.Palette.Border, 0)
 	})
@@ -707,4 +712,73 @@ func ratioBar(pal theme.Palette, down, up int64, height float32) {
 			}
 		})
 	})
+}
+
+// searchInputWithClear renders a mounted TextInput paired with an inline clear (×) button
+// that appears only while the query is non-empty, returning the TextInput element for focus shortcuts.
+func (u *AppUI) searchInputWithClear(sig *ui.Signal[string], placeholder func() string, width func() s.Length, onClear func()) ui.Element {
+	var inputEl ui.Element
+	ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+		inputEl = ui.TextInput(sig).
+			Placeholder(placeholder).
+			Style(s.Width(width)).
+			Label(placeholder)
+
+		ui.Show(func() bool {
+			return strings.TrimSpace(sig.Get()) != ""
+		}, func() {
+			btn := ui.ButtonBase().
+				Tooltip(func() string { u.UIRev.Get(); return u.T("match.clear_filter") }).
+				Style(
+					s.Width(22),
+					s.Height(22),
+					s.Radius(func() float32 { return u.pal().RadiusSM }),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.NoShrink(true),
+					s.Cursor(s.CursorPointer),
+					s.Background(s.Transparent),
+					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Pressed(s.Background(s.Palette.SurfacePressed)),
+				)
+			btn.Children(func() {
+				ui.Icon(IconClose).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
+			})
+			btn.OnClick(func() {
+				sig.Set("")
+				if onClear != nil {
+					onClear()
+				}
+				inputEl.Focus()
+			})
+		})
+	})
+	return inputEl
+}
+
+// activeFilterChip renders a compact removable filter pill (e.g. active process or proxy filter).
+func (u *AppUI) activeFilterChip(label string, onClear func()) {
+	btn := ui.ButtonBase().
+		Tooltip(u.T("match.clear_filter")).
+		Style(
+			s.Height(22),
+			s.Padding(0, 7),
+			s.Radius(func() float32 { return u.pal().Radius }),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.NoShrink(true),
+			s.Cursor(s.CursorPointer),
+			s.Background(s.Palette.Accent.Alpha(0.12)),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Accent.Alpha(0.32)),
+			s.Hover(s.Background(s.Palette.Accent.Alpha(0.20))),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
+		)
+	btn.Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+			ui.Text(label).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.Accent), s.NoWrap(true))
+			ui.Icon(IconClose).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent), s.NoShrink(true))
+		})
+	})
+	btn.OnClick(onClear)
 }

@@ -224,6 +224,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 				})
 
 				ui.ScrollView().
+					ScrollbarAxes(false, true).
 					Style(
 						s.Width(s.Fill),
 						s.MinWidth(0),

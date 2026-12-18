@@ -11,15 +11,23 @@ import (
 	"github.com/tom2almighty/mipulse/internal/theme"
 )
 
-const matchPageSize = 25
+var matchPageSizeOptions = []int{20, 50, 100}
+
+func (u *AppUI) matchPageSize() int {
+	if u.MatchPageSize <= 0 {
+		return matchPageSizeOptions[0]
+	}
+	return u.MatchPageSize
+}
 
 func (u *AppUI) matchDimension() storage.MatchDimension {
-	switch u.MatchDimSig.Peek() {
+	if u.MatchViewModeSig.Peek() == 1 {
+		return storage.MatchDimProcess
+	}
+	switch u.MatchHostTypeSig.Peek() {
 	case 1:
 		return storage.MatchDimDomain
 	case 2:
-		return storage.MatchDimProcess
-	case 3:
 		return storage.MatchDimIP
 	default:
 		return storage.MatchDimAll
@@ -111,10 +119,11 @@ func (u *AppUI) matchPageBounds(totalRows int) (page, totalPages, start, end int
 	if totalRows <= 0 {
 		return 0, 1, 0, 0
 	}
-	totalPages = (totalRows + matchPageSize - 1) / matchPageSize
+	sz := u.matchPageSize()
+	totalPages = (totalRows + sz - 1) / sz
 	page = min(max(u.MatchPage, 0), totalPages-1)
-	start = page * matchPageSize
-	end = min(start+matchPageSize, totalRows)
+	start = page * sz
+	end = min(start+sz, totalRows)
 	return page, totalPages, start, end
 }
 
@@ -154,11 +163,11 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// 1. Dimension tabs (All / Domain / Process / IP) + Domain Grouping + Process Filter
+		// 1. Unified Filter Toolbar (Orthogonal: View Mode [By Target / By Process] + Status + Target Type / Process Filter + Search + Sort)
 		ui.Column().
 			Style(
 				s.Width(s.Fill),
-				s.Padding(2, 20, 8, 20),
+				s.Padding(8, 20),
 				s.Background(func() s.Color { return palMemo.Get().CardBg }),
 				s.BorderColor(s.Palette.Border),
 				s.BorderWidth(0, 0, 1, 0),
@@ -166,48 +175,20 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 				s.NoShrink(true),
 			).
 			Children(func() {
-				// Row 1a: Dimension tabs + Domain Grouping switch
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-						ui.DynamicOn(u.Locale, func(_ string) {
-							u.shTabs(u.MatchDimSig, true, func(idx int) {
-								u.MatchPage = 0
-								clear(u.MatchSelected)
-								if idx == 2 {
-									u.MatchProcessFilter = ""
-								}
-								u.RefreshMatchAuditAsync()
-								u.bumpUI()
-							},
-								TabItem{Label: u.T("match.dim_all")},
-								TabItem{Label: u.T("match.dim_domain")},
-								TabItem{Label: u.T("match.dim_process")},
-								TabItem{Label: u.T("match.dim_ip")},
-							)
-						})
-					})
-
-					ui.Show(func() bool {
-						d := u.MatchDimSig.Get()
-						return d == 0 || d == 1
-					}, func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-							ui.Switch(u.MatchGroupDomain, "").
-								Label(func() string { u.UIRev.Get(); return u.T("overview.toggle_domain_grouping_short") }).
-								OnChange(func() {
-									u.MatchPage = 0
-									clear(u.MatchSelected)
-									u.RefreshMatchAuditAsync()
-									u.bumpUI()
-								})
-							ui.Text(func() string { u.UIRev.Get(); return u.T("overview.toggle_domain_grouping_short") }).
-								Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-						})
-					})
-				})
-
-				// Row 1b: Status filter + Process dropdown + Search + Sort
+				// Row 1a: View Mode (By Target | By Process) + Triage Status + Domain Grouping
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.DynamicOn(u.Locale, func(_ string) {
+						u.shSegmented(u.MatchViewModeSig, func(idx int) {
+							u.MatchPage = 0
+							clear(u.MatchSelected)
+							if idx == 1 {
+								u.MatchProcessFilter = ""
+							}
+							u.RefreshMatchAuditAsync()
+							u.bumpUI()
+						}, u.T("match.view_targets"), u.T("match.view_processes"))
+					})
+
 					ui.Dynamic(func() {
 						u.DataRev.Get()
 						u.UIRev.Get()
@@ -225,59 +206,147 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 						)
 					})
 
-					// Process filter dropdown (shown in All / Domain / IP views)
+					ui.Spacer()
+
+					// Domain grouping toggle applies only to Target view when not restricted to IPs only
 					ui.Show(func() bool {
-						u.DataRev.Get()
-						return u.MatchDimSig.Get() != 2 && len(u.MatchAuditSnap.Processes) > 0
+						return u.MatchViewModeSig.Get() == 0 && u.MatchHostTypeSig.Get() != 2
 					}, func() {
-						procOpts := func() []string {
-							u.DataRev.Get()
+						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							ui.Switch(u.MatchGroupDomain, "").
+								Label(func() string { u.UIRev.Get(); return u.T("overview.toggle_domain_grouping_short") }).
+								OnChange(func() {
+									u.MatchPage = 0
+									clear(u.MatchSelected)
+									u.RefreshMatchAuditAsync()
+									u.bumpUI()
+								})
+							ui.Text(func() string { u.UIRev.Get(); return u.T("overview.toggle_domain_grouping_short") }).
+								Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+						})
+					})
+				})
+
+				// Row 1b: Target Type + Process Filter (Target view only) + Search (with clear) + Sort
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					ui.Show(func() bool {
+						return u.MatchViewModeSig.Get() == 0
+					}, func() {
+						// Compact Target Type selector (All Targets / Domains Only / IPs Only)
+						typeOpts := func() []string {
 							u.UIRev.Get()
-							allLbl := u.T("match.process_all")
-							opts := make([]string, 0, len(u.MatchAuditSnap.Processes)+1)
-							opts = append(opts, allLbl)
-							opts = append(opts, u.MatchAuditSnap.Processes...)
-							return opts
+							return []string{u.T("match.type_all"), u.T("match.type_domain"), u.T("match.type_ip")}
 						}
-						curProcSig := ui.NewSignal(u.T("match.process_all"))
-						ui.Watch(func() uint64 { return u.UIRev.Get() + u.DataRev.Get() }, func(_, _ uint64) {
-							if u.MatchProcessFilter == "" {
-								curProcSig.Set(u.T("match.process_all"))
-							} else {
-								curProcSig.Set(u.MatchProcessFilter)
+						resolveTypeLabel := func() string {
+							switch u.MatchHostTypeSig.Peek() {
+							case 1:
+								return u.T("match.type_domain")
+							case 2:
+								return u.T("match.type_ip")
+							default:
+								return u.T("match.type_all")
+							}
+						}
+						typeLblSig := ui.NewSignal(resolveTypeLabel())
+						ui.Watch(func() uint64 { return u.UIRev.Get() + uint64(u.MatchHostTypeSig.Get()) }, func(_, _ uint64) {
+							typeLblSig.Set(resolveTypeLabel())
+						})
+						ui.Select(typeLblSig, typeOpts).
+							Style(s.Width(104)).
+							Label(func() string { u.UIRev.Get(); return u.T("match.type_all") }).
+							OnChange(func() {
+								chosen := typeLblSig.Peek()
+								nextIdx := 0
+								if chosen == u.T("match.type_domain") {
+									nextIdx = 1
+								} else if chosen == u.T("match.type_ip") {
+									nextIdx = 2
+								}
+								if u.MatchHostTypeSig.Peek() != nextIdx {
+									u.MatchHostTypeSig.Set(nextIdx)
+									u.MatchPage = 0
+									clear(u.MatchSelected)
+									u.RefreshMatchAuditAsync()
+									u.bumpUI()
+								}
+							})
+
+						// Process filter dropdown (orthogonal to Target Type)
+						ui.Show(func() bool {
+							u.DataRev.Get()
+							return len(u.MatchAuditSnap.Processes) > 0
+						}, func() {
+							procOpts := func() []string {
+								u.DataRev.Get()
+								u.UIRev.Get()
+								allLbl := u.T("match.process_all")
+								opts := make([]string, 0, len(u.MatchAuditSnap.Processes)+1)
+								opts = append(opts, allLbl)
+								opts = append(opts, u.MatchAuditSnap.Processes...)
+								return opts
+							}
+							curProcSig := ui.NewSignal(u.T("match.process_all"))
+							ui.Watch(func() uint64 { return u.UIRev.Get() + u.DataRev.Get() }, func(_, _ uint64) {
+								if u.MatchProcessFilter == "" {
+									curProcSig.Set(u.T("match.process_all"))
+								} else {
+									curProcSig.Set(u.MatchProcessFilter)
+								}
+							})
+							ui.Select(curProcSig, procOpts).
+								Style(s.Width(138)).
+								Label(func() string { u.UIRev.Get(); return u.T("match.col_process") }).
+								OnChange(func() {
+									chosen := curProcSig.Peek()
+									if chosen == u.T("match.process_all") {
+										u.MatchProcessFilter = ""
+									} else {
+										u.MatchProcessFilter = chosen
+									}
+									u.MatchPage = 0
+									clear(u.MatchSelected)
+									u.RefreshMatchAuditAsync()
+									u.bumpUI()
+								})
+						})
+
+						// Removable active process filter chip
+						ui.Dynamic(func() {
+							u.UIRev.Get()
+							u.DataRev.Get()
+							if u.MatchProcessFilter != "" {
+								u.activeFilterChip(u.MatchProcessFilter, func() {
+									u.MatchProcessFilter = ""
+									u.MatchPage = 0
+									clear(u.MatchSelected)
+									u.RefreshMatchAuditAsync()
+									u.bumpUI()
+								})
 							}
 						})
-						ui.Select(curProcSig, procOpts).
-							Style(s.Width(138)).
-							Label(func() string { u.UIRev.Get(); return u.T("match.col_process") }).
-							OnChange(func() {
-								chosen := curProcSig.Peek()
-								if chosen == u.T("match.process_all") {
-									u.MatchProcessFilter = ""
-								} else {
-									u.MatchProcessFilter = chosen
-								}
-								u.MatchPage = 0
-								clear(u.MatchSelected)
-								u.RefreshMatchAuditAsync()
-								u.bumpUI()
-							})
 					})
 
-					u.MatchSearchEl = ui.TextInput(u.MatchSearchQuery).
-						Placeholder(func() string { u.UIRev.Get(); return u.T("match.search_placeholder") }).
-						Style(s.Width(func() s.Length {
+					u.MatchSearchEl = u.searchInputWithClear(
+						u.MatchSearchQuery,
+						func() string { u.UIRev.Get(); return u.T("match.search_placeholder") },
+						func() s.Length {
 							if isCompactMemo.Get() {
 								return s.Px(140)
 							}
-							return s.Px(190)
-						})).
-						Label(func() string { u.UIRev.Get(); return u.T("match.search_placeholder") })
+							return s.Px(195)
+						},
+						func() {
+							u.MatchPage = 0
+							u.RefreshMatchAuditAsync()
+						},
+					)
 
 					ui.Watch(func() string { return u.MatchSearchQuery.Get() }, func(_, _ string) {
 						u.MatchPage = 0
 						u.RefreshMatchAuditAsync()
 					})
+
+					ui.Spacer()
 
 					ui.DynamicOn(u.Locale, func(_ string) {
 						u.shSegmented(u.MatchSortSig, func(_ int) {
@@ -381,8 +450,8 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 						u.DataRev.Get()
 						u.UIRev.Get()
 						disabled := len(u.MatchAuditSnap.Rows) == 0
-						isProcDim := u.MatchDimSig.Get() == 2
-						isIPDim := u.MatchDimSig.Get() == 3
+						isProcDim := u.MatchViewModeSig.Get() == 1
+						isIPDim := u.MatchViewModeSig.Get() == 0 && u.MatchHostTypeSig.Get() == 2
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 							u.shBtn(BtnActive, IconFileCode, u.T("match.copy_yaml")).Disabled(disabled).OnClick(func() {
 								copyExport(storage.MatchExportYAML)
@@ -402,7 +471,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 
 		// 3. Paginated Persistent MATCH Audit Table
 		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.ScrollView().ScrollbarAxes(false, true).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				ui.Dynamic(func() {
 					u.DataRev.Get()
 					u.UIRev.Get()
@@ -410,7 +479,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 					compact := isCompactMemo.Get()
 					allRows := u.MatchAuditSnap.Rows
 					grouped := u.MatchGroupDomain.Peek()
-					isProcDim := u.MatchDimSig.Get() == 2
+					isProcDim := u.MatchViewModeSig.Get() == 1
 
 					if len(allRows) == 0 {
 						emptyTitle := u.T("match.empty_pending")
@@ -552,7 +621,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 									drillBtn.Children(renderPrimary)
 									drillBtn.OnClick(func() {
 										u.MatchProcessFilter = r.Process
-										u.MatchDimSig.Set(0)
+										u.MatchViewModeSig.Set(0)
 										u.MatchPage = 0
 										clear(u.MatchSelected)
 										u.RefreshMatchAuditAsync()
@@ -647,7 +716,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 									if r.Process != "" && r.Process != "(unknown)" {
 										m.Item(u.T("match.filter_by_process_tip")).OnClick(func() {
 											u.MatchProcessFilter = r.Process
-											u.MatchDimSig.Set(0)
+											u.MatchViewModeSig.Set(0)
 											u.MatchPage = 0
 											clear(u.MatchSelected)
 											u.RefreshMatchAuditAsync()
@@ -687,7 +756,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 			})
 		})
 
-		// 4. Pagination Footer Bar (pinned at bottom whenever rows > matchPageSize)
+		// 4. Pagination Footer Bar (pinned at bottom with page size selector & Prev/Next controls)
 		ui.Dynamic(func() {
 			u.DataRev.Get()
 			u.UIRev.Get()
@@ -696,6 +765,21 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 				return
 			}
 			page, totalPages, start, end := u.matchPageBounds(total)
+			curSize := u.matchPageSize()
+			sizeLabels := make([]string, len(matchPageSizeOptions))
+			curSizeLabel := ""
+			for i, n := range matchPageSizeOptions {
+				lbl := u.T("match.page_size_opt", "size", fmt.Sprint(n))
+				sizeLabels[i] = lbl
+				if n == curSize {
+					curSizeLabel = lbl
+				}
+			}
+			if curSizeLabel == "" {
+				curSizeLabel = sizeLabels[0]
+			}
+			sizeSig := ui.NewSignal(curSizeLabel)
+
 			ui.Row().
 				Style(
 					s.Width(s.Fill),
@@ -704,7 +788,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 					s.BorderColor(s.Palette.Border),
 					s.BorderWidth(1, 0, 0, 0),
 					s.Align(s.Center),
-					s.Gap(8),
+					s.Gap(10),
 					s.NoShrink(true),
 				).
 				Children(func() {
@@ -713,6 +797,22 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 						"end", fmt.Sprint(end),
 						"total", fmt.Sprint(total),
 					)).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+
+					ui.Select(sizeSig, sizeLabels).
+						Style(s.Width(96)).
+						Label(curSizeLabel).
+						OnChange(func() {
+							chosen := sizeSig.Peek()
+							for i, lbl := range sizeLabels {
+								if lbl == chosen && u.MatchPageSize != matchPageSizeOptions[i] {
+									u.MatchPageSize = matchPageSizeOptions[i]
+									u.MatchPage = 0
+									clear(u.MatchSelected)
+									u.bumpUI()
+									break
+								}
+							}
+						})
 
 					ui.Spacer()
 

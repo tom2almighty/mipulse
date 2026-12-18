@@ -20,6 +20,7 @@ import (
 
 func (u *AppUI) renderCorePage(isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().
+		ScrollbarAxes(false, true).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
@@ -711,6 +712,7 @@ func (u *AppUI) renderProfilesSection(isCompactMemo *ui.Memo[bool]) {
 
 func (u *AppUI) renderBackendsPage(isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().
+		ScrollbarAxes(false, true).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),

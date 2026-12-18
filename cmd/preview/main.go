@@ -403,10 +403,11 @@ func seedMockData(store *storage.Storage, b1ID, b2ID int64) {
 		{b2ID, "iPhone-16", "icloud.com", "DIRECT", "RuleSet:apple-cn", "normal", "192.168.1.28", 92, 44, 53},
 	}
 
-	// Seed 24h hourly buckets (plus fine 1m buckets for last 1h) and 10 prior days for 7D/30D views.
+	// Seed 24h hourly buckets (including current hour) and 11 prior days for 7D/30D/All views.
+	nowHour := now.Truncate(time.Hour)
 	var buckets []storage.TrafficBucketEntry
-	for h := 23; h >= 1; h-- {
-		ts := now.Add(-time.Duration(h) * time.Hour).UnixMilli()
+	for h := 23; h >= 0; h-- {
+		ts := nowHour.Add(-time.Duration(h) * time.Hour).UnixMilli()
 		wave := 0.55 + 0.45*math.Sin(float64(h)*0.45+0.6)
 		for idx, sd := range seeds {
 			scale := wave * (0.7 + 0.3*math.Cos(float64(h+idx))) / 18.0
@@ -418,45 +419,18 @@ func seedMockData(store *storage.Storage, b1ID, b2ID int64) {
 			buckets = append(buckets, storage.TrafficBucketEntry{
 				BackendID:     sd.backendID,
 				BucketStart:   ts,
-				BucketEnd:     ts + 60_000,
+				BucketEnd:     ts + storage.HourlyBucketMs,
 				SourceIP:      sd.srcIP,
 				Host:          sd.host,
 				DestinationIP: "104.18.32.47",
 				Process:       sd.process,
 				Outbound:      sd.outbound,
-				ChainsJSON:    fmt.Sprintf(`["%s"]`, sd.outbound),
+				IsDirect:      strings.EqualFold(sd.outbound, "DIRECT"),
 				RuleGroup:     sd.rule,
 				DNSMode:       sd.dnsMode,
-				Network:       "tcp",
 				Upload:        up,
 				Download:      down,
 				HitCount:      max(int64(float64(sd.hits)*scale), 1),
-			})
-		}
-	}
-	// Last 60 minutes (every 3 minutes) for crisp 1H chart.
-	for m := 57; m >= 0; m -= 3 {
-		ts := now.Add(-time.Duration(m) * time.Minute).UnixMilli()
-		wave := 0.6 + 0.4*math.Sin(float64(m)*0.22)
-		for i := range 6 {
-			sd := seeds[i]
-			scale := wave / 65.0
-			buckets = append(buckets, storage.TrafficBucketEntry{
-				BackendID:     sd.backendID,
-				BucketStart:   ts,
-				BucketEnd:     ts + 60_000,
-				SourceIP:      sd.srcIP,
-				Host:          sd.host,
-				DestinationIP: "104.18.32.47",
-				Process:       sd.process,
-				Outbound:      sd.outbound,
-				ChainsJSON:    fmt.Sprintf(`["%s"]`, sd.outbound),
-				RuleGroup:     sd.rule,
-				DNSMode:       sd.dnsMode,
-				Network:       "tcp",
-				Upload:        int64(sd.upMB * 1024 * 1024 * scale),
-				Download:      int64(sd.downMB * 1024 * 1024 * scale),
-				HitCount:      max(int64(float64(sd.hits)*scale*2), 1),
 			})
 		}
 	}
@@ -468,16 +442,15 @@ func seedMockData(store *storage.Storage, b1ID, b2ID int64) {
 			buckets = append(buckets, storage.TrafficBucketEntry{
 				BackendID:     sd.backendID,
 				BucketStart:   dayTs,
-				BucketEnd:     dayTs + 60_000,
+				BucketEnd:     dayTs + storage.HourlyBucketMs,
 				SourceIP:      sd.srcIP,
 				Host:          sd.host,
 				DestinationIP: "104.18.32.47",
 				Process:       sd.process,
 				Outbound:      sd.outbound,
-				ChainsJSON:    fmt.Sprintf(`["%s"]`, sd.outbound),
+				IsDirect:      strings.EqualFold(sd.outbound, "DIRECT"),
 				RuleGroup:     sd.rule,
 				DNSMode:       sd.dnsMode,
-				Network:       "tcp",
 				Upload:        int64(sd.upMB * 1024 * 1024 * wave * 0.9),
 				Download:      int64(sd.downMB * 1024 * 1024 * wave * 0.9),
 				HitCount:      max(int64(float64(sd.hits)*wave*2), 2),
@@ -513,7 +486,7 @@ func seedMockData(store *storage.Storage, b1ID, b2ID int64) {
 
 	var ruleBuckets []storage.RuleHitBucketEntry
 	for h := 23; h >= 0; h-- {
-		ts := now.Add(-time.Duration(h) * time.Hour).UnixMilli()
+		ts := nowHour.Add(-time.Duration(h) * time.Hour).UnixMilli()
 		wave := 0.5 + 0.5*math.Sin(float64(h)*0.4)
 		for _, r := range rules {
 			if r.RawHit == 0 {
@@ -524,7 +497,7 @@ func seedMockData(store *storage.Storage, b1ID, b2ID int64) {
 			ruleBuckets = append(ruleBuckets, storage.RuleHitBucketEntry{
 				BackendID:   b1ID,
 				BucketStart: ts,
-				BucketEnd:   ts + 60_000,
+				BucketEnd:   ts + storage.HourlyBucketMs,
 				RuleType:    r.RuleType,
 				Payload:     r.Payload,
 				Proxy:       r.Proxy,

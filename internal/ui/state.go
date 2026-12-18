@@ -32,7 +32,6 @@ const (
 type TimeRange string
 
 const (
-	Range1H     TimeRange = "1h"
 	Range24H    TimeRange = "24h"
 	Range7D     TimeRange = "7d"
 	Range30D    TimeRange = "30d"
@@ -70,7 +69,6 @@ type AppUI struct {
 	ExplorerSearchEl     ui.Element
 	RulesSearchEl        ui.Element
 	MainScroll           *ui.ScrollState
-	BreakdownScroll      *ui.ScrollState
 	DrillScroll          *ui.ScrollState
 	RulesInspectorScroll *ui.ScrollState
 
@@ -95,7 +93,6 @@ type AppUI struct {
 	BreakdownTab      int // 0: Outbounds, 1: Processes, 2: Hosts
 	BreakdownTabSig   *ui.Signal[int]
 	TrendHoverIdx     *ui.Signal[int]
-	DonutHoverIdx     *ui.Signal[int]
 
 	// Explorer & Flow state
 	AnalyticsDimIdx   int // 0: Process, 1: Host, 2: Outbound, 3: Rule, 4: Device, 5: DNS
@@ -139,9 +136,11 @@ type AppUI struct {
 	RuleTestResultScroll *ui.ScrollState
 
 	// MATCH fallback audit inbox state
-	MatchDimSig        *ui.Signal[int] // 0: all, 1: domain, 2: process, 3: ip
+	MatchViewModeSig   *ui.Signal[int] // 0: targets (host/IP), 1: processes (aggregated)
+	MatchHostTypeSig   *ui.Signal[int] // 0: all targets, 1: domains only, 2: IPs only
 	MatchProcessFilter string
 	MatchPage          int
+	MatchPageSize      int
 	MatchStatusSig     *ui.Signal[int] // 0: pending, 1: resolved, 2: ignored, 3: all
 	MatchSortSig       *ui.Signal[int] // 0: hits, 1: traffic, 2: recent
 	MatchGroupDomain   *ui.Signal[bool]
@@ -221,7 +220,6 @@ type AppUI struct {
 	statsSeq       atomic.Uint64
 	lastStatsAt    time.Time
 	lastMyGoLocale string
-	lastThemeKey   *theme.Key
 }
 
 func NewAppUI(app *appstate.AppState) *AppUI {
@@ -245,12 +243,11 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		ExplorerSplitW:         ui.NewSignal(float32(360)),
 		RulesSplitW:            ui.NewSignal(float32(360)),
 		MainScroll:             ui.NewScrollState(),
-		BreakdownScroll:        ui.NewScrollState(),
 		DrillScroll:            ui.NewScrollState(),
 		RulesInspectorScroll:   ui.NewScrollState(),
 		RuleTestResultScroll:   ui.NewScrollState(),
 		Range:                  Range24H,
-		RangeSig:               ui.NewSignal(1),
+		RangeSig:               ui.NewSignal(0),
 		CustomStartStr:         ui.NewSignal(""),
 		CustomEndStr:           ui.NewSignal(""),
 		CustomStartDate:        ui.NewSignal(now.AddDate(0, 0, -7)),
@@ -261,7 +258,6 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		TrendMetricSig:         ui.NewSignal(0),
 		BreakdownTabSig:        ui.NewSignal(0),
 		TrendHoverIdx:          ui.NewSignal(-1),
-		DonutHoverIdx:          ui.NewSignal(-1),
 		AnalyticsDimSig:        ui.NewSignal(0),
 		SearchQuery:            ui.NewSignal(""),
 		SortBy:                 storage.SortTotal,
@@ -284,7 +280,9 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		RuleTestPort:           ui.NewSignal(""),
 		RuleTestProcess:        ui.NewSignal(""),
 		RuleTestNetworkSig:     ui.NewSignal(0),
-		MatchDimSig:            ui.NewSignal(0),
+		MatchViewModeSig:       ui.NewSignal(0),
+		MatchHostTypeSig:       ui.NewSignal(0),
+		MatchPageSize:          20,
 		MatchStatusSig:         ui.NewSignal(0),
 		MatchSortSig:           ui.NewSignal(0),
 		MatchGroupDomain:       ui.NewSignal(true),
@@ -514,8 +512,6 @@ func (u *AppUI) RefreshStorageStatsAsync() {
 func (u *AppUI) resolveQueryWindow() (startMs, endMs int64, bucketMs int64, useSummary bool) {
 	nowMs := time.Now().UnixMilli()
 	switch u.Range {
-	case Range1H:
-		return nowMs - 3600_000, nowMs, 60_000, false
 	case Range7D:
 		return nowMs - 7*storage.DailyBucketMs, nowMs, storage.DailyBucketMs, true
 	case Range30D:
@@ -534,17 +530,14 @@ func (u *AppUI) resolveQueryWindow() (startMs, endMs int64, bucketMs int64, useS
 				e = *ePtr
 			}
 			span := e - s
-			if span <= 2*3600_000 {
-				return s, e, 60_000, false
-			}
 			if span <= 2*storage.DailyBucketMs {
-				return s, e, 3600_000, false
+				return s, e, storage.HourlyBucketMs, false
 			}
 			return s, e, storage.DailyBucketMs, true
 		}
 		fallthrough
-	default: // Range24H
-		return nowMs - storage.DailyBucketMs, nowMs, 3600_000, false
+	default: // Range24H (1D)
+		return nowMs - storage.DailyBucketMs, nowMs, storage.HourlyBucketMs, false
 	}
 }
 
@@ -625,7 +618,7 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 	now := time.Now()
 	keyChanged := key != u.lastQueryKey
 	verChanged := ver != u.lastDataVer
-	rollingWindow := u.Range == Range1H || u.Range == Range24H
+	rollingWindow := u.Range == Range24H
 
 	if !force && !keyChanged {
 		if verChanged && now.Sub(u.lastQueryAt) < 2*time.Second {
@@ -782,7 +775,5 @@ func (u *AppUI) SyncThemeAndLocale() theme.Palette {
 	theme.SyncSource(cfg.Ui.Theme)
 	pal := theme.Resolve(cfg.Ui)
 	c.SetTheme(pal.UI)
-	k := pal.Key
-	u.lastThemeKey = &k
 	return pal
 }

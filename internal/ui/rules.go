@@ -209,15 +209,31 @@ func (u *AppUI) renderRulesAnalyticsTab(palMemo *ui.Memo[theme.Palette], sizeRea
 						})
 				})
 
-				u.RulesSearchEl = ui.TextInput(u.RuleSearchQuery).
-					Placeholder(func() string { u.UIRev.Get(); return u.T("rules.search_placeholder") }).
-					Style(s.Width(func() s.Length {
+				// Removable active proxy filter chip
+				ui.Dynamic(func() {
+					u.UIRev.Get()
+					u.DataRev.Get()
+					if u.RuleProxyFilter != "" {
+						u.activeFilterChip(u.RuleProxyFilter, func() {
+							u.RuleProxyFilter = ""
+							u.setSelectedRuleKey("")
+							u.bumpUI()
+							u.TriggerOverviewQuery(true, isCompactMemo.Peek())
+						})
+					}
+				})
+
+				u.RulesSearchEl = u.searchInputWithClear(
+					u.RuleSearchQuery,
+					func() string { u.UIRev.Get(); return u.T("rules.search_placeholder") },
+					func() s.Length {
 						if isCompactMemo.Get() {
 							return s.Px(150)
 						}
 						return s.Px(200)
-					})).
-					Label(func() string { u.UIRev.Get(); return u.T("rules.search_placeholder") })
+					},
+					nil,
+				)
 
 				ui.Spacer()
 
@@ -276,7 +292,7 @@ func (u *AppUI) renderRulesAnalyticsTab(palMemo *ui.Memo[theme.Palette], sizeRea
 					filtered := u.filterRuleRows(snap.Rows)
 
 					if u.SelectedRuleKey != "" && snap.SelectedRow != nil {
-						ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.InspectorBg)).TrackScroll(u.MainScroll).Children(func() {
+						ui.ScrollView().ScrollbarAxes(false, true).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(pal.InspectorBg)).TrackScroll(u.MainScroll).Children(func() {
 							u.renderRulesInspector(pal, snap, true, isCompact, wsW-40)
 						})
 					} else {
@@ -296,6 +312,7 @@ func (u *AppUI) renderRulesAnalyticsTab(palMemo *ui.Memo[theme.Palette], sizeRea
 					})
 				}, func() {
 					ui.ScrollView().
+						ScrollbarAxes(false, true).
 						Style(
 							s.Width(s.Fill),
 							s.Height(s.Fill),
@@ -488,7 +505,11 @@ func (u *AppUI) renderRulesListSection(pal theme.Palette, snap storage.RuleAnaly
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(12, 20), s.Gap(8)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-			ui.Text(u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
+			countText := format.FormatCount(int64(len(rows)))
+			if len(snap.Rows) > len(rows) && strings.TrimSpace(u.RuleSearchQuery.Peek()) != "" {
+				countText = fmt.Sprintf("%s / %s", format.FormatCount(int64(len(rows))), format.FormatCount(int64(len(snap.Rows))))
+			}
+			ui.Text(u.T("explorer.active_items")+": "+countText).Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 			ui.Spacer()
 		})
 
@@ -525,7 +546,7 @@ func (u *AppUI) renderRulesListSection(pal theme.Palette, snap storage.RuleAnaly
 		}
 
 		// Table header: first column is clickable rule-order (#) sort
-		ui.Row().Style(s.Width(s.Fill), s.Padding(4, 10), s.BorderColor(s.Palette.Border), s.Gap(6), s.Align(s.Center), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(4, 14, 4, 10), s.BorderColor(s.Palette.Border), s.Gap(6), s.Align(s.Center), s.NoShrink(true), s.BorderWidth(0, 0, 1, 0)).Children(func() {
 			sortBtn("#", storage.RuleSortIndex, 42, s.Start, true)
 			ui.Text(u.T("rules.col_rule")).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.MinWidth(0))
 			if !isCompact {
@@ -584,7 +605,7 @@ func (u *AppUI) renderRulesListSection(pal theme.Palette, snap storage.RuleAnaly
 			})
 
 			btn.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 14, 0, 10), s.Gap(6), s.Align(s.Center)).Children(func() {
 					idxStr := "-"
 					if r.Active {
 						idxStr = fmt.Sprintf("#%d", r.RuleIndex)
@@ -673,7 +694,7 @@ func (u *AppUI) renderRulesListSection(pal theme.Palette, snap storage.RuleAnaly
 					})
 				}
 			})
-		}).KeepOffset(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(120))
+		}).KeepOffset(true).ScrollbarAxes(false, true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(120))
 	})
 }
 

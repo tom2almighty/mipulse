@@ -21,6 +21,7 @@ import (
 
 func (u *AppUI) renderSettingsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
 	ui.ScrollView().
+		ScrollbarAxes(false, true).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
@@ -742,7 +743,10 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 
 			ui.Divider()
 
-			retOpts := []uint32{7, 30, 90, 365}
+			retOpts := []uint32{3, 7, 30, 90}
+			if cfg.Monitor.RetentionDays == 365 {
+				retOpts = append(retOpts, 365)
+			}
 			retLabels := make([]string, len(retOpts))
 			retIdx := 1
 			for i, d := range retOpts {
@@ -751,7 +755,7 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 					retIdx = i
 				}
 			}
-			settingRow(u.T("storage.retention_title"), "", func() {
+			settingRow(u.T("storage.retention_title"), u.T("storage.retention_desc"), func() {
 				u.flatSegmented(retIdx, func(idx int) {
 					next := u.App.Core.Config()
 					next.Monitor.RetentionDays = retOpts[idx]

@@ -84,7 +84,7 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 				})
 		})
 
-		ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(20, 24)).TrackScroll(u.MainScroll).Children(func() {
+		ui.ScrollView().ScrollbarAxes(false, true).Style(style.Grow(1), style.Width(style.Fill), style.Padding(20, 24)).TrackScroll(u.MainScroll).Children(func() {
 			ui.Dynamic(func() {
 				u.DataRev.Get()
 				u.UIRev.Get()
@@ -153,15 +153,17 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					u.ExplorerSearchEl = ui.TextInput(u.SearchQuery).
-						Placeholder(func() string { u.UIRev.Get(); return u.T("explorer.search_placeholder") }).
-						Style(style.Width(func() style.Length {
+					u.ExplorerSearchEl = u.searchInputWithClear(
+						u.SearchQuery,
+						func() string { u.UIRev.Get(); return u.T("explorer.search_placeholder") },
+						func() style.Length {
 							if isCompactMemo.Get() {
 								return style.Px(150)
 							}
 							return style.Px(220)
-						})).
-						Label(func() string { u.UIRev.Get(); return u.T("explorer.search_placeholder") })
+						},
+						nil,
+					)
 
 					ui.DynamicOn(u.Locale, func(_ string) {
 						u.shSegmented(u.RankingMetricSig, func(idx int) {
@@ -227,11 +229,11 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 					filtered := u.filterRankingRows(snap.Rows)
 
 					if u.SelectedEntity != "" {
-						ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.InspectorBg)).TrackScroll(u.MainScroll).Children(func() {
+						ui.ScrollView().ScrollbarAxes(false, true).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.InspectorBg)).TrackScroll(u.MainScroll).Children(func() {
 							u.renderInspectorSection(pal, snap, curDim, true, isCompact)
 						})
 					} else {
-						u.renderRankingSection(pal, filtered, curDim, isCompact)
+						u.renderRankingSection(pal, filtered, len(snap.Rows), curDim, isCompact)
 					}
 				})
 			}, func() {
@@ -242,10 +244,11 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 						pal := palMemo.Get()
 						isCompact := isCompactMemo.Get()
 						filtered := u.filterRankingRows(u.AnalyticsSnap.Rows)
-						u.renderRankingSection(pal, filtered, u.analyticsDimension(), isCompact)
+						u.renderRankingSection(pal, filtered, len(u.AnalyticsSnap.Rows), u.analyticsDimension(), isCompact)
 					})
 				}, func() {
 					ui.ScrollView().
+						ScrollbarAxes(false, true).
 						Style(
 							style.Width(style.Fill),
 							style.Height(style.Fill),
@@ -298,7 +301,7 @@ func (u *AppUI) filterRankingRows(rows []storage.AggregatedRow) []storage.Aggreg
 	return filtered
 }
 
-func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.AggregatedRow, curDim storage.Dimension, isCompact bool) {
+func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.AggregatedRow, totalRows int, curDim storage.Dimension, isCompact bool) {
 	var grand, top3 int64
 	var maxVal int64 = 1
 	for i, r := range rows {
@@ -329,7 +332,11 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			ui.Text(u.T("explorer.top3_concentration")+": "+format.FormatShare(top3Share)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 			ui.Spacer()
-			ui.Text(u.T("explorer.active_items")+": "+format.FormatCount(int64(len(rows)))).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
+			countText := format.FormatCount(int64(len(rows)))
+			if totalRows > len(rows) && strings.TrimSpace(u.SearchQuery.Peek()) != "" {
+				countText = fmt.Sprintf("%s / %s", format.FormatCount(int64(len(rows))), format.FormatCount(int64(totalRows)))
+			}
+			ui.Text(u.T("explorer.active_items")+": "+countText).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted))
 		})
 
 		if len(rows) == 0 {
@@ -365,7 +372,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 			})
 		}
 
-		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 10), style.BorderColor(style.Palette.Border), style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(4, 14, 4, 10), style.BorderColor(style.Palette.Border), style.Gap(6), style.Align(style.Center), style.NoShrink(true), style.BorderWidth(0, 0, 1, 0)).Children(func() {
 			ui.Text("#").Style(style.Font(theme.MonoFont), style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
 			ui.Text(u.T("explorer.col_name")).Style(style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0))
 			if !isCompact {
@@ -454,7 +461,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 			})
 
 			btn.Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 14, 0, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Text(func() string { return fmt.Sprintf("%d", row.Index()+1) }).Style(style.Font(theme.MonoFont), style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
 					lblAttrs := []style.Attr{style.FontSize(theme.TextBase), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("...")}
 					if useMono {
@@ -503,7 +510,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 					})
 				}
 			})
-		}).KeepOffset(true).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(120))
+		}).KeepOffset(true).ScrollbarAxes(false, true).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(120))
 	})
 }
 
