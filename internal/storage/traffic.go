@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 )
 
 func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
@@ -37,6 +38,27 @@ func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
 	}
 	defer stmt.Close()
 
+	matchStmt, err := tx.Prepare(`
+		INSERT INTO match_records (
+			backend_id, host, process, last_outbound, last_dst_ip, dns_mode,
+			first_seen, last_seen, hit_count, upload, download, status, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+		ON CONFLICT(backend_id, host, process)
+		DO UPDATE SET
+			last_outbound = CASE WHEN excluded.last_seen >= match_records.last_seen AND excluded.last_outbound != '' THEN excluded.last_outbound ELSE match_records.last_outbound END,
+			last_dst_ip = CASE WHEN excluded.last_seen >= match_records.last_seen AND excluded.last_dst_ip != '' THEN excluded.last_dst_ip ELSE match_records.last_dst_ip END,
+			dns_mode = CASE WHEN excluded.last_seen >= match_records.last_seen AND excluded.dns_mode != '' THEN excluded.dns_mode ELSE match_records.dns_mode END,
+			first_seen = MIN(match_records.first_seen, excluded.first_seen),
+			last_seen = MAX(match_records.last_seen, excluded.last_seen),
+			hit_count = match_records.hit_count + excluded.hit_count,
+			upload = match_records.upload + excluded.upload,
+			download = match_records.download + excluded.download
+	`)
+	if err != nil {
+		return err
+	}
+	defer matchStmt.Close()
+
 	for _, e := range entries {
 		if _, err := stmt.Exec(
 			e.BackendID, e.BucketStart, e.BucketEnd,
@@ -45,6 +67,22 @@ func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
 			e.Upload, e.Download, e.HitCount,
 		); err != nil {
 			return err
+		}
+		if strings.EqualFold(e.RuleGroup, "match") {
+			host := strings.TrimSpace(e.Host)
+			if host != "" {
+				seenAt := e.BucketEnd
+				if seenAt <= 0 {
+					seenAt = e.BucketStart
+				}
+				if _, err := matchStmt.Exec(
+					e.BackendID, host, strings.TrimSpace(e.Process),
+					strings.TrimSpace(e.Outbound), strings.TrimSpace(e.DestinationIP), strings.TrimSpace(e.DNSMode),
+					e.BucketStart, seenAt, e.HitCount, e.Upload, e.Download, seenAt,
+				); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return tx.Commit()
@@ -216,6 +254,9 @@ func (s *Storage) ClearTraffic(backendID *int64) error {
 		if _, err := tx.Exec(`UPDATE rule_catalog SET last_hit_at = 0, last_miss_at = 0 WHERE backend_id = ?`, *backendID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM match_records WHERE backend_id = ?`, *backendID); err != nil {
+			return err
+		}
 	} else {
 		if _, err := tx.Exec(`DELETE FROM traffic_buckets`); err != nil {
 			return err
@@ -233,6 +274,9 @@ func (s *Storage) ClearTraffic(backendID *int64) error {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE rule_catalog SET last_hit_at = 0, last_miss_at = 0`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM match_records`); err != nil {
 			return err
 		}
 	}

@@ -222,13 +222,34 @@ func (s *Storage) initSchema() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_rule_daily_time ON rule_hit_daily (day_start, day_end);`,
 		`CREATE INDEX IF NOT EXISTS idx_rule_daily_backend_time ON rule_hit_daily (backend_id, day_start, day_end);`,
+		`CREATE TABLE IF NOT EXISTS match_records (
+			backend_id INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+			host TEXT NOT NULL,
+			process TEXT NOT NULL DEFAULT '',
+			last_outbound TEXT NOT NULL DEFAULT '',
+			last_dst_ip TEXT NOT NULL DEFAULT '',
+			dns_mode TEXT NOT NULL DEFAULT '',
+			first_seen INTEGER NOT NULL,
+			last_seen INTEGER NOT NULL,
+			hit_count INTEGER NOT NULL DEFAULT 0,
+			upload INTEGER NOT NULL DEFAULT 0,
+			download INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'pending',
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (backend_id, host, process)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_match_records_status_last ON match_records (status, last_seen DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_match_records_backend_status ON match_records (backend_id, status);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return err
 		}
 	}
-	return s.migrateTrafficDailyIfNeededLocked()
+	if err := s.migrateTrafficDailyIfNeededLocked(); err != nil {
+		return err
+	}
+	return s.backfillMatchRecordsIfEmptyLocked()
 }
 
 func (s *Storage) migrateTrafficDailyIfNeededLocked() error {

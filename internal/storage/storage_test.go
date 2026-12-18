@@ -3,6 +3,7 @@ package storage
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStorageLifecycleAndHybridQueries(t *testing.T) {
@@ -308,5 +309,118 @@ func TestClearRemovedRuleData(t *testing.T) {
 	}
 	if len(snap2.Rows) != 1 || snap2.Rows[0].Payload != "unsynced.com" || snap2.Rows[0].HitCount != 3 {
 		t.Fatalf("expected unsynced backend data preserved, got: %+v", snap2.Rows)
+	}
+}
+
+func TestMatchAuditPersistenceTriageAndExport(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "match_audit.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b, err := st.CreateBackend("local", "http://127.0.0.1:9090", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().Truncate(time.Minute)
+	oldTs := now.AddDate(0, 0, -45).UnixMilli()
+	recentTs := now.UnixMilli()
+
+	// Flush MATCH hits (subdomains + raw IP) and non-MATCH hits.
+	if err := st.FlushBuckets([]TrafficBucketEntry{
+		{
+			BackendID: b.ID, BucketStart: oldTs, BucketEnd: oldTs + 60_000,
+			SourceIP: "127.0.0.1", Host: "api.newservice.io", DestinationIP: "1.1.1.1",
+			Process: "chrome.exe", Outbound: "🇯🇵 日本 01", ChainsJSON: `["🇯🇵 日本 01"]`,
+			RuleGroup: "match", DNSMode: "fake-ip", Network: "tcp",
+			Upload: 100, Download: 500, HitCount: 5,
+		},
+		{
+			BackendID: b.ID, BucketStart: recentTs, BucketEnd: recentTs + 60_000,
+			SourceIP: "127.0.0.1", Host: "cdn.newservice.io", DestinationIP: "1.1.1.2",
+			Process: "chrome.exe", Outbound: "🇯🇵 日本 01", ChainsJSON: `["🇯🇵 日本 01"]`,
+			RuleGroup: "match", DNSMode: "fake-ip", Network: "tcp",
+			Upload: 200, Download: 800, HitCount: 7,
+		},
+		{
+			BackendID: b.ID, BucketStart: recentTs, BucketEnd: recentTs + 60_000,
+			SourceIP: "127.0.0.1", Host: "149.154.167.91", DestinationIP: "149.154.167.91",
+			Process: "Telegram.exe", Outbound: "🇸🇬 新加坡 01", ChainsJSON: `["🇸🇬 新加坡 01"]`,
+			RuleGroup: "match", DNSMode: "normal", Network: "tcp",
+			Upload: 50, Download: 300, HitCount: 3,
+		},
+		{
+			BackendID: b.ID, BucketStart: recentTs, BucketEnd: recentTs + 60_000,
+			SourceIP: "127.0.0.1", Host: "github.com", DestinationIP: "140.82.112.4",
+			Process: "Code.exe", Outbound: "🇯🇵 日本 01", ChainsJSON: `["🇯🇵 日本 01"]`,
+			RuleGroup: "ruleset:github", DNSMode: "fake-ip", Network: "tcp",
+			Upload: 100, Download: 900, HitCount: 10,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Expire old traffic_buckets; match_records must survive!
+	if _, err := st.CleanupExpiredDetails(now.UnixMilli(), 30); err != nil {
+		t.Fatal(err)
+	}
+
+	// Grouped query should collapse api.newservice.io + cdn.newservice.io into newservice.io (12 hits).
+	snap, err := st.QueryMatchAudit(MatchAuditQuery{
+		BackendID:   &b.ID,
+		Status:      MatchStatusPending,
+		SortBy:      MatchSortHits,
+		GroupDomain: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.PendingCount != 2 || len(snap.Rows) != 2 {
+		t.Fatalf("got pending=%d rows=%d, want 2: %+v", snap.PendingCount, len(snap.Rows), snap.Rows)
+	}
+	if snap.Rows[0].Host != "newservice.io" || snap.Rows[0].HitCount != 12 || snap.Rows[0].SubCount != 2 {
+		t.Fatalf("unexpected grouped top row: %+v", snap.Rows[0])
+	}
+
+	// Mark newservice.io as resolved; verify status persists even when new hits arrive later.
+	if err := st.BatchSetMatchStatus(&b.ID, []MatchRecord{snap.Rows[0]}, true, MatchStatusResolved); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FlushBuckets([]TrafficBucketEntry{
+		{
+			BackendID: b.ID, BucketStart: recentTs + 60_000, BucketEnd: recentTs + 120_000,
+			SourceIP: "127.0.0.1", Host: "api.newservice.io", DestinationIP: "1.1.1.1",
+			Process: "chrome.exe", Outbound: "🇯🇵 日本 01", ChainsJSON: `["🇯🇵 日本 01"]`,
+			RuleGroup: "match", DNSMode: "fake-ip", Network: "tcp",
+			Upload: 10, Download: 20, HitCount: 2,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap2, err := st.QueryMatchAudit(MatchAuditQuery{
+		BackendID:   &b.ID,
+		Status:      MatchStatusPending,
+		SortBy:      MatchSortHits,
+		GroupDomain: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap2.PendingCount != 1 || snap2.ResolvedCount != 1 {
+		t.Fatalf("expected pending=1 resolved=1, got %+v", snap2)
+	}
+
+	// Test Mihomo rule export formats.
+	yamlText, yamlN := FormatMatchRules(snap.Rows, MatchExportYAML, "PROXY", true)
+	if yamlN != 2 || yamlText != "- DOMAIN-SUFFIX,newservice.io,PROXY\n- IP-CIDR,149.154.167.91/32,PROXY,no-resolve" {
+		t.Fatalf("unexpected yaml export (%d):\n%s", yamlN, yamlText)
+	}
+	domText, domN := FormatMatchRules(snap.Rows, MatchExportDomainSet, "PROXY", true)
+	if domN != 1 || domText != "+.newservice.io" {
+		t.Fatalf("unexpected domain set export (%d):\n%s", domN, domText)
 	}
 }
