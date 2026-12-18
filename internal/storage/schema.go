@@ -44,14 +44,22 @@ type TrafficBucketEntry struct {
 	HitCount      int64
 }
 
+type StorageBreakdownItem struct {
+	Key   string // "traffic_detail", "traffic_daily", "rule_data", "match_records", "wal", "freelist", "other"
+	Rows  int64  // -1 for non-row segments (wal, freelist)
+	Bytes int64
+}
+
 type StorageStats struct {
 	DBSizeBytes     int64
 	WALSizeBytes    int64
+	FreelistBytes   int64
 	DetailRowCount  int64
 	SummaryRowCount int64
 	OldestDetailTs  *int64
 	OldestSummaryTs *int64
 	NewestTs        *int64
+	Breakdown       []StorageBreakdownItem
 }
 
 type Storage struct {

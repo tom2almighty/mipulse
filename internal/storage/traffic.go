@@ -371,13 +371,27 @@ func (s *Storage) StorageStats() (StorageStats, error) {
 		WALSizeBytes: walSize,
 	}
 
-	var ruleDetailRows, ruleDailyRows int64
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_buckets`).Scan(&stats.DetailRowCount)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_daily`).Scan(&stats.SummaryRowCount)
+	var trafficDetailRows, trafficDailyRows, ruleDetailRows, ruleDailyRows, ruleCatalogRows, matchRows int64
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_buckets`).Scan(&trafficDetailRows)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_daily`).Scan(&trafficDailyRows)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_buckets`).Scan(&ruleDetailRows)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_daily`).Scan(&ruleDailyRows)
-	stats.DetailRowCount += ruleDetailRows
-	stats.SummaryRowCount += ruleDailyRows
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_catalog`).Scan(&ruleCatalogRows)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM match_records`).Scan(&matchRows)
+	stats.DetailRowCount = trafficDetailRows + ruleDetailRows
+	stats.SummaryRowCount = trafficDailyRows + ruleDailyRows
+
+	var pageSize, pageCount, freelistCount int64
+	_ = s.db.QueryRow(`PRAGMA page_size`).Scan(&pageSize)
+	_ = s.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount)
+	_ = s.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelistCount)
+	stats.FreelistBytes = freelistCount * pageSize
+	stats.Breakdown = s.computeStorageBreakdownLocked(
+		dbSize, walSize, stats.FreelistBytes,
+		trafficDetailRows, trafficDailyRows,
+		ruleDetailRows+ruleDailyRows+ruleCatalogRows,
+		matchRows,
+	)
 
 	var od, osum, nd, nsum sql.NullInt64
 	var rod, rosum, rnd, rnsum sql.NullInt64
@@ -413,6 +427,113 @@ func (s *Storage) StorageStats() (StorageStats, error) {
 	stats.OldestSummaryTs = pickMin(osum, rosum)
 	stats.NewestTs = pickMax(nd, nsum, rnd, rnsum)
 	return stats, nil
+}
+
+func classifyStorageObject(tableName string) string {
+	switch strings.ToLower(strings.TrimSpace(tableName)) {
+	case "traffic_buckets":
+		return "traffic_detail"
+	case "traffic_daily":
+		return "traffic_daily"
+	case "rule_hit_buckets", "rule_hit_daily", "rule_catalog":
+		return "rule_data"
+	case "match_records":
+		return "match_records"
+	default:
+		return "other"
+	}
+}
+
+func (s *Storage) computeStorageBreakdownLocked(
+	dbSize, walSize, freelistBytes int64,
+	trafficDetailRows, trafficDailyRows, ruleRows, matchRows int64,
+) []StorageBreakdownItem {
+	bucketBytes := map[string]int64{
+		"traffic_detail": 0,
+		"traffic_daily":  0,
+		"rule_data":      0,
+		"match_records":  0,
+		"other":          0,
+	}
+
+	// Map every table and index name to its parent table so index pages count toward the right logical section.
+	objToTable := make(map[string]string)
+	if mRows, err := s.db.Query(`SELECT name, tbl_name FROM sqlite_master WHERE type IN ('table', 'index')`); err == nil {
+		for mRows.Next() {
+			var name, tbl string
+			if scanErr := mRows.Scan(&name, &tbl); scanErr == nil {
+				objToTable[name] = tbl
+			}
+		}
+		_ = mRows.Err()
+		_ = mRows.Close()
+	}
+
+	usedDBStat := false
+	if dsRows, err := s.db.Query(`SELECT name, SUM(pgsize) FROM dbstat GROUP BY name`); err == nil {
+		var sumPages int64
+		for dsRows.Next() {
+			var name string
+			var sz int64
+			if scanErr := dsRows.Scan(&name, &sz); scanErr == nil {
+				tbl := name
+				if parent, ok := objToTable[name]; ok {
+					tbl = parent
+				}
+				bucketBytes[classifyStorageObject(tbl)] += sz
+				sumPages += sz
+			}
+		}
+		if dsRows.Err() == nil && sumPages > 0 {
+			usedDBStat = true
+		}
+		_ = dsRows.Close()
+	}
+
+	// Fallback if dbstat virtual table is unavailable: allocate active DB bytes proportionally by stored row payload weight.
+	if !usedDBStat {
+		activeBytes := max(dbSize-freelistBytes, 0)
+		var wDetail, wDaily, wRule, wMatch, wOther int64
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(source_ip)+LENGTH(host)+LENGTH(destination_ip)+LENGTH(process)+LENGTH(outbound)+LENGTH(chains_json)+LENGTH(rule_group)+LENGTH(dns_mode)+LENGTH(network)+160), 0) FROM traffic_buckets`).Scan(&wDetail)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(dimension)+LENGTH(label)+LENGTH(secondary_label)+LENGTH(dns_mode)+120), 0) FROM traffic_daily`).Scan(&wDaily)
+		var wr1, wr2, wr3 int64
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_buckets`).Scan(&wr1)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_daily`).Scan(&wr2)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+96), 0) FROM rule_catalog`).Scan(&wr3)
+		wRule = wr1 + wr2 + wr3
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(host)+LENGTH(process)+LENGTH(last_outbound)+LENGTH(last_dst_ip)+LENGTH(dns_mode)+LENGTH(status)+128), 0) FROM match_records`).Scan(&wMatch)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(key)+LENGTH(value)+48), 0) FROM app_settings`).Scan(&wOther)
+		if wOther < 4096 && activeBytes > 0 {
+			wOther = 4096
+		}
+		totalW := wDetail + wDaily + wRule + wMatch + wOther
+		if totalW > 0 && activeBytes > 0 {
+			alloc := func(w int64) int64 { return int64(float64(activeBytes) * (float64(w) / float64(totalW))) }
+			bucketBytes["traffic_detail"] = alloc(wDetail)
+			bucketBytes["traffic_daily"] = alloc(wDaily)
+			bucketBytes["rule_data"] = alloc(wRule)
+			bucketBytes["match_records"] = alloc(wMatch)
+			assigned := bucketBytes["traffic_detail"] + bucketBytes["traffic_daily"] + bucketBytes["rule_data"] + bucketBytes["match_records"]
+			bucketBytes["other"] = max(activeBytes-assigned, 0)
+		}
+	}
+
+	items := []StorageBreakdownItem{
+		{Key: "traffic_detail", Rows: trafficDetailRows, Bytes: bucketBytes["traffic_detail"]},
+		{Key: "traffic_daily", Rows: trafficDailyRows, Bytes: bucketBytes["traffic_daily"]},
+		{Key: "rule_data", Rows: ruleRows, Bytes: bucketBytes["rule_data"]},
+		{Key: "match_records", Rows: matchRows, Bytes: bucketBytes["match_records"]},
+	}
+	if bucketBytes["other"] > 0 {
+		items = append(items, StorageBreakdownItem{Key: "other", Rows: -1, Bytes: bucketBytes["other"]})
+	}
+	if walSize > 0 {
+		items = append(items, StorageBreakdownItem{Key: "wal", Rows: -1, Bytes: walSize})
+	}
+	if freelistBytes > 0 {
+		items = append(items, StorageBreakdownItem{Key: "freelist", Rows: -1, Bytes: freelistBytes})
+	}
+	return items
 }
 
 func (s *Storage) summaryCoveredEndLocked() int64 {

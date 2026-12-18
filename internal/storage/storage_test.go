@@ -119,7 +119,7 @@ func TestStorageLifecycleAndHybridQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	stats, err := st.StorageStats()
-	if err != nil || stats.DetailRowCount == 0 || stats.SummaryRowCount == 0 {
+	if err != nil || stats.DetailRowCount == 0 || stats.SummaryRowCount == 0 || len(stats.Breakdown) == 0 {
 		t.Fatalf("unexpected storage stats: %+v, err=%v", stats, err)
 	}
 }
@@ -422,5 +422,27 @@ func TestMatchAuditPersistenceTriageAndExport(t *testing.T) {
 	domText, domN := FormatMatchRules(snap.Rows, MatchExportDomainSet, "PROXY", true)
 	if domN != 1 || domText != "+.newservice.io" {
 		t.Fatalf("unexpected domain set export (%d):\n%s", domN, domText)
+	}
+
+	// Verify Process dimension grouping + PROCESS-NAME rule export + IP-only dimension.
+	procSnap, err := st.QueryMatchAudit(MatchAuditQuery{
+		BackendID: &b.ID,
+		Dimension: MatchDimProcess,
+		Status:    "all",
+	})
+	if err != nil || len(procSnap.Rows) != 2 || len(procSnap.Processes) != 2 {
+		t.Fatalf("unexpected process dim snap: %+v, err=%v", procSnap, err)
+	}
+	procYAML, procN := FormatMatchRules(procSnap.Rows, MatchExportYAML, "PROXY", true)
+	if procN != 2 || procYAML != "- PROCESS-NAME,chrome.exe,PROXY\n- PROCESS-NAME,Telegram.exe,PROXY" {
+		t.Fatalf("unexpected process yaml (%d):\n%s", procN, procYAML)
+	}
+	ipSnap, err := st.QueryMatchAudit(MatchAuditQuery{
+		BackendID: &b.ID,
+		Dimension: MatchDimIP,
+		Status:    "all",
+	})
+	if err != nil || len(ipSnap.Rows) != 1 || ipSnap.Rows[0].Host != "149.154.167.91" {
+		t.Fatalf("unexpected IP dim snap: %+v, err=%v", ipSnap, err)
 	}
 }

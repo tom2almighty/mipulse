@@ -32,6 +32,15 @@ const (
 	MatchExportDomainSet MatchExportFormat = "domain"
 )
 
+type MatchDimension string
+
+const (
+	MatchDimAll     MatchDimension = "all"
+	MatchDimDomain  MatchDimension = "domain"
+	MatchDimProcess MatchDimension = "process"
+	MatchDimIP      MatchDimension = "ip"
+)
+
 type MatchRecord struct {
 	Key          string
 	BackendID    int64
@@ -48,12 +57,15 @@ type MatchRecord struct {
 	Total        int64
 	Status       string
 	UpdatedAt    int64
-	SubCount     int // Distinct hostnames merged when GroupDomain is enabled
+	SubCount     int // Distinct hostnames merged (domain grouping or process aggregation)
+	IsProcessRow bool
 }
 
 type MatchAuditQuery struct {
 	BackendID     *int64
-	Status        string // "", "pending", "resolved", "ignored"
+	Dimension     MatchDimension // "all", "domain", "process", "ip"
+	ProcessFilter string         // optional exact process filter for non-process dimensions
+	Status        string         // "", "pending", "resolved", "ignored"
 	Search        string
 	SortBy        MatchSortBy
 	GroupDomain   bool
@@ -65,6 +77,7 @@ type MatchAuditSnapshot struct {
 	ResolvedCount int
 	IgnoredCount  int
 	TotalCount    int
+	Processes     []string // distinct processes sorted by hit count
 	Rows          []MatchRecord
 }
 
@@ -218,7 +231,31 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 		}
 	}
 
-	// Aggregate across backends or by eTLD+1 root domain if GroupDomain is enabled.
+	// Collect distinct processes (sorted by hit count) for the Process filter dropdown.
+	procHits := make(map[string]int64)
+	for _, r := range merged {
+		if r.Process != "" {
+			procHits[r.Process] += r.HitCount
+		}
+	}
+	procs := make([]string, 0, len(procHits))
+	for p := range procHits {
+		procs = append(procs, p)
+	}
+	sort.Slice(procs, func(i, j int) bool {
+		if procHits[procs[i]] != procHits[procs[j]] {
+			return procHits[procs[i]] > procHits[procs[j]]
+		}
+		return procs[i] < procs[j]
+	})
+
+	dim := opts.Dimension
+	if dim == "" {
+		dim = MatchDimAll
+	}
+	procFilter := strings.TrimSpace(opts.ProcessFilter)
+
+	// Aggregate across backends, by process, or by eTLD+1 root domain if GroupDomain is enabled.
 	type aggAcc struct {
 		rec           MatchRecord
 		distinctHosts map[string]struct{}
@@ -229,12 +266,38 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 	aggMap := make(map[string]*aggAcc, len(merged))
 
 	for _, r := range merged {
+		_, ipErr := netip.ParseAddr(strings.TrimSpace(r.Host))
+		isIP := ipErr == nil
+		switch dim {
+		case MatchDimDomain:
+			if isIP {
+				continue
+			}
+		case MatchDimIP:
+			if !isIP {
+				continue
+			}
+		}
+		if dim != MatchDimProcess && procFilter != "" && !strings.EqualFold(r.Process, procFilter) {
+			continue
+		}
+
 		dispHost := r.Host
+		dispProc := r.Process
+		isProcRow := false
 		key := r.Host + "\x00" + r.Process
-		if opts.GroupDomain {
+		if dim == MatchDimProcess {
+			isProcRow = true
+			if dispProc == "" {
+				dispProc = "(unknown)"
+			}
+			dispHost = dispProc
+			key = "proc:" + dispProc
+		} else if opts.GroupDomain && !isIP {
 			dispHost = mihomo.NormalizeHost(r.Host)
 			key = dispHost
 		}
+
 		acc, ok := aggMap[key]
 		if !ok {
 			acc = &aggAcc{
@@ -242,7 +305,7 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 					Key:          key,
 					BackendID:    r.BackendID,
 					Host:         dispHost,
-					Process:      r.Process,
+					Process:      dispProc,
 					LastOutbound: r.LastOutbound,
 					LastDstIP:    r.LastDstIP,
 					DNSMode:      r.DNSMode,
@@ -254,6 +317,7 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 					Total:        r.Total,
 					Status:       r.Status,
 					UpdatedAt:    r.UpdatedAt,
+					IsProcessRow: isProcRow,
 				},
 				distinctHosts: map[string]struct{}{r.Host: {}},
 				topProcTotal:  r.Total,
@@ -287,7 +351,7 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 		if r.UpdatedAt > acc.rec.UpdatedAt {
 			acc.rec.UpdatedAt = r.UpdatedAt
 		}
-		if r.Process != "" && (acc.rec.Process == "" || r.Total > acc.topProcTotal) {
+		if !isProcRow && r.Process != "" && (acc.rec.Process == "" || r.Total > acc.topProcTotal) {
 			acc.rec.Process = r.Process
 			acc.topProcTotal = r.Total
 		}
@@ -303,7 +367,7 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 		}
 	}
 
-	var snap MatchAuditSnapshot
+	snap := MatchAuditSnapshot{Processes: procs}
 	search := strings.ToLower(strings.TrimSpace(opts.Search))
 	wantStatus := strings.ToLower(strings.TrimSpace(opts.Status))
 
@@ -427,6 +491,28 @@ func (s *Storage) BatchSetMatchStatus(backendID *int64, items []MatchRecord, gro
 
 	for _, item := range items {
 		var affected int64
+		if item.IsProcessRow {
+			procVal := item.Process
+			if procVal == "(unknown)" {
+				procVal = ""
+			}
+			if backendID != nil && *backendID > 0 {
+				if _, err := tx.Exec(
+					`UPDATE match_records SET status = ?, updated_at = ? WHERE backend_id = ? AND process = ?`,
+					normStatus, nowMs, *backendID, procVal,
+				); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(
+					`UPDATE match_records SET status = ?, updated_at = ? WHERE process = ?`,
+					normStatus, nowMs, procVal,
+				); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if groupDomain {
 			root := mihomo.NormalizeHost(item.Host)
 			for _, ex := range existingHosts {
@@ -498,11 +584,24 @@ func FormatMatchRules(rows []MatchRecord, format MatchExportFormat, proxy string
 	var lines []string
 
 	for _, r := range rows {
-		host := strings.TrimSpace(r.Host)
-		if host == "" {
-			continue
+		var line string
+		if r.IsProcessRow {
+			proc := strings.TrimSpace(r.Process)
+			if proc == "" || proc == "(unknown)" || format == MatchExportDomainSet {
+				continue
+			}
+			if format == MatchExportClassical {
+				line = fmt.Sprintf("PROCESS-NAME,%s", proc)
+			} else {
+				line = fmt.Sprintf("- PROCESS-NAME,%s,%s", proc, target)
+			}
+		} else {
+			host := strings.TrimSpace(r.Host)
+			if host == "" {
+				continue
+			}
+			line = formatHostRuleLine(host, format, target, preferSuffix)
 		}
-		line := formatHostRuleLine(host, format, target, preferSuffix)
 		if line == "" {
 			continue
 		}
