@@ -95,7 +95,7 @@ func ProxyServerTargets(server, expectedHost string, port uint16) bool {
 		return false
 	}
 	exp := strings.ToLower(strings.Trim(strings.TrimSpace(expectedHost), "[]"))
-	for _, entry := range strings.Split(server, ";") {
+	for entry := range strings.SplitSeq(server, ";") {
 		part := strings.TrimSpace(entry)
 		if part == "" {
 			continue

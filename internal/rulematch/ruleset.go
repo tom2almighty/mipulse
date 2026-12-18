@@ -168,7 +168,7 @@ func parseTextOrYAMLEntries(raw []byte, format string) ([]string, error) {
 	// Fallback line parser for loose YAML payloads.
 	var out []string
 	inBody := false
-	for _, rawLine := range bytes.Split(raw, []byte{'\n'}) {
+	for rawLine := range bytes.SplitSeq(raw, []byte{'\n'}) {
 		line := strings.TrimSpace(string(rawLine))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -179,8 +179,8 @@ func parseTextOrYAMLEntries(raw []byte, format string) ([]string, error) {
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "-") {
-			item := strings.TrimSpace(strings.TrimPrefix(line, "-"))
+		if after, ok := strings.CutPrefix(line, "-"); ok {
+			item := strings.TrimSpace(after)
 			item = strings.Trim(item, `"'`)
 			if item != "" {
 				out = append(out, item)
@@ -195,7 +195,7 @@ func parseTextOrYAMLEntries(raw []byte, format string) ([]string, error) {
 
 func parseTextLines(raw []byte) []string {
 	var out []string
-	for _, rawLine := range bytes.Split(raw, []byte{'\n'}) {
+	for rawLine := range bytes.SplitSeq(raw, []byte{'\n'}) {
 		line := strings.TrimSpace(string(rawLine))
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue

@@ -227,9 +227,10 @@ func (m *Manager) CheckForUpdates(silent bool) (*ReleaseInfo, bool, error) {
 	assetName, _ := expectedAssetForPlatform()
 	var assetURL, checksumURL string
 	for _, a := range rel.Assets {
-		if a.Name == assetName {
+		switch a.Name {
+		case assetName:
 			assetURL = a.BrowserDownloadURL
-		} else if a.Name == ChecksumsAsset {
+		case ChecksumsAsset:
 			checksumURL = a.BrowserDownloadURL
 		}
 	}

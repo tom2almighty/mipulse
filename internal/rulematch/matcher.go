@@ -565,7 +565,7 @@ func matchLogicRule(
 }
 
 func matchPortSpec(spec string, port int) bool {
-	for _, seg := range strings.Split(spec, "/") {
+	for seg := range strings.SplitSeq(spec, "/") {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			continue

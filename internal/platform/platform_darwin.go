@@ -38,7 +38,7 @@ func (darwinAdapter) FindProcessByPath(exePath string) (uint32, error) {
 	if err != nil {
 		return 0, nil
 	}
-	for _, line := range strings.Fields(string(out)) {
+	for line := range strings.FieldsSeq(string(out)) {
 		if pid, err := strconv.ParseUint(strings.TrimSpace(line), 10, 32); err == nil && pid > 0 {
 			return uint32(pid), nil
 		}
@@ -85,7 +85,7 @@ func activeNetworkService() string {
 		return "Wi-Fi"
 	}
 	var fallback string
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "An asterisk") || strings.HasPrefix(line, "*") {
 			continue
@@ -114,7 +114,7 @@ func (darwinAdapter) GetSystemProxy() (SystemProxyState, error) {
 	}
 	var enabled bool
 	var server, port string
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		if k, v, ok := strings.Cut(line, ":"); ok {
 			key := strings.TrimSpace(k)
 			val := strings.TrimSpace(v)

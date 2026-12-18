@@ -305,14 +305,8 @@ func (c *CollectorService) processRulesSnapshotLocked(backendID int64, rt *backe
 			})
 		}
 
-		effLastHit := m.lastHitAt
-		if prev.lastHitAt > effLastHit {
-			effLastHit = prev.lastHitAt
-		}
-		effLastMiss := m.lastMissAt
-		if prev.lastMissAt > effLastMiss {
-			effLastMiss = prev.lastMissAt
-		}
+		effLastHit := max(m.lastHitAt, prev.lastHitAt)
+		effLastMiss := max(m.lastMissAt, prev.lastMissAt)
 
 		if !seen ||
 			prev.ruleIndex != m.ruleIndex ||

@@ -283,10 +283,7 @@ func (c *CollectorService) runBackendLoop(ctx context.Context, backendID int64, 
 		}
 		if err == nil {
 			c.processSnapshot(backendID, "http", snap)
-			pollMs := c.getMonitorConfig().PollIntervalMs
-			if pollMs < 500 {
-				pollMs = 500
-			}
+			pollMs := max(c.getMonitorConfig().PollIntervalMs, 500)
 			select {
 			case <-ctx.Done():
 				return
@@ -587,9 +584,10 @@ func (c *CollectorService) AggregatedStatus(backendID *int64) BackendStatus {
 		if st.Connected {
 			agg.Connected = true
 		}
-		if st.Transport == "ws" {
+		switch st.Transport {
+		case "ws":
 			hasWS = true
-		} else if st.Transport == "http" {
+		case "http":
 			hasHTTP = true
 		}
 		if agg.MihomoVersion == "" && st.MihomoVersion != "" {
@@ -873,10 +871,7 @@ func (c *CollectorService) ClearBufferRange(backendID *int64, startMs, endMs *in
 }
 
 func (c *CollectorService) FlushCompletedBuckets() error {
-	flushMs := int64(c.getMonitorConfig().FlushIntervalMs)
-	if flushMs < 10_000 {
-		flushMs = 10_000
-	}
+	flushMs := max(int64(c.getMonitorConfig().FlushIntervalMs), 10_000)
 	nowMs := time.Now().UnixMilli()
 	cutoff := (nowMs / flushMs) * flushMs
 	if err := c.flushMatching(func(e storage.TrafficBucketEntry) bool {

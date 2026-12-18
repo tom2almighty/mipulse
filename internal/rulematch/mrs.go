@@ -210,7 +210,7 @@ func (ds *MrsDomainSet) selectIthOne(i int) int {
 	}
 	rem := int(target - ds.onesPrefix[lo])
 	word := ds.labelBitmap[lo]
-	for k := 0; k < rem; k++ {
+	for range rem {
 		word &= word - 1
 	}
 	return (lo << 6) + bits.TrailingZeros64(word)
