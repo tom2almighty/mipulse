@@ -110,15 +110,16 @@ func (u *AppUI) Render() {
 		u.SyncMyGoLocale()
 	})
 
-	// Sync MyGo theme only when resolved theme Key changes.
+	// Sync MyGo theme scoped to this window's ui.Context so reopening a closed window always applies the active theme.
+	var appliedThemeKey *theme.Key
 	ui.Effect(func() {
 		pal := palMemo.Get()
-		if u.lastThemeKey == nil || *u.lastThemeKey != pal.Key {
+		if appliedThemeKey == nil || *appliedThemeKey != pal.Key {
 			cfg := u.App.Core.Config()
 			theme.SyncSource(cfg.Ui.Theme)
 			c.SetTheme(pal.UI)
 			k := pal.Key
-			u.lastThemeKey = &k
+			appliedThemeKey = &k
 		}
 	})
 
