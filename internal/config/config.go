@@ -134,7 +134,7 @@ func DefaultAppConfig() AppConfig {
 			AutoCheckUpdates: true,
 		},
 		Monitor: MonitorConfig{
-			RetentionDays:         30,
+			RetentionDays:         7,
 			FilterDirectTraffic:   false,
 			DomainGroupingEnabled: true,
 			PollIntervalMs:        5000,

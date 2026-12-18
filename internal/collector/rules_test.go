@@ -115,7 +115,7 @@ func TestCollectorRuleDeltasResetAndRestartPersistence(t *testing.T) {
 		BackendID: &b.ID,
 		StartMs:   t0.Add(-time.Minute).UnixMilli(),
 		EndMs:     t3.Add(time.Minute).UnixMilli(),
-	}, 60_000, storage.RuleFilterAll, storage.RuleSortHits, "", true)
+	}, storage.HourlyBucketMs, storage.RuleFilterAll, storage.RuleSortHits, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

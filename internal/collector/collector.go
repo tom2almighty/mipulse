@@ -2,7 +2,7 @@ package collector
 
 import (
 	"context"
-	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,17 +15,15 @@ import (
 )
 
 type BucketKey struct {
-	BackendID     int64
-	BucketStart   int64
-	SourceIP      string
-	Host          string
-	DestinationIP string
-	Process       string
-	Outbound      string
-	ChainsJSON    string
-	RuleGroup     string
-	DNSMode       string
-	Network       string
+	BackendID   int64
+	BucketStart int64
+	SourceIP    string
+	Host        string
+	Process     string
+	Outbound    string
+	IsDirect    bool
+	RuleGroup   string
+	DNSMode     string
 }
 
 type SpeedPoint struct {
@@ -374,8 +372,8 @@ func appendSpeedPoint(rt *backendRuntime, nowMs, downSpeed, upSpeed int64) {
 func (c *CollectorService) processSnapshot(backendID int64, transport string, snap mihomo.ConnectionsSnapshot) {
 	now := time.Now()
 	nowMs := now.UnixMilli()
-	bucketStart := (nowMs / 60_000) * 60_000
-	bucketEnd := bucketStart + 60_000
+	bucketStart := (nowMs / storage.HourlyBucketMs) * storage.HourlyBucketMs
+	bucketEnd := bucketStart + storage.HourlyBucketMs
 
 	c.mu.Lock()
 	rt, ok := c.runtimes[backendID]
@@ -451,19 +449,20 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 
 		if du > 0 || dd > 0 {
 			hasTrafficDelta = true
-			chainsBytes, _ := json.Marshal(res.Chains)
+			isDirect := strings.EqualFold(res.Outbound, mihomo.DirectOutbound) ||
+				slices.ContainsFunc(res.Chains, func(ch string) bool {
+					return strings.EqualFold(ch, mihomo.DirectOutbound)
+				})
 			key := BucketKey{
-				BackendID:     backendID,
-				BucketStart:   bucketStart,
-				SourceIP:      res.SourceIP,
-				Host:          res.Host,
-				DestinationIP: res.DestinationIP,
-				Process:       res.Process,
-				Outbound:      res.Outbound,
-				ChainsJSON:    string(chainsBytes),
-				RuleGroup:     res.RuleGroup,
-				DNSMode:       res.DNSMode,
-				Network:       res.Network,
+				BackendID:   backendID,
+				BucketStart: bucketStart,
+				SourceIP:    res.SourceIP,
+				Host:        res.Host,
+				Process:     res.Process,
+				Outbound:    res.Outbound,
+				IsDirect:    isDirect,
+				RuleGroup:   res.RuleGroup,
+				DNSMode:     res.DNSMode,
 			}
 			cur, exists := c.buffer[key]
 			if !exists {
@@ -476,11 +475,12 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 					DestinationIP: res.DestinationIP,
 					Process:       res.Process,
 					Outbound:      res.Outbound,
-					ChainsJSON:    key.ChainsJSON,
+					IsDirect:      isDirect,
 					RuleGroup:     res.RuleGroup,
 					DNSMode:       res.DNSMode,
-					Network:       res.Network,
 				}
+			} else if res.DestinationIP != "" {
+				cur.DestinationIP = res.DestinationIP
 			}
 			cur.Upload += du
 			cur.Download += dd
@@ -871,9 +871,8 @@ func (c *CollectorService) ClearBufferRange(backendID *int64, startMs, endMs *in
 }
 
 func (c *CollectorService) FlushCompletedBuckets() error {
-	flushMs := max(int64(c.getMonitorConfig().FlushIntervalMs), 10_000)
 	nowMs := time.Now().UnixMilli()
-	cutoff := (nowMs / flushMs) * flushMs
+	cutoff := (nowMs / storage.HourlyBucketMs) * storage.HourlyBucketMs
 	if err := c.flushMatching(func(e storage.TrafficBucketEntry) bool {
 		return e.BucketEnd <= cutoff
 	}); err != nil {
@@ -959,6 +958,7 @@ func (c *CollectorService) startMaintenanceLoop() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 
+		lastFlush := time.Now()
 		lastBackfill := time.Now().Add(-600 * time.Second)
 		lastCleanup := time.Now()
 		lastCheckpoint := time.Now()
@@ -968,7 +968,14 @@ func (c *CollectorService) startMaintenanceLoop() {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				_ = c.FlushCompletedBuckets()
+				flushInterval := time.Duration(max(c.getMonitorConfig().FlushIntervalMs, 10_000)) * time.Millisecond
+				if now.Sub(lastFlush) >= flushInterval {
+					// Upsert current hourly deltas on FlushIntervalMs so crash loss stays bounded without splitting hourly rows.
+					_ = c.FlushAllBuckets()
+					lastFlush = now
+				} else {
+					_ = c.FlushCompletedBuckets()
+				}
 				nowMs := now.UnixMilli()
 				if now.Sub(lastBackfill) >= 600*time.Second {
 					_ = c.store.BackfillDailySummary(nowMs)

@@ -167,7 +167,8 @@ type QueryOpts struct {
 }
 
 func isDirectEntry(e TrafficBucketEntry) bool {
-	return strings.EqualFold(e.Outbound, mihomo.DirectOutbound) ||
+	return e.IsDirect ||
+		strings.EqualFold(e.Outbound, mihomo.DirectOutbound) ||
 		strings.Contains(strings.ToLower(e.ChainsJSON), `"direct"`)
 }
 
@@ -194,7 +195,7 @@ func matchesEntryCommon(e TrafficBucketEntry, opts QueryOpts) bool {
 	return true
 }
 
-func appendSQLCommonFilters(q *strings.Builder, args *[]any, backendID *int64, startCol, endCol string, startMs, endMs int64, excludeDirect bool, isDaily bool, dnsFilter string) {
+func appendSQLCommonFilters(q *strings.Builder, args *[]any, backendID *int64, startCol, endCol string, startMs, endMs int64, excludeDirect bool, dnsFilter string) {
 	q.WriteString(" AND ")
 	q.WriteString(endCol)
 	q.WriteString(" > ? AND ")
@@ -206,11 +207,7 @@ func appendSQLCommonFilters(q *strings.Builder, args *[]any, backendID *int64, s
 		*args = append(*args, *backendID)
 	}
 	if excludeDirect {
-		if isDaily {
-			q.WriteString(" AND is_direct = 0")
-		} else {
-			q.WriteString(` AND NOT (UPPER(outbound) = 'DIRECT' OR LOWER(chains_json) LIKE '%"direct"%')`)
-		}
+		q.WriteString(" AND is_direct = 0")
 	}
 	df := strings.TrimSpace(dnsFilter)
 	if df != "" && df != "all" {
@@ -301,7 +298,7 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		q.WriteString(sumCol)
 		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ?")
 		args = append(args, sumDim)
-		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		q.WriteString(" GROUP BY ")
 		q.WriteString(sumCol)
 
@@ -337,7 +334,7 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		q.WriteString("SELECT ")
 		q.WriteString(col)
 		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_buckets WHERE 1=1")
-		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		q.WriteString(" GROUP BY ")
 		q.WriteString(col)
 
@@ -490,7 +487,7 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 		q.WriteString(whereClause)
 		args = append(args, sumDim)
 		args = append(args, extraArgs...)
-		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		q.WriteString(" GROUP BY ")
 		q.WriteString(selectCol)
 
@@ -537,7 +534,7 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 			q.WriteString(" = ?")
 			args = append(args, primaryLabel)
 		}
-		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		q.WriteString(" GROUP BY ")
 		q.WriteString(tCol)
 
@@ -654,7 +651,7 @@ func (s *Storage) resolveTrendWindowLocked(opts QueryOpts, bucketMs int64) (effS
 		var q1 strings.Builder
 		var a1 []any
 		q1.WriteString("SELECT MIN(day_start) FROM traffic_daily WHERE 1=1")
-		appendSQLCommonFilters(&q1, &a1, opts.BackendID, "day_start", "day_end", 0, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
+		appendSQLCommonFilters(&q1, &a1, opts.BackendID, "day_start", "day_end", 0, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		var dMin sql.NullInt64
 		if err := s.db.QueryRow(q1.String(), a1...).Scan(&dMin); err == nil && dMin.Valid {
 			updateMin(dMin.Int64)
@@ -663,7 +660,7 @@ func (s *Storage) resolveTrendWindowLocked(opts QueryOpts, bucketMs int64) (effS
 		var q2 strings.Builder
 		var a2 []any
 		q2.WriteString("SELECT MIN(bucket_start) FROM traffic_buckets WHERE 1=1")
-		appendSQLCommonFilters(&q2, &a2, opts.BackendID, "bucket_start", "bucket_end", 0, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
+		appendSQLCommonFilters(&q2, &a2, opts.BackendID, "bucket_start", "bucket_end", 0, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		var bMin sql.NullInt64
 		if err := s.db.QueryRow(q2.String(), a2...).Scan(&bMin); err == nil && bMin.Valid {
 			updateMin(bMin.Int64)
@@ -733,7 +730,7 @@ func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint
 		var args []any
 		q.WriteString("SELECT (day_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = 'total'")
 		args = append(args, effBucket, effBucket)
-		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, true, subOpts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
 		rows, err := s.db.Query(q.String(), args...)
@@ -766,7 +763,7 @@ func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint
 		var args []any
 		q.WriteString("SELECT (bucket_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_buckets WHERE 1=1")
 		args = append(args, effBucket, effBucket)
-		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, false, subOpts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
 		rows, err := s.db.Query(q.String(), args...)
@@ -837,7 +834,7 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 			q.WriteString(" = ?")
 			args = append(args, effBucket, effBucket, sumDim, label)
 		}
-		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, true, subOpts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
 		rows, err := s.db.Query(q.String(), args...)
@@ -878,7 +875,7 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 			q.WriteString(" = ?")
 			args = append(args, effBucket, effBucket, label)
 		}
-		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, false, subOpts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
 		rows, err := s.db.Query(q.String(), args...)
@@ -967,7 +964,7 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		q.WriteString(dailyCols)
 		q.WriteString(", SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ?")
 		args = append(args, sumDim)
-		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, true, opts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		q.WriteString(" GROUP BY ")
 		q.WriteString(dailyCols)
 
@@ -1004,7 +1001,7 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		q.WriteString(", ")
 		q.WriteString(dstCol)
 		q.WriteString(", SUM(upload), SUM(download) FROM traffic_buckets WHERE 1=1")
-		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, false, opts.DNSFilter)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		q.WriteString(" GROUP BY ")
 		q.WriteString(srcCol)
 		q.WriteString(", ")

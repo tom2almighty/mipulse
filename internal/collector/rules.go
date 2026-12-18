@@ -195,8 +195,8 @@ func (c *CollectorService) processRulesSnapshotLocked(backendID int64, rt *backe
 		return
 	}
 
-	bucketStart := (nowMs / 60_000) * 60_000
-	bucketEnd := bucketStart + 60_000
+	bucketStart := (nowMs / storage.HourlyBucketMs) * storage.HourlyBucketMs
+	bucketEnd := bucketStart + storage.HourlyBucketMs
 
 	type mergedRule struct {
 		key        RuleKey

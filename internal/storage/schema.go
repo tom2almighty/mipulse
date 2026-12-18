@@ -15,7 +15,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const DailyBucketMs int64 = 86_400_000
+const (
+	HourlyBucketMs int64 = 3_600_000
+	DailyBucketMs  int64 = 86_400_000
+)
 
 type BackendRecord struct {
 	ID        int64
@@ -32,13 +35,14 @@ type TrafficBucketEntry struct {
 	BucketEnd     int64
 	SourceIP      string
 	Host          string
-	DestinationIP string
+	DestinationIP string // Kept in-memory for match_records.last_dst_ip; not persisted to traffic_buckets.
 	Process       string
 	Outbound      string
-	ChainsJSON    string
+	IsDirect      bool
+	ChainsJSON    string // Optional legacy input fallback for IsDirect detection.
 	RuleGroup     string
 	DNSMode       string
-	Network       string
+	Network       string // Optional legacy input field; not persisted to traffic_buckets.
 	Upload        int64
 	Download      int64
 	HitCount      int64
@@ -80,6 +84,7 @@ func Open(dbPath string) (*Storage, error) {
 	db.SetMaxIdleConns(1)
 
 	pragmas := []string{
+		"PRAGMA auto_vacuum = INCREMENTAL;",
 		"PRAGMA journal_mode = WAL;",
 		"PRAGMA synchronous = NORMAL;",
 		"PRAGMA temp_store = MEMORY;",
@@ -152,17 +157,15 @@ func (s *Storage) initSchema() error {
 			bucket_end INTEGER NOT NULL,
 			source_ip TEXT NOT NULL,
 			host TEXT NOT NULL,
-			destination_ip TEXT NOT NULL,
 			process TEXT NOT NULL,
 			outbound TEXT NOT NULL,
-			chains_json TEXT NOT NULL,
+			is_direct INTEGER NOT NULL DEFAULT 0,
 			rule_group TEXT NOT NULL,
 			dns_mode TEXT NOT NULL,
-			network TEXT NOT NULL,
 			upload INTEGER NOT NULL DEFAULT 0,
 			download INTEGER NOT NULL DEFAULT 0,
 			hit_count INTEGER NOT NULL DEFAULT 1,
-			UNIQUE(backend_id, bucket_start, bucket_end, source_ip, host, destination_ip, process, outbound, chains_json, rule_group, dns_mode, network)
+			UNIQUE(backend_id, bucket_start, bucket_end, source_ip, host, process, outbound, is_direct, rule_group, dns_mode)
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_buckets_time ON traffic_buckets (bucket_start, bucket_end);`,
 		`CREATE INDEX IF NOT EXISTS idx_buckets_backend_time ON traffic_buckets (backend_id, bucket_start, bucket_end);`,
@@ -257,7 +260,143 @@ func (s *Storage) initSchema() error {
 	if err := s.migrateTrafficDailyIfNeededLocked(); err != nil {
 		return err
 	}
-	return s.backfillMatchRecordsIfEmptyLocked()
+	if err := s.backfillMatchRecordsIfEmptyLocked(); err != nil {
+		return err
+	}
+	if err := s.migrateTrafficBucketsIfNeededLocked(); err != nil {
+		return err
+	}
+	return s.compactLegacyMinuteBucketsLocked()
+}
+
+func (s *Storage) tableHasColumnLocked(tableName, colName string) (bool, error) {
+	rows, err := s.db.Query("PRAGMA table_info(" + tableName + ");")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == colName {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// migrateTrafficBucketsIfNeededLocked upgrades legacy traffic_buckets tables by dropping
+// high-cardinality/unused columns (destination_ip, chains_json, network), replacing chains_json
+// with a 1-byte is_direct flag, compacting all rows into hourly buckets, and enabling
+// incremental auto-vacuum with a one-time VACUUM to immediately reclaim disk space.
+func (s *Storage) migrateTrafficBucketsIfNeededLocked() error {
+	hasIsDirect, err := s.tableHasColumnLocked("traffic_buckets", "is_direct")
+	if err != nil {
+		return err
+	}
+	hasChains, err := s.tableHasColumnLocked("traffic_buckets", "chains_json")
+	if err != nil {
+		return err
+	}
+	if hasIsDirect && !hasChains {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE traffic_buckets_v2 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			backend_id INTEGER NOT NULL REFERENCES backends(id) ON DELETE CASCADE,
+			bucket_start INTEGER NOT NULL,
+			bucket_end INTEGER NOT NULL,
+			source_ip TEXT NOT NULL,
+			host TEXT NOT NULL,
+			process TEXT NOT NULL,
+			outbound TEXT NOT NULL,
+			is_direct INTEGER NOT NULL DEFAULT 0,
+			rule_group TEXT NOT NULL,
+			dns_mode TEXT NOT NULL,
+			upload INTEGER NOT NULL DEFAULT 0,
+			download INTEGER NOT NULL DEFAULT 0,
+			hit_count INTEGER NOT NULL DEFAULT 1,
+			UNIQUE(backend_id, bucket_start, bucket_end, source_ip, host, process, outbound, is_direct, rule_group, dns_mode)
+		);
+	`); err != nil {
+		return err
+	}
+
+	directExpr := `CASE WHEN UPPER(outbound) = 'DIRECT' THEN 1 ELSE 0 END`
+	if hasChains {
+		directExpr = `CASE WHEN UPPER(outbound) = 'DIRECT' OR LOWER(chains_json) LIKE '%"direct"%' THEN 1 ELSE 0 END`
+	} else if hasIsDirect {
+		directExpr = `is_direct`
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO traffic_buckets_v2 (
+			backend_id, bucket_start, bucket_end,
+			source_ip, host, process, outbound, is_direct, rule_group, dns_mode,
+			upload, download, hit_count
+		)
+		SELECT
+			backend_id,
+			(bucket_start / 3600000) * 3600000 AS bs,
+			((bucket_start / 3600000) * 3600000) + 3600000 AS be,
+			source_ip, host, process, outbound,
+			` + directExpr + ` AS is_dir,
+			rule_group, dns_mode,
+			SUM(upload), SUM(download), SUM(hit_count)
+		FROM traffic_buckets
+		GROUP BY backend_id, bs, be, source_ip, host, process, outbound, is_dir, rule_group, dns_mode;
+	`); err != nil {
+		return err
+	}
+
+	postStmts := []string{
+		`DROP TABLE traffic_buckets;`,
+		`ALTER TABLE traffic_buckets_v2 RENAME TO traffic_buckets;`,
+		`CREATE INDEX IF NOT EXISTS idx_buckets_time ON traffic_buckets (bucket_start, bucket_end);`,
+		`CREATE INDEX IF NOT EXISTS idx_buckets_backend_time ON traffic_buckets (backend_id, bucket_start, bucket_end);`,
+	}
+	for _, stmt := range postStmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	// Switch legacy database to incremental auto-vacuum and reclaim space immediately.
+	_, _ = s.db.Exec("PRAGMA auto_vacuum = INCREMENTAL;")
+	_, _ = s.db.Exec("VACUUM;")
+	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	return nil
+}
+
+// compactLegacyMinuteBucketsLocked collapses any remaining sub-hour buckets in traffic_buckets
+// or rule_hit_buckets into 1-hour buckets on startup so all stored detail data is uniformly hourly.
+func (s *Storage) compactLegacyMinuteBucketsLocked() error {
+	removed, err := s.compactSubHourBucketsLocked()
+	if err != nil {
+		return err
+	}
+	if removed > 0 {
+		_, _ = s.db.Exec("PRAGMA incremental_vacuum(512);")
+		_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	}
+	return nil
 }
 
 func (s *Storage) migrateTrafficDailyIfNeededLocked() error {

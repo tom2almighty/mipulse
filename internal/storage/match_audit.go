@@ -89,6 +89,10 @@ func (s *Storage) backfillMatchRecordsIfEmptyLocked() error {
 	if count > 0 {
 		return nil
 	}
+	dstIPExpr := `''`
+	if hasDstIP, err := s.tableHasColumnLocked("traffic_buckets", "destination_ip"); err == nil && hasDstIP {
+		dstIPExpr = `MAX(destination_ip)`
+	}
 	_, err := s.db.Exec(`
 		INSERT OR IGNORE INTO match_records (
 			backend_id, host, process, last_outbound, last_dst_ip, dns_mode,
@@ -99,7 +103,7 @@ func (s *Storage) backfillMatchRecordsIfEmptyLocked() error {
 			TRIM(host) AS h,
 			TRIM(process) AS p,
 			MAX(outbound),
-			MAX(destination_ip),
+			` + dstIPExpr + `,
 			MAX(dns_mode),
 			MIN(bucket_start),
 			MAX(bucket_end),

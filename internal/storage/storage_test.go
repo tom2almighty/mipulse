@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -444,5 +445,127 @@ func TestMatchAuditPersistenceTriageAndExport(t *testing.T) {
 	})
 	if err != nil || len(ipSnap.Rows) != 1 || ipSnap.Rows[0].Host != "149.154.167.91" {
 		t.Fatalf("unexpected IP dim snap: %+v, err=%v", ipSnap, err)
+	}
+}
+
+func TestCompactHourlyBucketsAndLegacyMigration(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "hourly_compact.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b, err := st.CreateBackend("local", "http://127.0.0.1:9090", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nowHour := (time.Now().UnixMilli() / HourlyBucketMs) * HourlyBucketMs
+	prevHour := nowHour - HourlyBucketMs
+
+	// Seed sub-hour rows across two hours and verify CompactToHourlyBuckets merges all of them cleanly.
+	if err := st.FlushBuckets([]TrafficBucketEntry{
+		{
+			BackendID: b.ID, BucketStart: prevHour + 60_000, BucketEnd: prevHour + 120_000,
+			SourceIP: "127.0.0.1", Host: "api.github.com", Process: "chrome.exe",
+			Outbound: "🇯🇵 日本 01", RuleGroup: "ruleset:github", DNSMode: "fake-ip",
+			Upload: 100, Download: 400, HitCount: 2,
+		},
+		{
+			BackendID: b.ID, BucketStart: prevHour + 180_000, BucketEnd: prevHour + 240_000,
+			SourceIP: "127.0.0.1", Host: "api.github.com", Process: "chrome.exe",
+			Outbound: "🇯🇵 日本 01", RuleGroup: "ruleset:github", DNSMode: "fake-ip",
+			Upload: 150, Download: 600, HitCount: 3,
+		},
+		{
+			BackendID: b.ID, BucketStart: nowHour + 5*60_000, BucketEnd: nowHour + 6*60_000,
+			SourceIP: "127.0.0.1", Host: "api.github.com", Process: "chrome.exe",
+			Outbound: "🇯🇵 日本 01", RuleGroup: "ruleset:github", DNSMode: "fake-ip",
+			Upload: 50, Download: 200, HitCount: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.FlushRuleHitBuckets([]RuleHitBucketEntry{
+		{BackendID: b.ID, BucketStart: prevHour + 60_000, BucketEnd: prevHour + 120_000, RuleType: "RuleSet", Payload: "github", Proxy: "Proxy", HitCount: 4, MissCount: 10, LastHitAt: prevHour + 90_000},
+		{BackendID: b.ID, BucketStart: prevHour + 180_000, BucketEnd: prevHour + 240_000, RuleType: "RuleSet", Payload: "github", Proxy: "Proxy", HitCount: 6, MissCount: 20, LastHitAt: prevHour + 210_000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := st.CompactToHourlyBuckets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 5 {
+		t.Fatalf("CompactToHourlyBuckets removed = %d, want 5 (3 traffic + 2 rule sub-hour rows)", removed)
+	}
+
+	// Expect 2 hourly traffic rows + 1 hourly rule row = 3 total detail rows, with exact totals preserved.
+	stats, err := st.StorageStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.DetailRowCount != 3 {
+		t.Fatalf("DetailRowCount after compaction = %d, want 3", stats.DetailRowCount)
+	}
+	ov, err := st.QueryOverview(QueryOpts{
+		BackendID: &b.ID,
+		StartMs:   prevHour,
+		EndMs:     nowHour + HourlyBucketMs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.TotalUpload != 300 || ov.TotalDownload != 1200 {
+		t.Fatalf("totals after compaction = (up=%d, down=%d), want (300, 1200)", ov.TotalUpload, ov.TotalDownload)
+	}
+
+	// Verify legacy traffic_buckets schema (with destination_ip, chains_json, network) migrates cleanly on Open().
+	legacyPath := filepath.Join(t.TempDir(), "legacy.db")
+	rawDB, err := sql.Open("sqlite", legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyStmts := []string{
+		`CREATE TABLE backends (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL, secret TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, is_managed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);`,
+		`INSERT INTO backends (id, name, url, created_at, updated_at) VALUES (1, 'Local', 'http://127.0.0.1:9090', 1, 1);`,
+		`CREATE TABLE traffic_buckets (id INTEGER PRIMARY KEY AUTOINCREMENT, backend_id INTEGER NOT NULL, bucket_start INTEGER NOT NULL, bucket_end INTEGER NOT NULL, source_ip TEXT NOT NULL, host TEXT NOT NULL, destination_ip TEXT NOT NULL, process TEXT NOT NULL, outbound TEXT NOT NULL, chains_json TEXT NOT NULL, rule_group TEXT NOT NULL, dns_mode TEXT NOT NULL, network TEXT NOT NULL, upload INTEGER NOT NULL DEFAULT 0, download INTEGER NOT NULL DEFAULT 0, hit_count INTEGER NOT NULL DEFAULT 1);`,
+		`INSERT INTO traffic_buckets (backend_id, bucket_start, bucket_end, source_ip, host, destination_ip, process, outbound, chains_json, rule_group, dns_mode, network, upload, download, hit_count) VALUES (1, 3600000, 3660000, '127.0.0.1', 'cdn.example.com', '1.1.1.1', 'chrome.exe', 'Proxy', '["Proxy"]', 'match', 'fake-ip', 'tcp', 100, 500, 2);`,
+		`INSERT INTO traffic_buckets (backend_id, bucket_start, bucket_end, source_ip, host, destination_ip, process, outbound, chains_json, rule_group, dns_mode, network, upload, download, hit_count) VALUES (1, 3600000, 3660000, '127.0.0.1', 'cdn.example.com', '1.1.1.2', 'chrome.exe', 'Proxy', '["Proxy"]', 'match', 'fake-ip', 'udp', 50, 250, 1);`,
+		`INSERT INTO traffic_buckets (backend_id, bucket_start, bucket_end, source_ip, host, destination_ip, process, outbound, chains_json, rule_group, dns_mode, network, upload, download, hit_count) VALUES (1, 3600000, 3660000, '127.0.0.1', 'lan.local', '192.168.1.1', 'curl.exe', 'CustomGroup', '["DIRECT","CustomGroup"]', 'rule:lan', 'normal', 'tcp', 10, 20, 1);`,
+	}
+	for _, stmt := range legacyStmts {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	_ = rawDB.Close()
+
+	migrated, err := Open(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+
+	// Duplicate tcp/udp & dst_ip rows should collapse into 1 hourly row, and DIRECT in chains_json should set is_direct=1.
+	nonDirectOv, err := migrated.QueryOverview(QueryOpts{
+		StartMs:       0,
+		EndMs:         DailyBucketMs,
+		ExcludeDirect: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nonDirectOv.TotalUpload != 150 || nonDirectOv.TotalDownload != 750 {
+		t.Fatalf("migrated non-direct totals = (up=%d, down=%d), want (150, 750)", nonDirectOv.TotalUpload, nonDirectOv.TotalDownload)
+	}
+	// Backfilled match_records should also have preserved last_dst_ip before traffic_buckets dropped destination_ip.
+	mSnap, err := migrated.QueryMatchAudit(MatchAuditQuery{Status: "all"})
+	if err != nil || len(mSnap.Rows) != 1 || mSnap.Rows[0].LastDstIP == "" {
+		t.Fatalf("expected backfilled match_records with last_dst_ip, got: %+v, err=%v", mSnap, err)
 	}
 }

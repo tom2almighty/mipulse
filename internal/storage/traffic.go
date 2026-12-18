@@ -23,11 +23,10 @@ func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
 	stmt, err := tx.Prepare(`
 		INSERT INTO traffic_buckets (
 			backend_id, bucket_start, bucket_end,
-			source_ip, host, destination_ip, process,
-			outbound, chains_json, rule_group, dns_mode, network,
+			source_ip, host, process, outbound, is_direct, rule_group, dns_mode,
 			upload, download, hit_count
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(backend_id, bucket_start, bucket_end, source_ip, host, destination_ip, process, outbound, chains_json, rule_group, dns_mode, network)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(backend_id, bucket_start, bucket_end, source_ip, host, process, outbound, is_direct, rule_group, dns_mode)
 		DO UPDATE SET
 			upload = upload + excluded.upload,
 			download = download + excluded.download,
@@ -60,10 +59,13 @@ func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
 	defer matchStmt.Close()
 
 	for _, e := range entries {
+		isDir := 0
+		if isDirectEntry(e) {
+			isDir = 1
+		}
 		if _, err := stmt.Exec(
 			e.BackendID, e.BucketStart, e.BucketEnd,
-			e.SourceIP, e.Host, e.DestinationIP, e.Process,
-			e.Outbound, e.ChainsJSON, e.RuleGroup, e.DNSMode, e.Network,
+			e.SourceIP, e.Host, e.Process, e.Outbound, isDir, e.RuleGroup, e.DNSMode,
 			e.Upload, e.Download, e.HitCount,
 		); err != nil {
 			return err
@@ -114,7 +116,7 @@ func (s *Storage) backfillTrafficDailyLocked(beforeMs int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	const directExpr = `CASE WHEN UPPER(outbound) = 'DIRECT' OR LOWER(chains_json) LIKE '%"direct"%' THEN 1 ELSE 0 END`
+	const directExpr = `is_direct`
 
 	dims := []struct {
 		dimension     string
@@ -165,6 +167,115 @@ func (s *Storage) backfillTrafficDailyLocked(beforeMs int64) error {
 	return tx.Commit()
 }
 
+// CompactToHourlyBuckets compacts any sub-hour buckets in traffic_buckets and rule_hit_buckets
+// into 1-hour buckets and reclaims freed SQLite pages incrementally.
+func (s *Storage) CompactToHourlyBuckets() (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	removed, err := s.compactSubHourBucketsLocked()
+	if err != nil {
+		return 0, err
+	}
+	if removed > 0 {
+		_, _ = s.db.Exec("PRAGMA incremental_vacuum(512);")
+		_, _ = s.db.Exec("PRAGMA wal_checkpoint(PASSIVE);")
+	}
+	return removed, nil
+}
+
+func (s *Storage) compactSubHourBucketsLocked() (int64, error) {
+	var trafficSub, ruleSub int64
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM traffic_buckets WHERE (bucket_end - bucket_start) < ?`, HourlyBucketMs).Scan(&trafficSub); err != nil {
+		return 0, err
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_buckets WHERE (bucket_end - bucket_start) < ?`, HourlyBucketMs).Scan(&ruleSub); err != nil {
+		return 0, err
+	}
+	if trafficSub == 0 && ruleSub == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var totalRemoved int64
+
+	if trafficSub > 0 {
+		if _, err := tx.Exec(`
+			INSERT INTO traffic_buckets (
+				backend_id, bucket_start, bucket_end,
+				source_ip, host, process, outbound, is_direct, rule_group, dns_mode,
+				upload, download, hit_count
+			)
+			SELECT
+				backend_id,
+				(bucket_start / 3600000) * 3600000 AS hs,
+				((bucket_start / 3600000) * 3600000) + 3600000 AS he,
+				source_ip, host, process, outbound, is_direct, rule_group, dns_mode,
+				SUM(upload), SUM(download), SUM(hit_count)
+			FROM traffic_buckets
+			WHERE (bucket_end - bucket_start) < ?
+			GROUP BY backend_id, hs, he, source_ip, host, process, outbound, is_direct, rule_group, dns_mode
+			ON CONFLICT(backend_id, bucket_start, bucket_end, source_ip, host, process, outbound, is_direct, rule_group, dns_mode)
+			DO UPDATE SET
+				upload = upload + excluded.upload,
+				download = download + excluded.download,
+				hit_count = hit_count + excluded.hit_count
+		`, HourlyBucketMs); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec(`DELETE FROM traffic_buckets WHERE (bucket_end - bucket_start) < ?`, HourlyBucketMs)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			totalRemoved += n
+		}
+	}
+
+	if ruleSub > 0 {
+		if _, err := tx.Exec(`
+			INSERT INTO rule_hit_buckets (
+				backend_id, bucket_start, bucket_end,
+				rule_type, payload, proxy,
+				hit_count, miss_count, last_hit_at
+			)
+			SELECT
+				backend_id,
+				(bucket_start / 3600000) * 3600000 AS hs,
+				((bucket_start / 3600000) * 3600000) + 3600000 AS he,
+				rule_type, payload, proxy,
+				SUM(hit_count), SUM(miss_count), MAX(last_hit_at)
+			FROM rule_hit_buckets
+			WHERE (bucket_end - bucket_start) < ?
+			GROUP BY backend_id, hs, he, rule_type, payload, proxy
+			ON CONFLICT(backend_id, bucket_start, bucket_end, rule_type, payload, proxy)
+			DO UPDATE SET
+				hit_count = hit_count + excluded.hit_count,
+				miss_count = miss_count + excluded.miss_count,
+				last_hit_at = MAX(last_hit_at, excluded.last_hit_at)
+		`, HourlyBucketMs); err != nil {
+			return 0, err
+		}
+		res, err := tx.Exec(`DELETE FROM rule_hit_buckets WHERE (bucket_end - bucket_start) < ?`, HourlyBucketMs)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			totalRemoved += n
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return totalRemoved, nil
+}
+
 func (s *Storage) CleanupExpiredDetails(nowMs int64, retentionDays uint32) (int64, error) {
 	days := int64(retentionDays)
 	if days < 1 {
@@ -185,6 +296,9 @@ func (s *Storage) CleanupExpiredDetails(nowMs int64, retentionDays uint32) (int6
 		if a2, err := res2.RowsAffected(); err == nil {
 			affected += a2
 		}
+	}
+	if affected > 0 {
+		_, _ = s.db.Exec("PRAGMA incremental_vacuum(512);")
 	}
 	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
 	return affected, nil
@@ -215,6 +329,9 @@ func (s *Storage) Vacuum() (beforeBytes int64, afterBytes int64, err error) {
 	defer s.mu.Unlock()
 	_, _, beforeBytes = s.fileDiskSizesLocked()
 	if _, err = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
+		return beforeBytes, beforeBytes, err
+	}
+	if _, err = s.db.Exec("PRAGMA auto_vacuum = INCREMENTAL;"); err != nil {
 		return beforeBytes, beforeBytes, err
 	}
 	if _, err = s.db.Exec("VACUUM;"); err != nil {
@@ -494,7 +611,7 @@ func (s *Storage) computeStorageBreakdownLocked(
 	if !usedDBStat {
 		activeBytes := max(dbSize-freelistBytes, 0)
 		var wDetail, wDaily, wRule, wMatch, wOther int64
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(source_ip)+LENGTH(host)+LENGTH(destination_ip)+LENGTH(process)+LENGTH(outbound)+LENGTH(chains_json)+LENGTH(rule_group)+LENGTH(dns_mode)+LENGTH(network)+160), 0) FROM traffic_buckets`).Scan(&wDetail)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(source_ip)+LENGTH(host)+LENGTH(process)+LENGTH(outbound)+LENGTH(rule_group)+LENGTH(dns_mode)+128), 0) FROM traffic_buckets`).Scan(&wDetail)
 		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(dimension)+LENGTH(label)+LENGTH(secondary_label)+LENGTH(dns_mode)+120), 0) FROM traffic_daily`).Scan(&wDaily)
 		var wr1, wr2, wr3 int64
 		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_buckets`).Scan(&wr1)
