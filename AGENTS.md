@@ -33,8 +33,8 @@ These instructions apply to the entire `mipulse` repository (pure Go + MyGo nati
 ## Validation
 
 ```bash
-gofmt -l .
-go vet ./...
+golangci-lint fmt --diff
+golangci-lint run ./...
 go test ./...
 CGO_ENABLED=0 go build -ldflags="-s -w -H=windowsgui" .
 ```
