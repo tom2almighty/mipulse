@@ -196,7 +196,7 @@ func buildRsrcCOFF(icons [][]byte, grpData []byte) []byte {
 	})
 
 	// Data entries + payloads + relocation offsets (first uint32 of each data entry)
-	var relocOffsets []uint32
+	relocOffsets := make([]uint32, 0, len(icons)+1)
 	for i, b := range icons {
 		writeDataEntry(dataEntryIconOffs[i], payloadIconOffs[i], len(b))
 		copy(rsrc[payloadIconOffs[i]:], b)

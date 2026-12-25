@@ -89,11 +89,12 @@ func ReadYAMLConnection(data []byte) (YAMLConnection, error) {
 	}
 
 	var proxyPort uint16
-	if parsed.MixedPort > 0 && parsed.MixedPort <= 65535 {
+	switch {
+	case parsed.MixedPort > 0 && parsed.MixedPort <= 65535:
 		proxyPort = uint16(parsed.MixedPort)
-	} else if parsed.Port > 0 && parsed.Port <= 65535 {
+	case parsed.Port > 0 && parsed.Port <= 65535:
 		proxyPort = uint16(parsed.Port)
-	} else {
+	default:
 		var httpFallback uint16
 		for _, l := range parsed.Listeners {
 			if l.Port <= 0 || l.Port > 65535 || !isLocalListenAddr(l.Listen) {
@@ -321,15 +322,16 @@ func (d FakeIPDetector) ResolveConnection(raw RawConnection) ResolvedConnection 
 	destTrim := strings.TrimSpace(m.DestinationIP)
 
 	var dnsMode string
-	if isFake {
+	switch {
+	case isFake:
 		if hostTrim == "" && sniffTrim == "" {
 			dnsMode = DNSModeFakeIPUnres
 		} else {
 			dnsMode = DNSModeFakeIP
 		}
-	} else if rawDNS == DNSModeRedirHost {
+	case rawDNS == DNSModeRedirHost:
 		dnsMode = DNSModeRedirHost
-	} else {
+	default:
 		dnsMode = DNSModeNormal
 	}
 
@@ -638,7 +640,10 @@ func (c *Client) StreamConnections(ctx context.Context, ctrl ControllerSettings,
 		headers.Set("Authorization", "Bearer "+norm.Secret)
 	}
 
-	conn, _, err := dialer.DialContext(ctx, u.String(), headers)
+	conn, resp, err := dialer.DialContext(ctx, u.String(), headers)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return err
 	}

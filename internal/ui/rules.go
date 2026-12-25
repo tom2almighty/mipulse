@@ -514,11 +514,12 @@ func (u *AppUI) renderRulesListSection(pal theme.Palette, snap storage.RuleAnaly
 		})
 
 		if len(rows) == 0 {
-			if u.AggStatus.Connected && !snap.Overview.HasSupport && snap.Overview.TotalRules == 0 {
+			switch {
+			case u.AggStatus.Connected && !snap.Overview.HasSupport && snap.Overview.TotalRules == 0:
 				emptyState(IconAlertTriangle, u.T("rules.unsupported_title"), u.T("rules.unsupported_desc"))
-			} else if snap.Overview.TotalRules > 0 || strings.TrimSpace(u.RuleSearchQuery.Peek()) != "" || u.RuleFilterIdx != 0 || u.RuleProxyFilter != "" {
+			case snap.Overview.TotalRules > 0 || strings.TrimSpace(u.RuleSearchQuery.Peek()) != "" || u.RuleFilterIdx != 0 || u.RuleProxyFilter != "":
 				emptyState(IconListChecks, u.T("rules.empty_filtered"), "")
-			} else {
+			default:
 				emptyState(IconListChecks, u.T("rules.empty_title"), u.T("rules.empty_desc"))
 			}
 			return
@@ -615,11 +616,12 @@ func (u *AppUI) renderRulesListSection(pal theme.Palette, snap storage.RuleAnaly
 					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 						monoTag(r.RuleType, s.Palette.TextMuted, s.Palette.Surface, 120)
 						lblAttrs := []s.Attr{s.Font(theme.MonoFont), s.FontSize(theme.TextSM), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("...")}
-						if selected {
+						switch {
+						case selected:
 							lblAttrs = append(lblAttrs, s.FontWeight(600), s.TextColor(s.Palette.Accent))
-						} else if r.Disabled || !r.Active {
+						case r.Disabled || !r.Active:
 							lblAttrs = append(lblAttrs, s.TextColor(s.Palette.TextMuted))
-						} else {
+						default:
 							lblAttrs = append(lblAttrs, s.TextColor(s.Palette.Text))
 						}
 						ui.Text(formatRuleDisplayLabel(r)).Style(lblAttrs...)
@@ -725,7 +727,7 @@ func (u *AppUI) renderRulesInspector(pal theme.Palette, snap storage.RuleAnalyti
 			}
 			ui.Spacer()
 			if !showBack {
-				u.iconBtn(IconClose, theme.ControlSM, false, s.Palette.TextMuted, u.T("common.cancel")).OnClick(func() {
+				u.iconBtn(IconClose, theme.ControlSM, u.T("common.cancel")).OnClick(func() {
 					u.setSelectedRuleKey("")
 					u.RuleTrendHoverIdx.Set(-1)
 					u.bumpUI()

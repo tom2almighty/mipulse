@@ -411,11 +411,12 @@ func (u *AppUI) toggleSystemProxyAction() {
 	}
 	go func() {
 		res, err := u.App.Core.ToggleSystemProxy()
-		if err != nil {
+		switch {
+		case err != nil:
 			u.App.NotifyErr(err.Error())
-		} else if res {
+		case res:
 			u.App.NotifyOK(u.T("toast.proxy_enabled"))
-		} else {
+		default:
 			u.App.NotifyOK(u.T("toast.proxy_disabled"))
 		}
 		u.Invalidate()
@@ -438,11 +439,12 @@ func (u *AppUI) toggleTunAction() {
 	}
 	go func() {
 		res, err := u.App.Core.ToggleTun()
-		if err != nil {
+		switch {
+		case err != nil:
 			u.App.NotifyErr(err.Error())
-		} else if res {
+		case res:
 			u.App.NotifyOK(u.T("toast.tun_enabled"))
-		} else {
+		default:
 			u.App.NotifyOK(u.T("toast.tun_disabled"))
 		}
 		u.Invalidate()
@@ -1124,7 +1126,7 @@ func (u *AppUI) renderWorkspaceHeader(
 		DragWindow().
 		Children(func() {
 			ui.Show(func() bool { return !isCompactMemo.Get() }, func() {
-				u.iconBtn(IconSidebar, theme.ControlMD, false, s.Palette.Accent, "").OnClick(func() {
+				u.iconBtn(IconSidebar, theme.ControlMD, "").OnClick(func() {
 					u.toggleSidebarAction()
 				})
 			})
@@ -1182,7 +1184,7 @@ func (u *AppUI) renderHeaderContextualActions(
 			if k.wsWide {
 				u.renderMonitorHeaderFilters(isCompactMemo)
 			} else {
-				u.iconBtn(IconRotateCw, theme.ControlMD, false, s.Palette.Accent, u.T("common.refresh")).OnClick(func() {
+				u.iconBtn(IconRotateCw, theme.ControlMD, u.T("common.refresh")).OnClick(func() {
 					isCompact := isCompactMemo.Peek()
 					if u.ActivePage == PageRules {
 						u.syncRulesManual(isCompact)

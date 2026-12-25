@@ -65,7 +65,7 @@ func (u *AppUI) renderCoreRuntimeSection(isCompactMemo *ui.Memo[bool]) {
 					}
 					pidStr := "-"
 					if snap.PID > 0 {
-						pidStr = fmt.Sprint(snap.PID)
+						pidStr = strconv.FormatUint(uint64(snap.PID), 10)
 					}
 					epStr := "-"
 					if snap.Endpoint != "" {
@@ -693,7 +693,7 @@ func (u *AppUI) renderProfilesSection(isCompactMemo *ui.Memo[bool]) {
 										}()
 									})
 								}
-								u.iconBtn(IconTrash, theme.ControlMD, false, s.Palette.Danger, u.T("common.delete")).OnClick(func() {
+								u.iconBtn(IconTrash, theme.ControlMD, u.T("common.delete")).OnClick(func() {
 									next := u.App.Core.Config()
 									delete(next.Profiles, profileName)
 									if next.Core.ActiveProfile == profileName {
@@ -811,7 +811,7 @@ func (u *AppUI) renderBackendsPage(isCompactMemo *ui.Memo[bool]) {
 									u.UIRev.Get()
 									isCompact := isCompactMemo.Get()
 
-									if len(u.BackendsCache) == 0 {
+									if len(u.backendsCache()) == 0 {
 										emptyState(IconServer, u.T("backend.title"), u.T("common.empty_hint"))
 										return
 									}
@@ -826,7 +826,7 @@ func (u *AppUI) renderBackendsPage(isCompactMemo *ui.Memo[bool]) {
 									}
 
 									ui.Column().Style(s.Width(s.Fill)).Children(func() {
-										for i, b := range u.BackendsCache {
+										for i, b := range u.backendsCache() {
 											if i > 0 {
 												ui.Divider()
 											}
@@ -924,7 +924,7 @@ func (u *AppUI) renderBackendsPage(isCompactMemo *ui.Memo[bool]) {
 												})
 
 												if !rec.IsManaged {
-													u.iconBtn(IconTrash, theme.ControlMD, false, s.Palette.Danger, u.T("common.delete")).OnClick(func() {
+													u.iconBtn(IconTrash, theme.ControlMD, u.T("common.delete")).OnClick(func() {
 														id := rec.ID
 														go func() {
 															_ = u.App.Store.DeleteBackend(id)

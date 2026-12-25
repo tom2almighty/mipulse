@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -133,7 +134,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 				ui.Icon(IconSearch).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 				ui.Text(func() string { u.UIRev.Get(); return u.T("rules.test_title") }).
 					Style(s.FontSize(theme.TextMD), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
-				u.iconBtn(IconClose, theme.ControlSM, false, s.Palette.TextMuted, u.T("common.cancel")).OnClick(func() {
+				u.iconBtn(IconClose, theme.ControlSM, u.T("common.cancel")).OnClick(func() {
 					u.RuleTestModalOpen.Set(false)
 				})
 			})
@@ -212,7 +213,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 
 				// Summary meta strip (each resolved IP renders as its own wrappable monospace chip)
 				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Align(s.Center), s.Wrap(true), s.NoShrink(true)).Children(func() {
-					ui.Text(u.T("rules.test_total_checked", "count", fmt.Sprint(res.TotalRules))).
+					ui.Text(u.T("rules.test_total_checked", "count", strconv.Itoa(res.TotalRules))).
 						Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 					if len(res.ResolvedIPs) > 0 {
 						ui.Text(u.T("rules.test_resolved_ip")+":").
@@ -294,7 +295,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 							// 2. Other matching rules / rule-sets
 							if len(res.OtherMatches) > 0 {
 								ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(5)).Children(func() {
-									ui.Text(u.T("rules.test_other_matches", "count", fmt.Sprint(len(res.OtherMatches)))).
+									ui.Text(u.T("rules.test_other_matches", "count", strconv.Itoa(len(res.OtherMatches)))).
 										Style(s.FontSize(theme.TextXS), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 									ui.Column().
 										Style(
@@ -340,7 +341,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 							// 3. Unverified / skipped prior rules
 							if len(res.Unverified) > 0 {
 								ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(5)).Children(func() {
-									ui.Text(u.T("rules.test_unverified", "count", fmt.Sprint(len(res.Unverified)))).
+									ui.Text(u.T("rules.test_unverified", "count", strconv.Itoa(len(res.Unverified)))).
 										Style(s.FontSize(theme.TextXS), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
 									ui.Column().
 										Style(

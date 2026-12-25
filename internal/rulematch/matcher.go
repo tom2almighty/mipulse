@@ -2,6 +2,7 @@ package rulematch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -69,7 +70,6 @@ type parsedRule struct {
 }
 
 type evalInput struct {
-	ctx        context.Context
 	host       string
 	inputIP    netip.Addr
 	port       int
@@ -81,7 +81,7 @@ type evalInput struct {
 	resolvedIP []netip.Addr
 }
 
-func (in *evalInput) effectiveIPs(noResolve bool) []netip.Addr {
+func (in *evalInput) effectiveIPs(ctx context.Context, noResolve bool) []netip.Addr {
 	if in.inputIP.IsValid() {
 		return []netip.Addr{in.inputIP}
 	}
@@ -90,7 +90,7 @@ func (in *evalInput) effectiveIPs(noResolve bool) []netip.Addr {
 	}
 	if !in.dnsTried {
 		in.dnsTried = true
-		if ips, err := in.resolveFn(in.ctx, in.host); err == nil {
+		if ips, err := in.resolveFn(ctx, in.host); err == nil {
 			for _, ip := range ips {
 				if ip.IsValid() {
 					in.resolvedIP = append(in.resolvedIP, ip.Unmap())
@@ -104,7 +104,7 @@ func (in *evalInput) effectiveIPs(noResolve bool) []netip.Addr {
 func ParseTargetInput(rawTarget, explicitPort string) (host string, ip netip.Addr, port string, err error) {
 	s := strings.TrimSpace(rawTarget)
 	if s == "" {
-		return "", netip.Addr{}, "", fmt.Errorf("empty target")
+		return "", netip.Addr{}, "", errors.New("empty target")
 	}
 
 	if strings.Contains(s, "://") {
@@ -143,7 +143,7 @@ func ParseTargetInput(rawTarget, explicitPort string) (host string, ip netip.Add
 	}
 	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
 	if h == "" {
-		return "", netip.Addr{}, port, fmt.Errorf("invalid target")
+		return "", netip.Addr{}, port, errors.New("invalid target")
 	}
 	return h, netip.Addr{}, port, nil
 }
@@ -207,7 +207,6 @@ func Evaluate(ctx context.Context, req EvalRequest) EvalResult {
 	}
 
 	input := &evalInput{
-		ctx:       ctx,
 		host:      host,
 		inputIP:   inputIP,
 		process:   res.Process,
@@ -243,7 +242,7 @@ func Evaluate(ctx context.Context, req EvalRequest) EvalResult {
 		if !ok {
 			continue
 		}
-		matched, detail, skipReason := matchParsedRule(pr, input, getRuleSet, pr.noResolve)
+		matched, detail, skipReason := matchParsedRule(ctx, pr, input, getRuleSet, pr.noResolve)
 		if skipReason != "" && res.Winner == nil {
 			res.Unverified = append(res.Unverified, SkippedEntry{
 				RuleIndex: idx,
@@ -357,6 +356,7 @@ func splitTopLevelCommas(s string) []string {
 }
 
 func matchParsedRule(
+	ctx context.Context,
 	pr parsedRule,
 	in *evalInput,
 	getRuleSet func(string) *loadedRuleSet,
@@ -409,7 +409,7 @@ func matchParsedRule(
 		if err != nil {
 			return false, "", ""
 		}
-		ips := in.effectiveIPs(noResolve)
+		ips := in.effectiveIPs(ctx, noResolve)
 		for _, ip := range ips {
 			if pfx.Contains(ip) {
 				return true, ip.String(), ""
@@ -422,7 +422,7 @@ func matchParsedRule(
 		if err != nil {
 			return false, "", ""
 		}
-		ips := in.effectiveIPs(noResolve)
+		ips := in.effectiveIPs(ctx, noResolve)
 		for _, ip := range ips {
 			if matchIPSuffix(ip, pfx) {
 				return true, ip.String(), ""
@@ -489,10 +489,10 @@ func matchParsedRule(
 			return false, "", "nested rule-set unavailable"
 		}
 		rs := getRuleSet(pr.payload)
-		return rs.match(in, noResolve)
+		return rs.match(ctx, in, noResolve)
 
 	case "AND", "OR", "NOT":
-		return matchLogicRule(pr.ruleType, pr.payload, in, getRuleSet, noResolve)
+		return matchLogicRule(ctx, pr.ruleType, pr.payload, in, getRuleSet, noResolve)
 
 	case "GEOIP", "GEOSITE", "IP-ASN", "SRC-GEOIP", "SRC-IP-ASN", "SUB-RULE":
 		return false, "", "requires " + pr.ruleType + " database"
@@ -503,6 +503,7 @@ func matchParsedRule(
 }
 
 func matchLogicRule(
+	ctx context.Context,
 	op, payload string,
 	in *evalInput,
 	getRuleSet func(string) *loadedRuleSet,
@@ -527,7 +528,7 @@ func matchLogicRule(
 		if !ok {
 			return false, "", ""
 		}
-		return matchParsedRule(spr, in, getRuleSet, noResolve || spr.noResolve)
+		return matchParsedRule(ctx, spr, in, getRuleSet, noResolve || spr.noResolve)
 	}
 
 	switch op {
@@ -635,18 +636,19 @@ func matchWildcard(pattern, text string) bool {
 	p, t := 0, 0
 	starIdx, matchIdx := -1, 0
 	for t < len(text) {
-		if p < len(pattern) && (pattern[p] == '?' || pattern[p] == text[t]) {
+		switch {
+		case p < len(pattern) && (pattern[p] == '?' || pattern[p] == text[t]):
 			p++
 			t++
-		} else if p < len(pattern) && pattern[p] == '*' {
+		case p < len(pattern) && pattern[p] == '*':
 			starIdx = p
 			matchIdx = t
 			p++
-		} else if starIdx != -1 {
+		case starIdx != -1:
 			p = starIdx + 1
 			matchIdx++
 			t = matchIdx
-		} else {
+		default:
 			return false
 		}
 	}

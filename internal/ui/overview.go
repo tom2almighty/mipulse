@@ -310,7 +310,7 @@ func (u *AppUI) renderMonitorFilterControls(
 		})
 
 		if showRefresh {
-			u.iconBtn(IconRotateCw, theme.ControlMD, false, s.Palette.Accent, u.T("common.refresh")).OnClick(func() {
+			u.iconBtn(IconRotateCw, theme.ControlMD, u.T("common.refresh")).OnClick(func() {
 				isCompact := isCompactMemo.Peek()
 				if u.ActivePage == PageRules {
 					u.syncRulesManual(isCompact)

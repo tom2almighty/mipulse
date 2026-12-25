@@ -84,7 +84,7 @@ func encodeTestMrsDomainSet(t *testing.T, reversedKeys []string) []byte {
 
 func encodeTestMrsIPSet(t *testing.T, cidrs []string) []byte {
 	t.Helper()
-	var ranges []ipRange16
+	ranges := make([]ipRange16, 0, len(cidrs))
 	for _, c := range cidrs {
 		p := netip.MustParsePrefix(c)
 		from := p.Masked().Addr().Unmap().As16()

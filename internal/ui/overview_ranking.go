@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -439,7 +440,8 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 						alpha = 0.17
 					}
 					painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Radius, func() {
-						if metric == 0 && r.Total > 0 {
+						switch {
+						case metric == 0 && r.Total > 0:
 							dFrac := float32(r.Download) / float32(r.Total)
 							dw := fillW * dFrac
 							if dw > 0 {
@@ -448,9 +450,9 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 							if dw < fillW {
 								painter.Fill(ui.Rect{X: rect.X + dw, Y: rect.Y, W: fillW - dw, H: rect.H}, pal.Up.Alpha(alpha), 0)
 							}
-						} else if metric == 2 {
+						case metric == 2:
 							painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Up.Alpha(alpha), 0)
-						} else {
+						default:
 							painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Down.Alpha(alpha), 0)
 						}
 					})
@@ -462,7 +464,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 
 			btn.Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 14, 0, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(func() string { return fmt.Sprintf("%d", row.Index()+1) }).Style(style.Font(theme.MonoFont), style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
+					ui.Text(func() string { return strconv.Itoa(row.Index() + 1) }).Style(style.Font(theme.MonoFont), style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.Width(22), style.NoShrink(true))
 					lblAttrs := []style.Attr{style.FontSize(theme.TextBase), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("...")}
 					if useMono {
 						lblAttrs = append(lblAttrs, style.Font(theme.MonoFont), style.FontSize(theme.TextSM))
@@ -545,7 +547,7 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 				inlineTag(format.FormatShare(share), style.Palette.Accent, style.Palette.Accent.Alpha(0.12))
 			}
 			if !showBack {
-				u.iconBtn(IconClose, theme.ControlSM, false, style.Palette.TextMuted, u.T("common.cancel")).OnClick(func() {
+				u.iconBtn(IconClose, theme.ControlSM, u.T("common.cancel")).OnClick(func() {
 					u.setSelectedEntity("")
 					u.bumpUI()
 					u.TriggerOverviewQuery(true, isCompact)

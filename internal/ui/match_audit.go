@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -72,10 +73,11 @@ func (u *AppUI) buildMatchAuditQuery(buf []storage.TrafficBucketEntry) storage.M
 }
 
 func (u *AppUI) RefreshMatchAuditAsync() {
+	seq := u.matchSeq.Add(1)
 	q := u.buildMatchAuditQuery(u.App.Collector.BufferSnapshot())
 	go func() {
 		snap, err := u.App.Store.QueryMatchAudit(q)
-		if err != nil {
+		if err != nil || seq != u.matchSeq.Load() {
 			return
 		}
 		if w := u.Window(); w != nil && !w.IsDestroyed() {
@@ -158,7 +160,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 			return
 		}
 		ui.Current().WriteClipboard(text)
-		u.App.NotifyOK(u.T("match.copied_rules", "count", fmt.Sprint(n)))
+		u.App.NotifyOK(u.T("match.copied_rules", "count", strconv.Itoa(n)))
 		u.bumpFast()
 	}
 
@@ -411,7 +413,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 						})
 
 						if selCount > 0 {
-							ui.Text(u.T("match.selected_count", "count", fmt.Sprint(selCount))).
+							ui.Text(u.T("match.selected_count", "count", strconv.Itoa(selCount))).
 								Style(s.FontSize(theme.TextXS), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Accent), s.NoWrap(true))
 							if u.matchStatusFilter() != storage.MatchStatusResolved {
 								u.shBtn(BtnSecondary, IconCheck, u.T("match.mark_resolved")).OnClick(func() {
@@ -429,7 +431,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 								})
 							}
 						} else {
-							ui.Text(u.T("match.total_visible", "count", fmt.Sprint(len(rows)))).
+							ui.Text(u.T("match.total_visible", "count", strconv.Itoa(len(rows)))).
 								Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 						}
 					})
@@ -580,7 +582,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 												Tooltip(r.Host).
 												Style(s.Font(theme.MonoFont), s.FontSize(theme.TextSM), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 											if r.IsProcessRow {
-												inlineTag(u.T("match.hosts_count", "count", fmt.Sprint(r.SubCount)), s.Palette.TextMuted, pal.Muted)
+												inlineTag(u.T("match.hosts_count", "count", strconv.Itoa(r.SubCount)), s.Palette.TextMuted, pal.Muted)
 											} else if grouped && r.SubCount > 1 {
 												inlineTag(fmt.Sprintf("+%d", r.SubCount-1), s.Palette.TextMuted, pal.Muted)
 											}
@@ -688,14 +690,14 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 								// Inline quick triage actions
 								ui.Row().Style(s.Width(64), s.Justify(s.End), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 									if r.Status == storage.MatchStatusPending {
-										u.iconBtn(IconCheck, 24, false, pal.Success, u.T("match.mark_resolved")).OnClick(func() {
+										u.iconBtn(IconCheck, 24, u.T("match.mark_resolved")).OnClick(func() {
 											u.setMatchItemsStatus([]storage.MatchRecord{r}, storage.MatchStatusResolved)
 										})
-										u.iconBtn(IconClose, 24, false, s.Palette.TextMuted, u.T("match.mark_ignored")).OnClick(func() {
+										u.iconBtn(IconClose, 24, u.T("match.mark_ignored")).OnClick(func() {
 											u.setMatchItemsStatus([]storage.MatchRecord{r}, storage.MatchStatusIgnored)
 										})
 									} else {
-										u.iconBtn(IconRotateCw, 24, false, s.Palette.Accent, u.T("match.mark_pending")).OnClick(func() {
+										u.iconBtn(IconRotateCw, 24, u.T("match.mark_pending")).OnClick(func() {
 											u.setMatchItemsStatus([]storage.MatchRecord{r}, storage.MatchStatusPending)
 										})
 									}
@@ -769,7 +771,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 			sizeLabels := make([]string, len(matchPageSizeOptions))
 			curSizeLabel := ""
 			for i, n := range matchPageSizeOptions {
-				lbl := u.T("match.page_size_opt", "size", fmt.Sprint(n))
+				lbl := u.T("match.page_size_opt", "size", strconv.Itoa(n))
 				sizeLabels[i] = lbl
 				if n == curSize {
 					curSizeLabel = lbl
@@ -793,9 +795,9 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 				).
 				Children(func() {
 					ui.Text(u.T("match.page_info",
-						"start", fmt.Sprint(start+1),
-						"end", fmt.Sprint(end),
-						"total", fmt.Sprint(total),
+						"start", strconv.Itoa(start+1),
+						"end", strconv.Itoa(end),
+						"total", strconv.Itoa(total),
 					)).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 
 					ui.Select(sizeSig, sizeLabels).

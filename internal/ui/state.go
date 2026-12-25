@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,7 +206,8 @@ type AppUI struct {
 	AggStatus       collector.BackendStatus
 	SpeedHistory    []collector.SpeedPoint
 	BackendStatuses []collector.BackendStatus
-	BackendsCache   []storage.BackendRecord
+	backendsMu      sync.RWMutex
+	backendsCacheV  []storage.BackendRecord
 	TrendSnap       storage.OverviewTrendSnapshot
 	AnalyticsSnap   storage.OverviewAnalyticsSnapshot
 	RuleSnap        storage.RuleAnalyticsSnapshot
@@ -218,6 +220,8 @@ type AppUI struct {
 	lastQueryKey   string
 	lastQueryAt    time.Time
 	statsSeq       atomic.Uint64
+	backendsSeq    atomic.Uint64
+	matchSeq       atomic.Uint64
 	lastStatsAt    time.Time
 	lastMyGoLocale string
 }
@@ -227,7 +231,7 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 	now := time.Now()
 	portStr := "0"
 	if cfg.SystemProxy.Port > 0 {
-		portStr = fmt.Sprint(cfg.SystemProxy.Port)
+		portStr = strconv.FormatUint(uint64(cfg.SystemProxy.Port), 10)
 	}
 	u := &AppUI{
 		App:                    app,
@@ -472,19 +476,31 @@ func (u *AppUI) SyncFastSnapshots() {
 	u.SyncConfigSwitches()
 }
 
+func (u *AppUI) setBackendsCache(list []storage.BackendRecord) {
+	u.backendsMu.Lock()
+	u.backendsCacheV = list
+	u.backendsMu.Unlock()
+}
+
+func (u *AppUI) backendsCache() []storage.BackendRecord {
+	u.backendsMu.RLock()
+	list := u.backendsCacheV
+	u.backendsMu.RUnlock()
+	return list
+}
+
 func (u *AppUI) RefreshBackendsAsync() {
+	seq := u.backendsSeq.Add(1)
 	go func() {
 		list, err := u.App.Store.ListBackends()
-		if err != nil {
+		if err != nil || seq != u.backendsSeq.Load() {
 			return
 		}
+		u.setBackendsCache(list)
 		if w := u.Window(); w != nil && !w.IsDestroyed() {
 			w.Update(func() {
-				u.BackendsCache = list
 				u.bumpData()
 			})
-		} else {
-			u.BackendsCache = list
 		}
 	}()
 }

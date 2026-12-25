@@ -639,7 +639,7 @@ func parseOKLCH(inner string) (s.Color, bool) {
 	}
 	// If chroma was given as percentage (100% = 0.4 per CSS Color 4).
 	if strings.HasSuffix(parts[1], "%") {
-		C = C * 0.4
+		C *= 0.4
 	}
 	L = clamp01(L)
 	if C < 0 {

@@ -438,16 +438,7 @@ func (u *AppUI) flatBtn(svg *ui.SVG, label string, active, danger bool) ui.Eleme
 	return u.shBtn(v, svg, label)
 }
 
-func (u *AppUI) iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Color, tooltip string) ui.Element {
-	base, hover, pressed, border, fg := s.Transparent, s.Palette.SurfaceHover, s.Palette.SurfacePressed, s.Transparent, s.Palette.TextMuted
-	if active {
-		base = activeColor.Alpha(0.12)
-		hover = activeColor.Alpha(0.18)
-		pressed = activeColor.Alpha(0.24)
-		border = activeColor.Alpha(0.40)
-		fg = activeColor
-	}
-
+func (u *AppUI) iconBtn(svg *ui.SVG, size float32, tooltip string) ui.Element {
 	b := ui.ButtonBase().
 		Style(
 			s.Width(size),
@@ -457,23 +448,20 @@ func (u *AppUI) iconBtn(svg *ui.SVG, size float32, active bool, activeColor s.Co
 			s.Justify(s.Center),
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
-			s.Background(base),
-			s.Hover(s.Background(hover)),
-			s.Pressed(s.Background(pressed)),
+			s.Background(s.Transparent),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed)),
 			s.BorderWidth(1),
-			s.BorderColor(border),
+			s.BorderColor(s.Transparent),
 			s.Radius(func() float32 { return u.pal().Radius }),
 		)
 
 	if tooltip != "" {
 		b.Tooltip(tooltip)
 	}
-	if active {
-		b.Checked(true)
-	}
 
 	b.Children(func() {
-		ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(fg), s.NoShrink(true))
+		ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 	})
 	return b
 }
@@ -510,8 +498,8 @@ func (u *AppUI) shDialog(open *ui.Signal[bool], sizeReader ui.Reader[ui.Size], m
 	})
 }
 
-func inlineTag(label string, fg, bg s.Color) ui.Element {
-	return ui.Row().
+func inlineTag(label string, fg, bg s.Color) {
+	ui.Row().
 		Style(
 			s.Height(20),
 			s.Padding(0, 6),
@@ -588,8 +576,8 @@ func inlineTagMax(label string, fg, bg s.Color, maxW float32) ui.Element {
 		})
 }
 
-func statusDot(color s.Color) ui.Element {
-	return ui.Box().Style(s.Width(6.5), s.Height(6.5), s.Radius(4), s.Background(color), s.NoShrink(true))
+func statusDot(color s.Color) {
+	ui.Box().Style(s.Width(6.5), s.Height(6.5), s.Radius(4), s.Background(color), s.NoShrink(true))
 }
 
 func settingRow(label, desc string, control func()) {

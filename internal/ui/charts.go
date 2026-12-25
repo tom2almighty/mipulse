@@ -98,7 +98,7 @@ func renderTrendChart(
 	}
 
 	y := chart.NewLinear(0, maxVal*1.12).Nice(4)
-	y.Format = func(v float64) string { return format.FormatMBTick(v) }
+	y.Format = format.FormatMBTick
 	yTickCount := 4
 	if height < 190 {
 		yTickCount = 3
@@ -204,7 +204,8 @@ func renderTrendChart(
 						painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, upCol, rad)
 					default:
 						d, uVal := downVals[i], upVals[i]
-						if d > 0 && uVal > 0 {
+						switch {
+						case d > 0 && uVal > 0:
 							if totalH < 5.0 {
 								totalH = 5.0
 								topY = baseY - totalH
@@ -216,9 +217,10 @@ func renderTrendChart(
 							avail := totalH - gap
 							upH := avail * float32(uVal/(d+uVal))
 							segMin := minFloat32(minSeg, avail*0.45)
-							if upH < segMin {
+							switch {
+							case upH < segMin:
 								upH = segMin
-							} else if upH > avail-segMin {
+							case upH > avail-segMin:
 								upH = avail - segMin
 							}
 							downH := avail - upH
@@ -226,13 +228,13 @@ func renderTrendChart(
 								painter.Fill(ui.Rect{X: x0, Y: baseY - downH, W: bw, H: downH}, downCol, 0)
 								painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: upH}, upCol, 0)
 							})
-						} else if uVal > 0 {
+						case uVal > 0:
 							if totalH < 2 {
 								totalH = 2
 								topY = baseY - totalH
 							}
 							painter.Fill(ui.Rect{X: x0, Y: topY, W: bw, H: totalH}, upCol, rad)
-						} else if d > 0 {
+						case d > 0:
 							if totalH < 2 {
 								totalH = 2
 								topY = baseY - totalH
@@ -822,7 +824,7 @@ func renderFlowSankey(p theme.Palette, u *AppUI, edges []storage.FlowEdge, heigh
 		drawSide := func(boxes []nodeBox, x float32, isLeft bool, sideID int) {
 			for i, nb := range boxes {
 				col := nb.color
-				if hoverSide >= 0 && !(hoverSide == sideID && hoverIdx == i) {
+				if hoverSide >= 0 && (hoverSide != sideID || hoverIdx != i) {
 					col = col.Alpha(0.55)
 				}
 				painter.Fill(ui.Rect{X: x, Y: nb.y, W: nodeW, H: nb.h}, col, 3)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/tom2almighty/mipulse/locales"
@@ -126,6 +127,6 @@ func FmtAutostartUpdated(locale, level string, delay uint32) string {
 	}
 	return T(locale, "toast.autostart_updated",
 		"level", AutostartLevelLabel(locale, level),
-		"delay", fmt.Sprint(delay),
+		"delay", strconv.FormatUint(uint64(delay), 10),
 	)
 }

@@ -2,9 +2,9 @@ package rulematch
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
-	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -114,7 +114,7 @@ func loadRuleSet(name string, spec rawRuleProvider, homeDir, yamlDir string) *lo
 			rs.populateEntries(spec.Payload)
 			return rs
 		}
-		rs.loadErr = fmt.Sprintf("cache file not found: %s", filepath.Base(filePath))
+		rs.loadErr = "cache file not found: " + filepath.Base(filePath)
 		return rs
 	}
 
@@ -135,23 +135,19 @@ func loadRuleSet(name string, spec rawRuleProvider, homeDir, yamlDir string) *lo
 			}
 			rs.mrsIP = is
 		default:
-			rs.loadErr = fmt.Sprintf("unsupported mrs behavior: %s", behavior)
+			rs.loadErr = "unsupported mrs behavior: " + behavior
 		}
 		return rs
 	}
 
-	entries, err := parseTextOrYAMLEntries(raw, format)
-	if err != nil {
-		rs.loadErr = err.Error()
-		return rs
-	}
+	entries := parseTextOrYAMLEntries(raw, format)
 	rs.populateEntries(entries)
 	return rs
 }
 
-func parseTextOrYAMLEntries(raw []byte, format string) ([]string, error) {
+func parseTextOrYAMLEntries(raw []byte, format string) []string {
 	if format == "text" {
-		return parseTextLines(raw), nil
+		return parseTextLines(raw)
 	}
 
 	var doc struct {
@@ -160,9 +156,9 @@ func parseTextOrYAMLEntries(raw []byte, format string) ([]string, error) {
 	}
 	if err := yaml.Unmarshal(raw, &doc); err == nil && (len(doc.Payload) > 0 || len(doc.Rules) > 0) {
 		if len(doc.Payload) > 0 {
-			return doc.Payload, nil
+			return doc.Payload
 		}
-		return doc.Rules, nil
+		return doc.Rules
 	}
 
 	// Fallback line parser for loose YAML payloads.
@@ -188,9 +184,9 @@ func parseTextOrYAMLEntries(raw []byte, format string) ([]string, error) {
 		}
 	}
 	if len(out) > 0 {
-		return out, nil
+		return out
 	}
-	return parseTextLines(raw), nil
+	return parseTextLines(raw)
 }
 
 func parseTextLines(raw []byte) []string {
@@ -244,7 +240,7 @@ func (rs *loadedRuleSet) populateEntries(entries []string) {
 	}
 }
 
-func (rs *loadedRuleSet) match(input *evalInput, noResolve bool) (matched bool, detail string, unverifiedReason string) {
+func (rs *loadedRuleSet) match(ctx context.Context, input *evalInput, noResolve bool) (matched bool, detail string, unverifiedReason string) {
 	if rs.loadErr != "" {
 		return false, "", rs.loadErr
 	}
@@ -268,7 +264,7 @@ func (rs *loadedRuleSet) match(input *evalInput, noResolve bool) (matched bool, 
 		return false, "", ""
 
 	case "ipcidr":
-		ips := input.effectiveIPs(noResolve)
+		ips := input.effectiveIPs(ctx, noResolve)
 		if len(ips) == 0 {
 			return false, "", ""
 		}
@@ -292,7 +288,7 @@ func (rs *loadedRuleSet) match(input *evalInput, noResolve bool) (matched bool, 
 	default: // classical
 		for _, sub := range rs.classical {
 			effNoResolve := noResolve || sub.noResolve
-			ok, det, _ := matchParsedRule(sub, input, nil, effNoResolve)
+			ok, det, _ := matchParsedRule(ctx, sub, input, nil, effNoResolve)
 			if ok {
 				if det != "" {
 					return true, sub.raw + " (" + det + ")", ""

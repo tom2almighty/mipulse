@@ -261,6 +261,7 @@ func (ds *MrsDomainSet) Has(key string) bool {
 	for i := 0; i < len(key); i++ {
 	RESTART:
 		c := revLowerAt(key, i)
+	SCAN:
 		for ; ; bmIdx++ {
 			if ds.getBit(ds.labelBitmap, bmIdx) != 0 {
 				for len(stack) > 0 {
@@ -294,12 +295,13 @@ func (ds *MrsDomainSet) Has(key string) bool {
 				return false
 			}
 			lbl := ds.labels[lblIdx]
-			if lbl == mrsComplexWildcardByte {
+			switch lbl {
+			case mrsComplexWildcardByte:
 				return true
-			} else if lbl == mrsWildcardByte {
+			case mrsWildcardByte:
 				stack = append(stack, wildcardCursor{bmIdx: bmIdx, index: i})
-			} else if lbl == c {
-				break
+			case c:
+				break SCAN
 			}
 		}
 
