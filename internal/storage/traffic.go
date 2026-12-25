@@ -11,8 +11,10 @@ func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -91,8 +93,10 @@ func (s *Storage) FlushBuckets(entries []TrafficBucketEntry) error {
 }
 
 func (s *Storage) BackfillDailySummary(beforeMs int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	if err := s.backfillTrafficDailyLocked(beforeMs); err != nil {
 		return err
@@ -170,8 +174,10 @@ func (s *Storage) backfillTrafficDailyLocked(beforeMs int64) error {
 // CompactToHourlyBuckets compacts any sub-hour buckets in traffic_buckets and rule_hit_buckets
 // into 1-hour buckets and reclaims freed SQLite pages incrementally.
 func (s *Storage) CompactToHourlyBuckets() (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	removed, err := s.compactSubHourBucketsLocked()
 	if err != nil {
@@ -285,8 +291,10 @@ func (s *Storage) CleanupExpiredDetails(nowMs int64, retentionDays uint32) (int6
 	}
 	cutoff := nowMs - days*DailyBucketMs
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	res, err := s.db.Exec(`DELETE FROM traffic_buckets WHERE bucket_end < ?`, cutoff)
 	if err != nil {
 		return 0, err
@@ -305,8 +313,10 @@ func (s *Storage) CleanupExpiredDetails(nowMs int64, retentionDays uint32) (int6
 }
 
 func (s *Storage) WalCheckpointPassive() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, _ = s.db.Exec("PRAGMA wal_checkpoint(PASSIVE);")
 }
 
@@ -325,8 +335,8 @@ func (s *Storage) fileDiskSizesLocked() (dbSize int64, walSize int64, total int6
 }
 
 func (s *Storage) Vacuum() (beforeBytes int64, afterBytes int64, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
 	_, _, beforeBytes = s.fileDiskSizesLocked()
 	if _, err = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
 		return beforeBytes, beforeBytes, err
@@ -343,8 +353,10 @@ func (s *Storage) Vacuum() (beforeBytes int64, afterBytes int64, err error) {
 }
 
 func (s *Storage) ClearTraffic(backendID *int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -412,8 +424,10 @@ func (s *Storage) ClearTrafficRange(backendID *int64, startMs, endMs *int64) (de
 		return 0, 0, errors.New("start date must be <= end date")
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -479,8 +493,11 @@ func (s *Storage) ClearTrafficRange(backendID *int64, startMs, endMs *int64) (de
 }
 
 func (s *Storage) StorageStats() (StorageStats, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return StorageStats{}, sql.ErrConnDone
+	}
 
 	dbSize, walSize, _ := s.fileDiskSizesLocked()
 	stats := StorageStats{
@@ -489,19 +506,19 @@ func (s *Storage) StorageStats() (StorageStats, error) {
 	}
 
 	var trafficDetailRows, trafficDailyRows, ruleDetailRows, ruleDailyRows, ruleCatalogRows, matchRows int64
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_buckets`).Scan(&trafficDetailRows)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM traffic_daily`).Scan(&trafficDailyRows)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_buckets`).Scan(&ruleDetailRows)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_hit_daily`).Scan(&ruleDailyRows)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM rule_catalog`).Scan(&ruleCatalogRows)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM match_records`).Scan(&matchRows)
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM traffic_buckets`).Scan(&trafficDetailRows)
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM traffic_daily`).Scan(&trafficDailyRows)
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM rule_hit_buckets`).Scan(&ruleDetailRows)
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM rule_hit_daily`).Scan(&ruleDailyRows)
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM rule_catalog`).Scan(&ruleCatalogRows)
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM match_records`).Scan(&matchRows)
 	stats.DetailRowCount = trafficDetailRows + ruleDetailRows
 	stats.SummaryRowCount = trafficDailyRows + ruleDailyRows
 
 	var pageSize, pageCount, freelistCount int64
-	_ = s.db.QueryRow(`PRAGMA page_size`).Scan(&pageSize)
-	_ = s.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount)
-	_ = s.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelistCount)
+	_ = s.readDB.QueryRow(`PRAGMA page_size`).Scan(&pageSize)
+	_ = s.readDB.QueryRow(`PRAGMA page_count`).Scan(&pageCount)
+	_ = s.readDB.QueryRow(`PRAGMA freelist_count`).Scan(&freelistCount)
 	stats.FreelistBytes = freelistCount * pageSize
 	stats.Breakdown = s.computeStorageBreakdownLocked(
 		dbSize, walSize, stats.FreelistBytes,
@@ -512,10 +529,10 @@ func (s *Storage) StorageStats() (StorageStats, error) {
 
 	var od, osum, nd, nsum sql.NullInt64
 	var rod, rosum, rnd, rnsum sql.NullInt64
-	_ = s.db.QueryRow(`SELECT MIN(bucket_start), MAX(bucket_end) FROM traffic_buckets`).Scan(&od, &nd)
-	_ = s.db.QueryRow(`SELECT MIN(day_start), MAX(day_end) FROM traffic_daily`).Scan(&osum, &nsum)
-	_ = s.db.QueryRow(`SELECT MIN(bucket_start), MAX(bucket_end) FROM rule_hit_buckets`).Scan(&rod, &rnd)
-	_ = s.db.QueryRow(`SELECT MIN(day_start), MAX(day_end) FROM rule_hit_daily`).Scan(&rosum, &rnsum)
+	_ = s.readDB.QueryRow(`SELECT MIN(bucket_start), MAX(bucket_end) FROM traffic_buckets`).Scan(&od, &nd)
+	_ = s.readDB.QueryRow(`SELECT MIN(day_start), MAX(day_end) FROM traffic_daily`).Scan(&osum, &nsum)
+	_ = s.readDB.QueryRow(`SELECT MIN(bucket_start), MAX(bucket_end) FROM rule_hit_buckets`).Scan(&rod, &rnd)
+	_ = s.readDB.QueryRow(`SELECT MIN(day_start), MAX(day_end) FROM rule_hit_daily`).Scan(&rosum, &rnsum)
 
 	pickMin := func(a, b sql.NullInt64) *int64 {
 		var best *int64
@@ -575,7 +592,7 @@ func (s *Storage) computeStorageBreakdownLocked(
 
 	// Map every table and index name to its parent table so index pages count toward the right logical section.
 	objToTable := make(map[string]string)
-	if mRows, err := s.db.Query(`SELECT name, tbl_name FROM sqlite_master WHERE type IN ('table', 'index')`); err == nil {
+	if mRows, err := s.readDB.Query(`SELECT name, tbl_name FROM sqlite_master WHERE type IN ('table', 'index')`); err == nil {
 		for mRows.Next() {
 			var name, tbl string
 			if scanErr := mRows.Scan(&name, &tbl); scanErr == nil {
@@ -587,7 +604,7 @@ func (s *Storage) computeStorageBreakdownLocked(
 	}
 
 	usedDBStat := false
-	if dsRows, err := s.db.Query(`SELECT name, SUM(pgsize) FROM dbstat GROUP BY name`); err == nil {
+	if dsRows, err := s.readDB.Query(`SELECT name, SUM(pgsize) FROM dbstat GROUP BY name`); err == nil {
 		var sumPages int64
 		for dsRows.Next() {
 			var name string
@@ -611,15 +628,15 @@ func (s *Storage) computeStorageBreakdownLocked(
 	if !usedDBStat {
 		activeBytes := max(dbSize-freelistBytes, 0)
 		var wDetail, wDaily, wRule, wMatch, wOther int64
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(source_ip)+LENGTH(host)+LENGTH(process)+LENGTH(outbound)+LENGTH(rule_group)+LENGTH(dns_mode)+128), 0) FROM traffic_buckets`).Scan(&wDetail)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(dimension)+LENGTH(label)+LENGTH(secondary_label)+LENGTH(dns_mode)+120), 0) FROM traffic_daily`).Scan(&wDaily)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(source_ip)+LENGTH(host)+LENGTH(process)+LENGTH(outbound)+LENGTH(rule_group)+LENGTH(dns_mode)+128), 0) FROM traffic_buckets`).Scan(&wDetail)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(dimension)+LENGTH(label)+LENGTH(secondary_label)+LENGTH(dns_mode)+120), 0) FROM traffic_daily`).Scan(&wDaily)
 		var wr1, wr2, wr3 int64
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_buckets`).Scan(&wr1)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_daily`).Scan(&wr2)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+96), 0) FROM rule_catalog`).Scan(&wr3)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_buckets`).Scan(&wr1)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+110), 0) FROM rule_hit_daily`).Scan(&wr2)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(rule_type)+LENGTH(payload)+LENGTH(proxy)+96), 0) FROM rule_catalog`).Scan(&wr3)
 		wRule = wr1 + wr2 + wr3
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(host)+LENGTH(process)+LENGTH(last_outbound)+LENGTH(last_dst_ip)+LENGTH(dns_mode)+LENGTH(status)+128), 0) FROM match_records`).Scan(&wMatch)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(key)+LENGTH(value)+48), 0) FROM app_settings`).Scan(&wOther)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(host)+LENGTH(process)+LENGTH(last_outbound)+LENGTH(last_dst_ip)+LENGTH(dns_mode)+LENGTH(status)+128), 0) FROM match_records`).Scan(&wMatch)
+		_ = s.readDB.QueryRow(`SELECT COALESCE(SUM(LENGTH(key)+LENGTH(value)+48), 0) FROM app_settings`).Scan(&wOther)
 		if wOther < 4096 && activeBytes > 0 {
 			wOther = 4096
 		}
@@ -655,6 +672,6 @@ func (s *Storage) computeStorageBreakdownLocked(
 
 func (s *Storage) summaryCoveredEndLocked() int64 {
 	var v int64
-	_ = s.db.QueryRow(`SELECT COALESCE(MAX(day_end), 0) FROM traffic_daily`).Scan(&v)
+	_ = s.readDB.QueryRow(`SELECT COALESCE(MAX(day_end), 0) FROM traffic_daily`).Scan(&v)
 	return v
 }

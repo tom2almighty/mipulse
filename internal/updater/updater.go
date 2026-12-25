@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -26,6 +25,7 @@ import (
 	"github.com/tom2almighty/mipulse/internal/collector"
 	"github.com/tom2almighty/mipulse/internal/config"
 	"github.com/tom2almighty/mipulse/internal/coremanager"
+	"github.com/tom2almighty/mipulse/internal/storage"
 	"golang.org/x/mod/semver"
 )
 
@@ -80,20 +80,30 @@ type githubRelease struct {
 }
 
 type Manager struct {
-	paths     config.AppPaths
-	core      *coremanager.CoreManager
-	collector *collector.CollectorService
+	paths           config.AppPaths
+	core            *coremanager.CoreManager
+	collector       *collector.CollectorService
+	store           *storage.Storage
+	directTransport *http.Transport
+	exitFn          func(int)
 
 	mu    sync.RWMutex
 	state State
 }
 
-func New(paths config.AppPaths, core *coremanager.CoreManager, col *collector.CollectorService) *Manager {
+func New(paths config.AppPaths, core *coremanager.CoreManager, col *collector.CollectorService, store *storage.Storage) *Manager {
 	return &Manager{
 		paths:     paths,
 		core:      core,
 		collector: col,
-		state:     State{Phase: PhaseIdle},
+		store:     store,
+		directTransport: &http.Transport{
+			Proxy:           http.ProxyFromEnvironment,
+			MaxIdleConns:    4,
+			IdleConnTimeout: 30 * time.Second,
+		},
+		exitFn: os.Exit,
+		state:  State{Phase: PhaseIdle},
 	}
 }
 
@@ -136,11 +146,17 @@ func (m *Manager) isExeDirWritable() bool {
 
 func (m *Manager) httpGetWithFallback(ctx context.Context, rawURL string, timeout time.Duration, accept string) (*http.Response, error) {
 	doReq := func(proxyURL *url.URL) (*http.Response, error) {
-		tr := &http.Transport{}
+		tr := m.directTransport
 		if proxyURL != nil {
-			tr.Proxy = http.ProxyURL(proxyURL)
-		} else {
-			tr.Proxy = http.ProxyFromEnvironment
+			tr = &http.Transport{
+				Proxy:             http.ProxyURL(proxyURL),
+				DisableKeepAlives: true,
+			}
+		} else if tr == nil {
+			tr = &http.Transport{
+				Proxy:             http.ProxyFromEnvironment,
+				DisableKeepAlives: true,
+			}
 		}
 		client := &http.Client{Timeout: timeout, Transport: tr}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -279,26 +295,54 @@ func (m *Manager) DownloadAndInstall() error {
 	m.state.ErrorMessage = ""
 	m.mu.Unlock()
 
+	if err := m.downloadAndStage(rel); err != nil {
+		m.setErr(err)
+		return err
+	}
+
+	m.collector.ShutdownAndFlush()
+	if m.store != nil {
+		_ = m.store.Close()
+	}
+	cmd := exec.Command(m.paths.ExePath)
+	cmd.Dir = filepath.Dir(m.paths.ExePath)
+	if err := cmd.Start(); err != nil {
+		m.setErr(err)
+		return err
+	}
+	if m.exitFn != nil {
+		m.exitFn(0)
+	} else {
+		os.Exit(0)
+	}
+	return nil
+}
+
+func (m *Manager) downloadAndStage(rel ReleaseInfo) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
 	resp, err := m.httpGetWithFallback(ctx, rel.AssetURL, 180*time.Second, "")
 	if err != nil {
-		m.setErr(err)
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		err = fmt.Errorf("download failed with HTTP %d", resp.StatusCode)
-		m.setErr(err)
-		return err
+		return fmt.Errorf("download failed with HTTP %d", resp.StatusCode)
 	}
 	total := resp.ContentLength
 	m.mu.Lock()
 	m.state.Total = total
 	m.mu.Unlock()
 
-	var buf bytes.Buffer
+	archiveFile, err := os.CreateTemp("", "mipulse-update-*.tmp")
+	if err != nil {
+		return err
+	}
+	archivePath := archiveFile.Name()
+	defer os.Remove(archivePath)
+
+	hasher := sha256.New()
 	chunk := make([]byte, 32*1024)
 	var downloaded int64
 	var lastReported int64
@@ -307,11 +351,15 @@ func (m *Manager) DownloadAndInstall() error {
 		if n > 0 {
 			downloaded += int64(n)
 			if downloaded > MaxArchiveBytes {
-				err = errors.New("update archive exceeds 150 MiB limit")
-				m.setErr(err)
-				return err
+				_ = archiveFile.Close()
+				return errors.New("update archive exceeds 150 MiB limit")
 			}
-			buf.Write(chunk[:n])
+			part := chunk[:n]
+			if _, werr := archiveFile.Write(part); werr != nil {
+				_ = archiveFile.Close()
+				return werr
+			}
+			_, _ = hasher.Write(part)
 			if downloaded-lastReported >= 128*1024 {
 				lastReported = downloaded
 				m.mu.Lock()
@@ -323,9 +371,12 @@ func (m *Manager) DownloadAndInstall() error {
 			break
 		}
 		if rerr != nil {
-			m.setErr(rerr)
+			_ = archiveFile.Close()
 			return rerr
 		}
+	}
+	if err := archiveFile.Close(); err != nil {
+		return err
 	}
 
 	m.mu.Lock()
@@ -338,51 +389,32 @@ func (m *Manager) DownloadAndInstall() error {
 	sumResp, err := m.httpGetWithFallback(sumCtx, rel.ChecksumURL, 15*time.Second, "")
 	if err != nil {
 		sumCancel()
-		m.setErr(err)
 		return err
 	}
 	sumBytes, err := io.ReadAll(io.LimitReader(sumResp.Body, 1024*1024))
 	_ = sumResp.Body.Close()
 	sumCancel()
 	if err != nil {
-		m.setErr(err)
 		return err
 	}
 
 	expectedHex, err := parseChecksumForFile(string(sumBytes), rel.AssetName)
 	if err != nil {
-		m.setErr(err)
 		return err
 	}
-	actualSum := sha256.Sum256(buf.Bytes())
-	actualHex := hex.EncodeToString(actualSum[:])
+	actualHex := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(expectedHex, actualHex) {
-		err = fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expectedHex, actualHex)
-		m.setErr(err)
-		return err
+		return fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expectedHex, actualHex)
 	}
 
 	_, binaryName := expectedAssetForPlatform()
-	binBytes, err := extractBinaryFromArchive(buf.Bytes(), rel.AssetName, binaryName)
-	if err != nil {
-		m.setErr(err)
+	exeDir := filepath.Dir(m.paths.ExePath)
+	stagedPath := filepath.Join(exeDir, fmt.Sprintf(".mipulse-update-%d.tmp", os.Getpid()))
+	if err := extractBinaryToFile(archivePath, rel.AssetName, binaryName, stagedPath); err != nil {
+		_ = os.Remove(stagedPath)
 		return err
 	}
-
-	if err := m.replaceSelf(binBytes); err != nil {
-		m.setErr(err)
-		return err
-	}
-
-	m.collector.ShutdownAndFlush()
-	cmd := exec.Command(m.paths.ExePath)
-	cmd.Dir = filepath.Dir(m.paths.ExePath)
-	if err := cmd.Start(); err != nil {
-		m.setErr(err)
-		return err
-	}
-	os.Exit(0)
-	return nil
+	return m.replaceSelfFromFile(stagedPath)
 }
 
 func (m *Manager) setErr(err error) {
@@ -412,28 +444,54 @@ func parseChecksumForFile(text, filename string) (string, error) {
 	return "", fmt.Errorf("checksum for %s not found in %s", filename, ChecksumsAsset)
 }
 
-func extractBinaryFromArchive(data []byte, archiveName, binaryName string) ([]byte, error) {
+func copyStreamToFile(src io.Reader, dstPath string) error {
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, io.LimitReader(src, MaxArchiveBytes+1))
+	cerr := out.Close()
+	if err != nil {
+		return err
+	}
+	if cerr != nil {
+		return cerr
+	}
+	if n > MaxArchiveBytes {
+		return errors.New("extracted binary exceeds 150 MiB limit")
+	}
+	return nil
+}
+
+func extractBinaryToFile(archivePath, archiveName, binaryName, dstPath string) error {
 	if strings.HasSuffix(archiveName, ".zip") {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		zr, err := zip.OpenReader(archivePath)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		defer zr.Close()
 		for _, f := range zr.File {
 			if filepath.Base(f.Name) == binaryName && !f.FileInfo().IsDir() {
 				rc, err := f.Open()
 				if err != nil {
-					return nil, err
+					return err
 				}
-				defer rc.Close()
-				return io.ReadAll(io.LimitReader(rc, MaxArchiveBytes))
+				err = copyStreamToFile(rc, dstPath)
+				_ = rc.Close()
+				return err
 			}
 		}
-		return nil, fmt.Errorf("binary %s not found in zip archive", binaryName)
+		return fmt.Errorf("binary %s not found in zip archive", binaryName)
 	}
 
-	gz, err := gzip.NewReader(bytes.NewReader(data))
+	f, err := os.Open(archivePath)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
@@ -443,23 +501,17 @@ func extractBinaryFromArchive(data []byte, archiveName, binaryName string) ([]by
 			break
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == binaryName {
-			return io.ReadAll(io.LimitReader(tr, MaxArchiveBytes))
+			return copyStreamToFile(tr, dstPath)
 		}
 	}
-	return nil, fmt.Errorf("binary %s not found in tar.gz archive", binaryName)
+	return fmt.Errorf("binary %s not found in tar.gz archive", binaryName)
 }
 
-func (m *Manager) replaceSelf(bin []byte) error {
+func (m *Manager) replaceSelfFromFile(tmpPath string) error {
 	exe := m.paths.ExePath
-	dir := filepath.Dir(exe)
-	tmpPath := filepath.Join(dir, fmt.Sprintf(".mipulse-update-%d.tmp", os.Getpid()))
-	mode := os.FileMode(0o755)
-	if err := os.WriteFile(tmpPath, bin, mode); err != nil {
-		return err
-	}
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(tmpPath, 0o755)
 		if err := os.Rename(tmpPath, exe); err != nil {

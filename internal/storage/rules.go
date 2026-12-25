@@ -125,10 +125,13 @@ func splitRuleRowKey(key string) (ruleType, payload, proxy string, ok bool) {
 }
 
 func (s *Storage) LoadRuleCatalog(backendID int64) ([]RuleCatalogEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return nil, sql.ErrConnDone
+	}
 
-	rows, err := s.db.Query(`
+	rows, err := s.readDB.Query(`
 		SELECT backend_id, rule_type, payload, proxy, rule_index, size, disabled, active, raw_hit, raw_miss, last_hit_at, last_miss_at, updated_at
 		FROM rule_catalog
 		WHERE backend_id = ?
@@ -158,8 +161,10 @@ func (s *Storage) LoadRuleCatalog(backendID int64) ([]RuleCatalogEntry, error) {
 }
 
 func (s *Storage) SyncRuleCatalog(backendID int64, entries []RuleCatalogEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -217,8 +222,10 @@ func (s *Storage) FlushRuleHitBuckets(entries []RuleHitBucketEntry) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -302,7 +309,7 @@ func (s *Storage) backfillRuleDailyLocked(beforeMs int64) error {
 
 func (s *Storage) ruleSummaryCoveredEndLocked() int64 {
 	var v int64
-	_ = s.db.QueryRow(`SELECT COALESCE(MAX(day_end), 0) FROM rule_hit_daily`).Scan(&v)
+	_ = s.readDB.QueryRow(`SELECT COALESCE(MAX(day_end), 0) FROM rule_hit_daily`).Scan(&v)
 	return v
 }
 
@@ -343,8 +350,11 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 	selectedKey string,
 	hasSupport bool,
 ) (RuleAnalyticsSnapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return RuleAnalyticsSnapshot{}, sql.ErrConnDone
+	}
 
 	type ruleAgg struct {
 		row       RuleStatsRow
@@ -383,7 +393,7 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 		if opts.ExcludeDirect {
 			q.WriteString(` AND UPPER(proxy) != 'DIRECT'`)
 		}
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return RuleAnalyticsSnapshot{}, err
 		}
@@ -439,7 +449,7 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 		appendRuleSQLFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect)
 		q.WriteString(` GROUP BY rule_type, payload, proxy`)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return RuleAnalyticsSnapshot{}, err
 		}
@@ -476,7 +486,7 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 		appendRuleSQLFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect)
 		q.WriteString(` GROUP BY rule_type, payload, proxy`)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return RuleAnalyticsSnapshot{}, err
 		}
@@ -725,7 +735,7 @@ func (s *Storage) resolveRuleTrendWindowLocked(opts RuleQueryOpts, bucketMs int6
 		}
 		appendRuleSQLFilters(&q1, &a1, opts.BackendID, "day_start", "day_end", 0, opts.EndMs, opts.ExcludeDirect)
 		var dMin sql.NullInt64
-		if err := s.db.QueryRow(q1.String(), a1...).Scan(&dMin); err == nil && dMin.Valid {
+		if err := s.readDB.QueryRow(q1.String(), a1...).Scan(&dMin); err == nil && dMin.Valid {
 			updateMin(dMin.Int64)
 		}
 
@@ -738,7 +748,7 @@ func (s *Storage) resolveRuleTrendWindowLocked(opts RuleQueryOpts, bucketMs int6
 		}
 		appendRuleSQLFilters(&q2, &a2, opts.BackendID, "bucket_start", "bucket_end", 0, opts.EndMs, opts.ExcludeDirect)
 		var bMin sql.NullInt64
-		if err := s.db.QueryRow(q2.String(), a2...).Scan(&bMin); err == nil && bMin.Valid {
+		if err := s.readDB.QueryRow(q2.String(), a2...).Scan(&bMin); err == nil && bMin.Valid {
 			updateMin(bMin.Int64)
 		}
 
@@ -794,7 +804,7 @@ func (s *Storage) queryRuleTrendLocked(opts RuleQueryOpts, bucketMs int64, ruleT
 		appendRuleSQLFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect)
 		q.WriteString(" GROUP BY b_ts")
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -831,7 +841,7 @@ func (s *Storage) queryRuleTrendLocked(opts RuleQueryOpts, bucketMs int64, ruleT
 		appendRuleSQLFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect)
 		q.WriteString(" GROUP BY b_ts")
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -876,8 +886,10 @@ type RemovedRuleCleanupResult struct {
 // for rules that are no longer active in rule_catalog (only affecting backends that have
 // at least one synced catalog entry).
 func (s *Storage) ClearRemovedRuleData(backendID *int64) (RemovedRuleCleanupResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {

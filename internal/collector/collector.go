@@ -125,10 +125,12 @@ type CollectorService struct {
 	monitorCfg  atomic.Value // config.MonitorConfig
 	dataVersion atomic.Uint64
 
-	mu         sync.RWMutex
-	runtimes   map[int64]*backendRuntime
-	buffer     map[BucketKey]storage.TrafficBucketEntry
-	ruleBuffer map[RuleBucketKey]storage.RuleHitBucketEntry
+	mu           sync.RWMutex
+	flushMu      sync.Mutex
+	shutdownOnce sync.Once
+	runtimes     map[int64]*backendRuntime
+	buffer       map[BucketKey]storage.TrafficBucketEntry
+	ruleBuffer   map[RuleBucketKey]storage.RuleHitBucketEntry
 
 	maintCancel context.CancelFunc
 	maintDone   chan struct{}
@@ -891,18 +893,23 @@ func (c *CollectorService) FlushAllBuckets() error {
 }
 
 func (c *CollectorService) flushMatching(pred func(storage.TrafficBucketEntry) bool) error {
-	c.mu.RLock()
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+
 	type snapItem struct {
 		key   BucketKey
 		entry storage.TrafficBucketEntry
 	}
+
+	c.mu.Lock()
 	var items []snapItem
 	for k, e := range c.buffer {
 		if pred(e) {
 			items = append(items, snapItem{key: k, entry: e})
+			delete(c.buffer, k)
 		}
 	}
-	c.mu.RUnlock()
+	c.mu.Unlock()
 
 	if len(items) == 0 {
 		return nil
@@ -913,37 +920,24 @@ func (c *CollectorService) flushMatching(pred func(storage.TrafficBucketEntry) b
 		entries[i] = it.entry
 	}
 	if err := c.store.FlushBuckets(entries); err != nil {
+		// Restore drained deltas without losing new traffic recorded during the failed write.
+		c.mu.Lock()
+		for _, it := range items {
+			if cur, ok := c.buffer[it.key]; ok {
+				cur.Upload += it.entry.Upload
+				cur.Download += it.entry.Download
+				cur.HitCount += it.entry.HitCount
+				if cur.DestinationIP == "" {
+					cur.DestinationIP = it.entry.DestinationIP
+				}
+				c.buffer[it.key] = cur
+			} else {
+				c.buffer[it.key] = it.entry
+			}
+		}
+		c.mu.Unlock()
 		return err
 	}
-
-	c.mu.Lock()
-	for _, it := range items {
-		cur, ok := c.buffer[it.key]
-		if !ok {
-			continue
-		}
-		if cur.Upload <= it.entry.Upload && cur.Download <= it.entry.Download && cur.HitCount <= it.entry.HitCount {
-			delete(c.buffer, it.key)
-		} else {
-			if cur.Upload >= it.entry.Upload {
-				cur.Upload -= it.entry.Upload
-			} else {
-				cur.Upload = 0
-			}
-			if cur.Download >= it.entry.Download {
-				cur.Download -= it.entry.Download
-			} else {
-				cur.Download = 0
-			}
-			if cur.HitCount >= it.entry.HitCount {
-				cur.HitCount -= it.entry.HitCount
-			} else {
-				cur.HitCount = 0
-			}
-			c.buffer[it.key] = cur
-		}
-	}
-	c.mu.Unlock()
 	return nil
 }
 
@@ -996,27 +990,29 @@ func (c *CollectorService) startMaintenanceLoop() {
 }
 
 func (c *CollectorService) ShutdownAndFlush() {
-	if c.maintCancel != nil {
-		c.maintCancel()
-		<-c.maintDone
-	}
+	c.shutdownOnce.Do(func() {
+		if c.maintCancel != nil {
+			c.maintCancel()
+			<-c.maintDone
+		}
 
-	c.mu.Lock()
-	rts := make([]*backendRuntime, 0, len(c.runtimes))
-	for _, rt := range c.runtimes {
-		rts = append(rts, rt)
-	}
-	c.mu.Unlock()
+		c.mu.Lock()
+		rts := make([]*backendRuntime, 0, len(c.runtimes))
+		for _, rt := range c.runtimes {
+			rts = append(rts, rt)
+		}
+		c.mu.Unlock()
 
-	for _, rt := range rts {
-		rt.cancel()
-	}
-	for _, rt := range rts {
-		<-rt.done
-		<-rt.rulesDone
-	}
+		for _, rt := range rts {
+			rt.cancel()
+		}
+		for _, rt := range rts {
+			<-rt.done
+			<-rt.rulesDone
+		}
 
-	_ = c.FlushAllBuckets()
-	_ = c.store.BackfillDailySummary(time.Now().UnixMilli())
-	c.store.WalCheckpointPassive()
+		_ = c.FlushAllBuckets()
+		_ = c.store.BackfillDailySummary(time.Now().UnixMilli())
+		c.store.WalCheckpointPassive()
+	})
 }

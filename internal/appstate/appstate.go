@@ -75,7 +75,7 @@ func Bootstrap() (*AppState, error) {
 	plat := platform.NewAdapter()
 	col := collector.NewService(store, client, cfg.Monitor)
 	core := coremanager.New(paths, store, cfg, client, plat, col)
-	upd := updater.New(paths, core, col)
+	upd := updater.New(paths, core, col, store)
 	upd.CleanStaleOldBinary()
 	col.Start()
 

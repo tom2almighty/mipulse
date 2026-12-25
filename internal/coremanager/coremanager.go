@@ -28,6 +28,15 @@ const (
 	MaxRemoteYAMLBytes = 16 * 1024 * 1024
 )
 
+var profileHTTPClient = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		Proxy:           nil,
+		MaxIdleConns:    4,
+		IdleConnTimeout: 30 * time.Second,
+	},
+}
+
 type preparedSource struct {
 	yamlPath string
 	conn     mihomo.YAMLConnection
@@ -686,7 +695,9 @@ func (m *CoreManager) prepareRemoteSource(rawURL string, cachedOnly bool) (prepa
 		ua = cachedConn.GlobalUA
 	}
 
-	body, err := downloadProfileYAML(u, ua)
+	dlCtx, dlCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	body, err := downloadProfileYAML(dlCtx, u, ua)
+	dlCancel()
 	if err == nil {
 		conn, parseErr := mihomo.ReadYAMLConnection(body)
 		if parseErr != nil {
@@ -708,17 +719,13 @@ func (m *CoreManager) prepareRemoteSource(rawURL string, cachedOnly bool) (prepa
 	return preparedSource{}, err
 }
 
-func downloadProfileYAML(rawURL, ua string) ([]byte, error) {
-	client := &http.Client{
-		Timeout:   20 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
-	}
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+func downloadProfileYAML(ctx context.Context, rawURL, ua string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", ua)
-	resp, err := client.Do(req)
+	resp, err := profileHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

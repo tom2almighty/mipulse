@@ -27,9 +27,15 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	tmpDir, err := os.MkdirTemp("", "mipulse-preview-*")
 	if err != nil {
-		log.Fatalf("create preview dir: %v", err)
+		return fmt.Errorf("create preview dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -44,7 +50,7 @@ func main() {
 
 	store, err := storage.Open(paths.DBPath)
 	if err != nil {
-		log.Fatalf("open preview db: %v", err)
+		return fmt.Errorf("open preview db: %w", err)
 	}
 	defer store.Close()
 
@@ -61,20 +67,20 @@ func main() {
 	}
 	cfg.Normalize()
 	if err := store.SaveAppConfig(cfg); err != nil {
-		log.Fatalf("save preview config: %v", err)
+		return fmt.Errorf("save preview config: %w", err)
 	}
 
 	b1, err := store.CreateBackend("Local Core", "http://127.0.0.1:9090", "", true)
 	if err != nil {
-		log.Fatalf("create backend 1: %v", err)
+		return fmt.Errorf("create backend 1: %w", err)
 	}
 	b2, err := store.CreateBackend("🏠 OpenWrt 旁路由", "http://192.168.1.2:9090", "", false)
 	if err != nil {
-		log.Fatalf("create backend 2: %v", err)
+		return fmt.Errorf("create backend 2: %w", err)
 	}
 	b3, err := store.CreateBackend("🇯🇵 Tokyo Edge", "http://10.0.8.12:9090", "", false)
 	if err != nil {
-		log.Fatalf("create backend 3: %v", err)
+		return fmt.Errorf("create backend 3: %w", err)
 	}
 
 	seedMockData(store, b1.ID, b2.ID)
@@ -83,7 +89,7 @@ func main() {
 	plat := platform.NewAdapter()
 	col := collector.NewService(store, client, cfg.Monitor)
 	core := coremanager.New(paths, store, cfg, client, plat, col)
-	upd := updater.New(paths, core, col)
+	upd := updater.New(paths, core, col, store)
 
 	app := &appstate.AppState{
 		Paths:     paths,
@@ -255,9 +261,7 @@ func main() {
 		}()
 	})
 
-	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
-	}
+	return mygo.App.Run()
 }
 
 func mockRuleEval(req rulematch.EvalRequest) rulematch.EvalResult {

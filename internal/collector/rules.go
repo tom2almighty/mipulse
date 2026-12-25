@@ -394,18 +394,23 @@ func (c *CollectorService) processRulesSnapshotLocked(backendID int64, rt *backe
 }
 
 func (c *CollectorService) flushRuleMatching(pred func(storage.RuleHitBucketEntry) bool) error {
-	c.mu.RLock()
+	c.flushMu.Lock()
+	defer c.flushMu.Unlock()
+
 	type snapItem struct {
 		key   RuleBucketKey
 		entry storage.RuleHitBucketEntry
 	}
+
+	c.mu.Lock()
 	var items []snapItem
 	for k, e := range c.ruleBuffer {
 		if pred(e) {
 			items = append(items, snapItem{key: k, entry: e})
+			delete(c.ruleBuffer, k)
 		}
 	}
-	c.mu.RUnlock()
+	c.mu.Unlock()
 
 	if len(items) == 0 {
 		return nil
@@ -416,31 +421,22 @@ func (c *CollectorService) flushRuleMatching(pred func(storage.RuleHitBucketEntr
 		entries[i] = it.entry
 	}
 	if err := c.store.FlushRuleHitBuckets(entries); err != nil {
+		// Restore drained deltas without losing new rule hits recorded during the failed write.
+		c.mu.Lock()
+		for _, it := range items {
+			if cur, ok := c.ruleBuffer[it.key]; ok {
+				cur.HitCount += it.entry.HitCount
+				cur.MissCount += it.entry.MissCount
+				if it.entry.LastHitAt > cur.LastHitAt {
+					cur.LastHitAt = it.entry.LastHitAt
+				}
+				c.ruleBuffer[it.key] = cur
+			} else {
+				c.ruleBuffer[it.key] = it.entry
+			}
+		}
+		c.mu.Unlock()
 		return err
 	}
-
-	c.mu.Lock()
-	for _, it := range items {
-		cur, ok := c.ruleBuffer[it.key]
-		if !ok {
-			continue
-		}
-		if cur.HitCount <= it.entry.HitCount && cur.MissCount <= it.entry.MissCount {
-			delete(c.ruleBuffer, it.key)
-		} else {
-			if cur.HitCount >= it.entry.HitCount {
-				cur.HitCount -= it.entry.HitCount
-			} else {
-				cur.HitCount = 0
-			}
-			if cur.MissCount >= it.entry.MissCount {
-				cur.MissCount -= it.entry.MissCount
-			} else {
-				cur.MissCount = 0
-			}
-			c.ruleBuffer[it.key] = cur
-		}
-	}
-	c.mu.Unlock()
 	return nil
 }

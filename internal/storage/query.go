@@ -293,7 +293,7 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 	if opts.UseSummary {
 		sumDim, sumCol := dim.SummaryParts()
 		var q strings.Builder
-		var args []any
+		args := make([]any, 0, 5)
 		q.WriteString("SELECT ")
 		q.WriteString(sumCol)
 		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ?")
@@ -302,7 +302,7 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		q.WriteString(" GROUP BY ")
 		q.WriteString(sumCol)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -338,7 +338,7 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		q.WriteString(" GROUP BY ")
 		q.WriteString(col)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -376,8 +376,11 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 }
 
 func (s *Storage) QueryAggregate(dim Dimension, opts QueryOpts) ([]AggregatedRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return nil, sql.ErrConnDone
+	}
 	return s.queryAggregateLocked(dim, opts)
 }
 
@@ -480,7 +483,7 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 		}
 
 		var q strings.Builder
-		var args []any
+		args := make([]any, 0, 1+len(extraArgs)+4)
 		q.WriteString("SELECT ")
 		q.WriteString(selectCol)
 		q.WriteString(", SUM(upload), SUM(download), SUM(hit_count) FROM traffic_daily WHERE dimension = ? AND ")
@@ -491,7 +494,7 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 		q.WriteString(" GROUP BY ")
 		q.WriteString(selectCol)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -538,7 +541,7 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 		q.WriteString(" GROUP BY ")
 		q.WriteString(tCol)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -584,8 +587,11 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 }
 
 func (s *Storage) QuerySubstats(dim Dimension, primaryLabel string, targetDim Dimension, opts QueryOpts) ([]AggregatedRow, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return nil, sql.ErrConnDone
+	}
 	return s.querySubstatsLocked(dim, primaryLabel, targetDim, opts)
 }
 
@@ -625,8 +631,11 @@ func (s *Storage) queryOverviewFromDNSLocked(dnsRows []AggregatedRow, opts Query
 }
 
 func (s *Storage) QueryOverview(opts QueryOpts) (OverviewStats, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return OverviewStats{}, sql.ErrConnDone
+	}
 	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts)
 	if err != nil {
 		return OverviewStats{}, err
@@ -653,7 +662,7 @@ func (s *Storage) resolveTrendWindowLocked(opts QueryOpts, bucketMs int64) (effS
 		q1.WriteString("SELECT MIN(day_start) FROM traffic_daily WHERE 1=1")
 		appendSQLCommonFilters(&q1, &a1, opts.BackendID, "day_start", "day_end", 0, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		var dMin sql.NullInt64
-		if err := s.db.QueryRow(q1.String(), a1...).Scan(&dMin); err == nil && dMin.Valid {
+		if err := s.readDB.QueryRow(q1.String(), a1...).Scan(&dMin); err == nil && dMin.Valid {
 			updateMin(dMin.Int64)
 		}
 
@@ -662,7 +671,7 @@ func (s *Storage) resolveTrendWindowLocked(opts QueryOpts, bucketMs int64) (effS
 		q2.WriteString("SELECT MIN(bucket_start) FROM traffic_buckets WHERE 1=1")
 		appendSQLCommonFilters(&q2, &a2, opts.BackendID, "bucket_start", "bucket_end", 0, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
 		var bMin sql.NullInt64
-		if err := s.db.QueryRow(q2.String(), a2...).Scan(&bMin); err == nil && bMin.Valid {
+		if err := s.readDB.QueryRow(q2.String(), a2...).Scan(&bMin); err == nil && bMin.Valid {
 			updateMin(bMin.Int64)
 		}
 
@@ -727,13 +736,13 @@ func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint
 
 	if subOpts.UseSummary {
 		var q strings.Builder
-		var args []any
+		args := make([]any, 0, 6)
 		q.WriteString("SELECT (day_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = 'total'")
 		args = append(args, effBucket, effBucket)
 		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -760,13 +769,13 @@ func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint
 
 	if detailStart <= subOpts.EndMs {
 		var q strings.Builder
-		var args []any
+		args := make([]any, 0, 6)
 		q.WriteString("SELECT (bucket_start / ?) * ? AS b_ts, SUM(upload), SUM(download) FROM traffic_buckets WHERE 1=1")
 		args = append(args, effBucket, effBucket)
 		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -799,8 +808,11 @@ func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint
 }
 
 func (s *Storage) QueryTrend(opts QueryOpts, bucketMs int64) ([]TrendPoint, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return nil, sql.ErrConnDone
+	}
 	return s.queryTrendLocked(opts, bucketMs)
 }
 
@@ -837,7 +849,7 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "day_start", "day_end", effStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -878,7 +890,7 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 		appendSQLCommonFilters(&q, &args, subOpts.BackendID, "bucket_start", "bucket_end", detailStart, subOpts.EndMs, subOpts.ExcludeDirect, subOpts.DNSFilter)
 		q.WriteString(" GROUP BY b_ts")
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -959,7 +971,7 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 			dailyCols = "secondary_label, label"
 		}
 		var q strings.Builder
-		var args []any
+		args := make([]any, 0, 5)
 		q.WriteString("SELECT ")
 		q.WriteString(dailyCols)
 		q.WriteString(", SUM(upload), SUM(download) FROM traffic_daily WHERE dimension = ?")
@@ -968,7 +980,7 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		q.WriteString(" GROUP BY ")
 		q.WriteString(dailyCols)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1007,7 +1019,7 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		q.WriteString(", ")
 		q.WriteString(dstCol)
 
-		rows, err := s.db.Query(q.String(), args...)
+		rows, err := s.readDB.Query(q.String(), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1068,8 +1080,11 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 }
 
 func (s *Storage) QueryOverviewTrendSnapshot(opts QueryOpts, bucketMs int64, breakdownDim Dimension) (OverviewTrendSnapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return OverviewTrendSnapshot{}, sql.ErrConnDone
+	}
 
 	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts)
 	if err != nil {
@@ -1110,8 +1125,11 @@ func (s *Storage) QueryOverviewAnalyticsSnapshot(
 	includeFlow bool,
 	flowKind FlowKind,
 ) (OverviewAnalyticsSnapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return OverviewAnalyticsSnapshot{}, sql.ErrConnDone
+	}
 
 	rows, err := s.queryAggregateLocked(dim, opts)
 	if err != nil {

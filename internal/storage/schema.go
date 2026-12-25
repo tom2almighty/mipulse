@@ -67,9 +67,30 @@ type StorageStats struct {
 }
 
 type Storage struct {
-	mu     sync.Mutex
-	db     *sql.DB
-	dbPath string
+	lifecycleMu sync.RWMutex // RLock for reads/writes; Lock for Close() and Vacuum()
+	writeMu     sync.Mutex   // serializes writes on db
+	db          *sql.DB      // single-connection writer
+	readDB      *sql.DB      // read-only WAL connection pool
+	dbPath      string
+}
+
+func sqliteReadOnlyDSN(dbPath string) string {
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		absPath = dbPath
+	}
+	slash := filepath.ToSlash(absPath)
+	esc := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(slash)
+	var prefix string
+	switch {
+	case len(esc) >= 2 && esc[1] == ':':
+		prefix = "file:///"
+	case strings.HasPrefix(esc, "/"):
+		prefix = "file://"
+	default:
+		prefix = "file:"
+	}
+	return prefix + esc + "?mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-2048)"
 }
 
 func Open(dbPath string) (*Storage, error) {
@@ -104,18 +125,41 @@ func Open(dbPath string) (*Storage, error) {
 		_ = db.Close()
 		return nil, err
 	}
+
+	readDB, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath))
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open read pool: %w", err)
+	}
+	readDB.SetMaxOpenConns(4)
+	readDB.SetMaxIdleConns(2)
+	var probe int
+	if err := readDB.QueryRow(`SELECT 1`).Scan(&probe); err != nil {
+		_ = readDB.Close()
+		_ = db.Close()
+		return nil, fmt.Errorf("verify read pool: %w", err)
+	}
+	s.readDB = readDB
 	return s, nil
 }
 
 func (s *Storage) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.db != nil {
-		err := s.db.Close()
-		s.db = nil
-		return err
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	var firstErr error
+	if s.readDB != nil {
+		if err := s.readDB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.readDB = nil
 	}
-	return nil
+	if s.db != nil {
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.db = nil
+	}
+	return firstErr
 }
 
 func (s *Storage) DBPath() string {
@@ -123,16 +167,21 @@ func (s *Storage) DBPath() string {
 }
 
 func (s *Storage) ShrinkMemory() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
 	if s.db != nil {
 		_, _ = s.db.Exec("PRAGMA shrink_memory;")
+	}
+	s.writeMu.Unlock()
+	if s.readDB != nil {
+		_, _ = s.readDB.Exec("PRAGMA shrink_memory;")
 	}
 }
 
 func (s *Storage) initSchema() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS app_settings (
@@ -471,11 +520,14 @@ func (s *Storage) migrateTrafficDailyIfNeededLocked() error {
 }
 
 func (s *Storage) LoadAppConfig() (*config.AppConfig, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return nil, sql.ErrConnDone
+	}
 
 	var raw string
-	err := s.db.QueryRow(`SELECT value FROM app_settings WHERE key = 'app_config'`).Scan(&raw)
+	err := s.readDB.QueryRow(`SELECT value FROM app_settings WHERE key = 'app_config'`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -498,8 +550,10 @@ func (s *Storage) SaveAppConfig(cfg config.AppConfig) error {
 	}
 	nowMs := time.Now().UnixMilli()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err = s.db.Exec(
 		`INSERT INTO app_settings (key, value, updated_at) VALUES ('app_config', ?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
@@ -509,9 +563,12 @@ func (s *Storage) SaveAppConfig(cfg config.AppConfig) error {
 }
 
 func (s *Storage) ListBackends() ([]BackendRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT id, name, url, secret, enabled, is_managed FROM backends ORDER BY is_managed DESC, id ASC`)
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return nil, sql.ErrConnDone
+	}
+	rows, err := s.readDB.Query(`SELECT id, name, url, secret, enabled, is_managed FROM backends ORDER BY is_managed DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -537,8 +594,10 @@ func (s *Storage) UpsertManagedBackend(name, rawURL, secret string) (BackendReco
 	cleanSecret := strings.TrimSpace(secret)
 	nowMs := time.Now().UnixMilli()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	var id int64
 	err := s.db.QueryRow(`SELECT id FROM backends WHERE is_managed = 1 ORDER BY id ASC LIMIT 1`).Scan(&id)
@@ -596,8 +655,10 @@ func (s *Storage) CreateBackend(name, rawURL, secret string, enabled bool) (Back
 		en = 1
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	res, err := s.db.Exec(
 		`INSERT INTO backends (name, url, secret, enabled, is_managed, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)`,
 		cleanName, cleanURL, cleanSecret, en, nowMs, nowMs,
@@ -620,8 +681,10 @@ func (s *Storage) CreateBackend(name, rawURL, secret string, enabled bool) (Back
 }
 
 func (s *Storage) DeleteBackend(id int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_, err := s.db.Exec(`DELETE FROM backends WHERE id = ? AND is_managed = 0`, id)
 	return err
 }

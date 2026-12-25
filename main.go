@@ -43,15 +43,21 @@ func parseLaunchMode(args []string) launchMode {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	debug.SetMemoryLimit(64 << 20)
 
 	if !mygo.App.RequestSingleInstanceLock() {
-		return
+		return nil
 	}
 
 	app, err := appstate.Bootstrap()
 	if err != nil {
-		log.Fatalf("mipulse bootstrap failed: %v", err)
+		return err
 	}
 	defer app.Store.Close()
 
@@ -98,8 +104,7 @@ func main() {
 		}()
 	}
 
-	var openMainWindow func()
-	openMainWindow = func() {
+	openMainWindow := func() {
 		if existing := uiState.Window(); existing != nil && !existing.IsDestroyed() {
 			if existing.IsMinimized() {
 				existing.Restore()
@@ -221,11 +226,12 @@ func main() {
 			OnToggleSystemProxy: func() {
 				go func() {
 					on, err := app.Core.ToggleSystemProxy()
-					if err != nil {
+					switch {
+					case err != nil:
 						notifyIfVisible(true, err.Error())
-					} else if on {
+					case on:
 						notifyIfVisible(false, uiState.T("toast.proxy_enabled"))
-					} else {
+					default:
 						notifyIfVisible(false, uiState.T("toast.proxy_disabled"))
 					}
 				}()
@@ -233,11 +239,12 @@ func main() {
 			OnToggleTun: func() {
 				go func() {
 					on, err := app.Core.ToggleTun()
-					if err != nil {
+					switch {
+					case err != nil:
 						notifyIfVisible(true, err.Error())
-					} else if on {
+					case on:
 						notifyIfVisible(false, uiState.T("toast.tun_enabled"))
-					} else {
+					default:
 						notifyIfVisible(false, uiState.T("toast.tun_disabled"))
 					}
 				}()
@@ -328,7 +335,5 @@ func main() {
 		}
 	})
 
-	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
-	}
+	return mygo.App.Run()
 }

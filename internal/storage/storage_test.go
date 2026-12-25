@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -567,5 +568,85 @@ func TestCompactHourlyBucketsAndLegacyMigration(t *testing.T) {
 	mSnap, err := migrated.QueryMatchAudit(MatchAuditQuery{Status: "all"})
 	if err != nil || len(mSnap.Rows) != 1 || mSnap.Rows[0].LastDstIP == "" {
 		t.Fatalf("expected backfilled match_records with last_dst_ip, got: %+v, err=%v", mSnap, err)
+	}
+}
+
+func TestStorageConcurrentReadsAndWrites(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b, err := st.UpsertManagedBackend("Local", "http://127.0.0.1:9090", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseTs := int64(20_000) * DailyBucketMs
+	var wg sync.WaitGroup
+	wg.Add(4)
+
+	// Writer goroutine.
+	go func() {
+		defer wg.Done()
+		for i := range 30 {
+			if err := st.FlushBuckets([]TrafficBucketEntry{
+				{
+					BackendID:   b.ID,
+					BucketStart: baseTs + int64(i%4)*HourlyBucketMs,
+					BucketEnd:   baseTs + int64(i%4+1)*HourlyBucketMs,
+					SourceIP:    "192.168.1.2",
+					Host:        "example.com",
+					Process:     "curl.exe",
+					Outbound:    "Proxy",
+					RuleGroup:   "match",
+					DNSMode:     "fake-ip",
+					Upload:      10,
+					Download:    20,
+					HitCount:    1,
+				},
+			}); err != nil {
+				t.Errorf("FlushBuckets failed: %v", err)
+			}
+		}
+	}()
+
+	// Concurrent reader goroutines hitting the WAL read-only pool.
+	for range 3 {
+		go func() {
+			defer wg.Done()
+			for range 30 {
+				if _, err := st.QueryOverviewTrendSnapshot(QueryOpts{
+					StartMs: baseTs,
+					EndMs:   baseTs + DailyBucketMs,
+				}, HourlyBucketMs, DimOutbound); err != nil {
+					t.Errorf("QueryOverviewTrendSnapshot failed: %v", err)
+				}
+				if _, err := st.QueryMatchAudit(MatchAuditQuery{
+					Status:        "all",
+					ProcessFilter: "curl.exe",
+				}); err != nil {
+					t.Errorf("QueryMatchAudit failed: %v", err)
+				}
+				if _, err := st.ListBackends(); err != nil {
+					t.Errorf("ListBackends failed: %v", err)
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	if _, _, err := st.Vacuum(); err != nil {
+		t.Fatalf("Vacuum failed: %v", err)
+	}
+	ov, err := st.QueryOverview(QueryOpts{StartMs: baseTs, EndMs: baseTs + DailyBucketMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.TotalUpload != 300 || ov.TotalDownload != 600 {
+		t.Fatalf("concurrent totals = (up=%d, down=%d), want (300, 600)", ov.TotalUpload, ov.TotalDownload)
 	}
 }

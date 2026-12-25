@@ -1,9 +1,10 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
 	"net/netip"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,8 +132,48 @@ func normalizeMatchStatus(status string) string {
 }
 
 func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return MatchAuditSnapshot{}, sql.ErrConnDone
+	}
+
+	dim := opts.Dimension
+	if dim == "" {
+		dim = MatchDimAll
+	}
+	procFilter := strings.TrimSpace(opts.ProcessFilter)
+	pushProcFilter := dim != MatchDimProcess && procFilter != ""
+
+	// When pushing process filter into SQL, collect distinct processes separately for the dropdown.
+	procHits := make(map[string]int64)
+	if pushProcFilter {
+		pq := `SELECT process, SUM(hit_count) FROM match_records WHERE process != ''`
+		var pArgs []any
+		if opts.BackendID != nil && *opts.BackendID > 0 {
+			pq += ` AND backend_id = ?`
+			pArgs = append(pArgs, *opts.BackendID)
+		}
+		pq += ` GROUP BY process`
+		pRows, err := s.readDB.Query(pq, pArgs...)
+		if err != nil {
+			return MatchAuditSnapshot{}, err
+		}
+		for pRows.Next() {
+			var p string
+			var hits int64
+			if err := pRows.Scan(&p, &hits); err != nil {
+				_ = pRows.Close()
+				return MatchAuditSnapshot{}, err
+			}
+			procHits[p] += hits
+		}
+		if err := pRows.Err(); err != nil {
+			_ = pRows.Close()
+			return MatchAuditSnapshot{}, err
+		}
+		_ = pRows.Close()
+	}
 
 	type rawKey struct {
 		backendID int64
@@ -146,13 +187,21 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 		       first_seen, last_seen, hit_count, upload, download, status, updated_at
 		FROM match_records
 	`
-	var args []any
+	var clauses []string
+	args := make([]any, 0, 2)
 	if opts.BackendID != nil && *opts.BackendID > 0 {
-		q += ` WHERE backend_id = ?`
+		clauses = append(clauses, `backend_id = ?`)
 		args = append(args, *opts.BackendID)
 	}
+	if pushProcFilter {
+		clauses = append(clauses, `LOWER(process) = LOWER(?)`)
+		args = append(args, procFilter)
+	}
+	if len(clauses) > 0 {
+		q += ` WHERE ` + strings.Join(clauses, ` AND `)
+	}
 
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.readDB.Query(q, args...)
 	if err != nil {
 		return MatchAuditSnapshot{}, err
 	}
@@ -190,6 +239,12 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 			continue
 		}
 		proc := strings.TrimSpace(e.Process)
+		if pushProcFilter && proc != "" {
+			procHits[proc] += e.HitCount
+		}
+		if pushProcFilter && !strings.EqualFold(proc, procFilter) {
+			continue
+		}
 		seenAt := e.BucketEnd
 		if seenAt <= 0 {
 			seenAt = e.BucketStart
@@ -236,32 +291,31 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 	}
 
 	// Collect distinct processes (sorted by hit count) for the Process filter dropdown.
-	procHits := make(map[string]int64)
-	for _, r := range merged {
-		if r.Process != "" {
-			procHits[r.Process] += r.HitCount
+	if !pushProcFilter {
+		for _, r := range merged {
+			if r.Process != "" {
+				procHits[r.Process] += r.HitCount
+			}
 		}
 	}
 	procs := make([]string, 0, len(procHits))
 	for p := range procHits {
 		procs = append(procs, p)
 	}
-	sort.Slice(procs, func(i, j int) bool {
-		if procHits[procs[i]] != procHits[procs[j]] {
-			return procHits[procs[i]] > procHits[procs[j]]
+	slices.SortFunc(procs, func(a, b string) int {
+		if procHits[a] != procHits[b] {
+			if procHits[a] > procHits[b] {
+				return -1
+			}
+			return 1
 		}
-		return procs[i] < procs[j]
+		return strings.Compare(a, b)
 	})
-
-	dim := opts.Dimension
-	if dim == "" {
-		dim = MatchDimAll
-	}
-	procFilter := strings.TrimSpace(opts.ProcessFilter)
 
 	// Aggregate across backends, by process, or by eTLD+1 root domain if GroupDomain is enabled.
 	type aggAcc struct {
 		rec           MatchRecord
+		firstHost     string
 		distinctHosts map[string]struct{}
 		topProcTotal  int64
 		hasPending    bool
@@ -282,7 +336,7 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 				continue
 			}
 		}
-		if dim != MatchDimProcess && procFilter != "" && !strings.EqualFold(r.Process, procFilter) {
+		if pushProcFilter && !strings.EqualFold(r.Process, procFilter) {
 			continue
 		}
 
@@ -323,8 +377,8 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 					UpdatedAt:    r.UpdatedAt,
 					IsProcessRow: isProcRow,
 				},
-				distinctHosts: map[string]struct{}{r.Host: {}},
-				topProcTotal:  r.Total,
+				firstHost:    r.Host,
+				topProcTotal: r.Total,
 			}
 			switch r.Status {
 			case MatchStatusPending:
@@ -336,7 +390,13 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 			continue
 		}
 
-		acc.distinctHosts[r.Host] = struct{}{}
+		if r.Host != acc.firstHost {
+			if acc.distinctHosts == nil {
+				acc.distinctHosts = map[string]struct{}{acc.firstHost: {}, r.Host: {}}
+			} else {
+				acc.distinctHosts[r.Host] = struct{}{}
+			}
+		}
 		if r.FirstSeen > 0 && (acc.rec.FirstSeen == 0 || r.FirstSeen < acc.rec.FirstSeen) {
 			acc.rec.FirstSeen = r.FirstSeen
 		}
@@ -371,19 +431,27 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 		}
 	}
 
-	snap := MatchAuditSnapshot{Processes: procs}
+	snap := MatchAuditSnapshot{
+		Processes: procs,
+		Rows:      make([]MatchRecord, 0, len(aggMap)),
+	}
 	search := strings.ToLower(strings.TrimSpace(opts.Search))
 	wantStatus := strings.ToLower(strings.TrimSpace(opts.Status))
 
 	for _, acc := range aggMap {
-		if acc.hasPending {
+		switch {
+		case acc.hasPending:
 			acc.rec.Status = MatchStatusPending
-		} else if acc.hasResolved {
+		case acc.hasResolved:
 			acc.rec.Status = MatchStatusResolved
-		} else {
+		default:
 			acc.rec.Status = MatchStatusIgnored
 		}
-		acc.rec.SubCount = len(acc.distinctHosts)
+		if acc.distinctHosts == nil {
+			acc.rec.SubCount = 1
+		} else {
+			acc.rec.SubCount = len(acc.distinctHosts)
+		}
 
 		snap.TotalCount++
 		switch acc.rec.Status {
@@ -409,32 +477,49 @@ func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, err
 		snap.Rows = append(snap.Rows, acc.rec)
 	}
 
-	sort.Slice(snap.Rows, func(i, j int) bool {
-		a, b := snap.Rows[i], snap.Rows[j]
+	slices.SortFunc(snap.Rows, func(a, b MatchRecord) int {
 		switch opts.SortBy {
 		case MatchSortTraffic:
 			if a.Total != b.Total {
-				return a.Total > b.Total
+				if a.Total > b.Total {
+					return -1
+				}
+				return 1
 			}
 			if a.HitCount != b.HitCount {
-				return a.HitCount > b.HitCount
+				if a.HitCount > b.HitCount {
+					return -1
+				}
+				return 1
 			}
 		case MatchSortRecent:
 			if a.LastSeen != b.LastSeen {
-				return a.LastSeen > b.LastSeen
+				if a.LastSeen > b.LastSeen {
+					return -1
+				}
+				return 1
 			}
 			if a.HitCount != b.HitCount {
-				return a.HitCount > b.HitCount
+				if a.HitCount > b.HitCount {
+					return -1
+				}
+				return 1
 			}
 		default: // MatchSortHits
 			if a.HitCount != b.HitCount {
-				return a.HitCount > b.HitCount
+				if a.HitCount > b.HitCount {
+					return -1
+				}
+				return 1
 			}
 			if a.Total != b.Total {
-				return a.Total > b.Total
+				if a.Total > b.Total {
+					return -1
+				}
+				return 1
 			}
 		}
-		return a.Host < b.Host
+		return strings.Compare(a.Host, b.Host)
 	})
 
 	return snap, nil
@@ -448,8 +533,10 @@ func (s *Storage) BatchSetMatchStatus(backendID *int64, items []MatchRecord, gro
 	normStatus := normalizeMatchStatus(status)
 	nowMs := time.Now().UnixMilli()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -517,7 +604,8 @@ func (s *Storage) BatchSetMatchStatus(backendID *int64, items []MatchRecord, gro
 			}
 			continue
 		}
-		if groupDomain {
+		switch {
+		case groupDomain:
 			root := mihomo.NormalizeHost(item.Host)
 			for _, ex := range existingHosts {
 				if mihomo.NormalizeHost(ex.host) == root {
@@ -532,7 +620,7 @@ func (s *Storage) BatchSetMatchStatus(backendID *int64, items []MatchRecord, gro
 					affected += n
 				}
 			}
-		} else if backendID != nil && *backendID > 0 {
+		case backendID != nil && *backendID > 0:
 			res, err := tx.Exec(
 				`UPDATE match_records SET status = ?, updated_at = ? WHERE backend_id = ? AND host = ? AND process = ?`,
 				normStatus, nowMs, *backendID, item.Host, item.Process,
@@ -541,7 +629,7 @@ func (s *Storage) BatchSetMatchStatus(backendID *int64, items []MatchRecord, gro
 				return err
 			}
 			affected, _ = res.RowsAffected()
-		} else {
+		default:
 			res, err := tx.Exec(
 				`UPDATE match_records SET status = ?, updated_at = ? WHERE host = ? AND process = ?`,
 				normStatus, nowMs, item.Host, item.Process,
@@ -595,7 +683,7 @@ func FormatMatchRules(rows []MatchRecord, format MatchExportFormat, proxy string
 				continue
 			}
 			if format == MatchExportClassical {
-				line = fmt.Sprintf("PROCESS-NAME,%s", proc)
+				line = "PROCESS-NAME," + proc
 			} else {
 				line = fmt.Sprintf("- PROCESS-NAME,%s,%s", proc, target)
 			}
