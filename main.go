@@ -5,6 +5,7 @@ package main
 import (
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -60,6 +61,19 @@ func run() error {
 		return err
 	}
 	defer app.Store.Close()
+
+	// Keep MyGo runtime files (crash.log, locale, window state, cache) under mipulse's data directory.
+	logsDir := filepath.Join(app.Paths.DataDir, "logs")
+	cacheDir := filepath.Join(app.Paths.DataDir, "cache")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return err
+	}
+	mygo.App.SetPath(mygo.PathUserData, app.Paths.DataDir)
+	mygo.App.SetPath(mygo.PathLogs, logsDir)
+	mygo.App.SetPath(mygo.PathCache, cacheDir)
 
 	mode := parseLaunchMode(os.Args[1:])
 	cfg := app.Core.Config()

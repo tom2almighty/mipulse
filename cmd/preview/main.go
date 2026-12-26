@@ -39,6 +39,19 @@ func run() error {
 	}
 	defer os.RemoveAll(tmpDir)
 
+	logsDir := filepath.Join(tmpDir, "logs")
+	cacheDir := filepath.Join(tmpDir, "cache")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		return fmt.Errorf("create preview logs dir: %w", err)
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return fmt.Errorf("create preview cache dir: %w", err)
+	}
+	mygo.App.SetName("mipulse-preview")
+	mygo.App.SetPath(mygo.PathUserData, tmpDir)
+	mygo.App.SetPath(mygo.PathLogs, logsDir)
+	mygo.App.SetPath(mygo.PathCache, cacheDir)
+
 	paths := config.AppPaths{
 		BaseDir:          tmpDir,
 		DataDir:          tmpDir,
