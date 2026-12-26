@@ -333,6 +333,7 @@ func (u *AppUI) renderRulesAnalyticsTab(palMemo *ui.Memo[theme.Palette], sizeRea
 							})
 						})
 				}).
+					Label(func() string { u.UIRev.Get(); return u.T("rules.detail_title") }).
 					Second().
 					Collapsed(func() bool { return u.SelectedRuleKeySig.Get() == "" }).
 					Reset(360).

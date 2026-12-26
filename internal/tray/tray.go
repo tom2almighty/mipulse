@@ -94,6 +94,7 @@ type Controller struct {
 	curTooltip string
 	curMenuKey *menuKey
 	curMenu    *mygo.Menu
+	menuDirty  bool
 	flyout     *mygo.Window
 	subFlyout  *mygo.Window
 	subKind    string
@@ -163,7 +164,21 @@ func New(initial RenderState, h Handlers) (*Controller, error) {
 	t.SetAccessibilityLabel(c.curTooltip)
 	c.tray = t
 
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS == "linux" {
+		t.OnMenuWillOpen(func() {
+			c.mu.Lock()
+			if !c.menuDirty {
+				c.mu.Unlock()
+				return
+			}
+			state := c.curState
+			rebuilt := c.buildMenu(state)
+			c.curMenu = rebuilt
+			c.menuDirty = false
+			c.mu.Unlock()
+			t.SetMenu(rebuilt)
+		})
+	} else {
 		t.OnClick(func() {
 			c.closeFlyout()
 			if c.handlers.OnOpenWindow != nil {
@@ -207,8 +222,7 @@ func (c *Controller) Update(s RenderState) {
 	nextTip := s.Tooltip()
 	nextKey := menuKeyFrom(s)
 
-	var updateIcon, updateTip, updateMenu bool
-	var rebuiltMenu *mygo.Menu
+	var updateIcon, updateTip bool
 	var flyout, subFlyout *mygo.Window
 
 	c.mu.Lock()
@@ -227,9 +241,7 @@ func (c *Controller) Update(s RenderState) {
 	if c.curMenuKey == nil || !reflect.DeepEqual(*c.curMenuKey, nextKey) {
 		c.curMenuKey = &nextKey
 		if runtime.GOOS == "linux" {
-			rebuiltMenu = c.buildMenu(s)
-			c.curMenu = rebuiltMenu
-			updateMenu = true
+			c.menuDirty = true
 		}
 	}
 	c.mu.Unlock()
@@ -242,9 +254,6 @@ func (c *Controller) Update(s RenderState) {
 	if updateTip {
 		c.tray.SetToolTip(nextTip)
 		c.tray.SetAccessibilityLabel(nextTip)
-	}
-	if updateMenu && runtime.GOOS == "linux" {
-		c.tray.SetMenu(rebuiltMenu)
 	}
 	if flyout != nil && !flyout.IsDestroyed() {
 		st := s

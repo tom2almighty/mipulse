@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/egoist/mygo v1.0.0-beta.14
+	github.com/egoist/mygo v1.0.0-beta.16
 	github.com/gorilla/websocket v1.5.3
 	github.com/klauspost/compress v1.20.5
 	golang.org/x/mod v0.43.0

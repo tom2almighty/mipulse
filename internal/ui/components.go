@@ -491,7 +491,7 @@ func (u *AppUI) shDialog(open *ui.Signal[bool], sizeReader ui.Reader[ui.Size], m
 				if maxH < 240 {
 					maxH = 240
 				}
-				return s.Of(s.Width(w), s.MaxWidth(w), s.MaxHeight(maxH))
+				return s.Of(s.Width(w), s.MaxHeight(maxH))
 			}),
 		)
 		fn()

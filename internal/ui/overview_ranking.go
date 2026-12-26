@@ -266,6 +266,7 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 							})
 						})
 				}).
+					Label(func() string { u.UIRev.Get(); return u.T("explorer.substats_title") }).
 					Second().
 					Collapsed(func() bool { return u.SelectedEntitySig.Get() == "" }).
 					Reset(360).
