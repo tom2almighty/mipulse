@@ -191,7 +191,7 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 								Style(
 									s.Width(s.Fill),
 									s.Height(32),
-									s.Radius(pal.Radius),
+									s.Radius(theme.Radius),
 									s.Cursor(s.CursorPointer),
 									s.Hover(s.Background(s.Palette.SurfaceHover)),
 									s.Pressed(s.Background(s.Palette.SurfacePressed)),
@@ -202,7 +202,7 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 								if fillW <= 2 {
 									return
 								}
-								painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Radius, func() {
+								painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, theme.Radius, func() {
 									if r.Total > 0 {
 										dw := fillW * float32(r.Download) / float32(r.Total)
 										if dw > 0 {
@@ -218,7 +218,7 @@ func (u *AppUI) renderTrendsPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.
 							rowBtn.Children(func() {
 								ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 12, 0, 10), s.Gap(8), s.Align(s.Center)).Children(func() {
 									ui.Textf("%d", i+1).Style(s.Width(22), s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
-									lblAttrs := []s.Attr{s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextBase), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("...")}
+									lblAttrs := []s.Attr{s.Grow(1), s.MinWidth(0), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("...")}
 									if useMono {
 										lblAttrs = append(lblAttrs, s.Font(theme.MonoFont), s.FontSize(theme.TextSM))
 									}

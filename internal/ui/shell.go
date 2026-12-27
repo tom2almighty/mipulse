@@ -11,6 +11,23 @@ import (
 	"github.com/tom2almighty/mipulse/internal/updater"
 )
 
+var (
+	sidebarItemActiveStyle = s.Of(
+		s.Background(s.Palette.Accent.Alpha(0.14)),
+		s.TextColor(s.Palette.Accent),
+	)
+	reactiveBtnBaseStyle = s.Of(
+		s.Padding(6),
+		s.BorderWidth(1),
+		s.BorderColor(s.Transparent),
+		s.Background(s.Transparent),
+		s.TextColor(s.Palette.TextMuted),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed)),
+	)
+)
+
 func b2f(b bool) float32 {
 	if b {
 		return 1
@@ -44,8 +61,13 @@ func (u *AppUI) Render() {
 	// so tab/filter interactions never trigger redundant full-window SetTheme calls.
 	palMemo := ui.NewMemoFunc(func() theme.Palette {
 		u.ThemeRev.Get()
+		live := u.LiveCustomAccent.Get()
 		_ = c.Preferences()
 		cfg := u.App.Core.Config()
+		if live != "" {
+			cfg.Ui.Accent = config.AccentCustom
+			cfg.Ui.CustomAccent = live
+		}
 		return theme.Resolve(cfg.Ui)
 	}, func(a, b theme.Palette) bool {
 		return a.Key == b.Key
@@ -91,7 +113,7 @@ func (u *AppUI) Render() {
 	ui.Shortcut(ui.Cmd, ui.KeyK, focusActiveSearch)
 	ui.Shortcut(0, ui.KeySlash, focusActiveSearch)
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if u.RuleTestModalOpen.Peek() || u.ConfirmModalOpen.Peek() || u.ThemeImportOpen.Peek() || u.BackendPopoverOpen.Peek() || u.CustomRangeOpen.Peek() {
+		if u.RuleTestModalOpen.Peek() || u.ConfirmModalOpen.Peek() || u.BackendPopoverOpen.Peek() || u.CustomRangeOpen.Peek() {
 			return
 		}
 		if u.ActivePage == PageExplorer && u.SelectedEntity != "" {
@@ -162,7 +184,7 @@ func (u *AppUI) Render() {
 	}, ui.Animation{Duration: 180 * time.Millisecond})
 
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		// Animated sidebar container
+		// Animated AppKit source-list sidebar
 		ui.Box().Style(
 			s.Width(func() s.Length {
 				w := theme.SidebarCompactWidth + (theme.SidebarExpandedWidth-theme.SidebarCompactWidth)*showAnim.Get()
@@ -171,9 +193,7 @@ func (u *AppUI) Render() {
 			s.Height(s.Fill),
 			s.NoShrink(true),
 			s.Overflow(s.Clip),
-			s.Background(func() s.Color {
-				return palMemo.Get().SidebarBg
-			}),
+			s.Background(func() s.Color { return palMemo.Get().SidebarBg }),
 		).Children(func() {
 			ui.Show(func() bool { return showAnim.Get() < 0.5 }, func() {
 				u.renderMiniIconRail(isCompactMemo)
@@ -249,7 +269,7 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 						s.Width(32),
 						s.Height(32),
 						s.HitSlop(4),
-						s.Radius(func() float32 { return u.pal().Radius }),
+						s.Radius(theme.Radius),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
@@ -309,7 +329,6 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 					}, func() {
 						u.reactiveIconBtn(
 							func() *ui.SVG { return IconGlobe },
-							30,
 							func() bool { return u.SysProxySwitch.Get() },
 							s.Palette.Success,
 							func() string { u.UIRev.Get(); return u.T("core.system_proxy") },
@@ -325,7 +344,6 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 							}
 							return IconShield
 						},
-						30,
 						func() bool { return u.TunSwitch.Get() },
 						s.Palette.Success,
 						func() string { u.UIRev.Get(); return u.T("core.tun_mode") },
@@ -337,7 +355,6 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 
 					u.reactiveIconBtn(
 						func() *ui.SVG { return IconExternalLink },
-						30,
 						nil,
 						s.Palette.Accent,
 						func() string { u.UIRev.Get(); return u.T("core.open_webui") },
@@ -357,7 +374,6 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 								return IconMonitor
 							}
 						},
-						30,
 						nil,
 						s.Palette.Accent,
 						func() string {
@@ -378,7 +394,6 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 
 					u.reactiveIconBtn(
 						func() *ui.SVG { return IconLanguages },
-						30,
 						nil,
 						s.Palette.Accent,
 						func() string {
@@ -477,55 +492,28 @@ func (u *AppUI) toggleLanguageAction() {
 	u.bumpUI()
 }
 
-func (u *AppUI) reactiveIconBtn(svg func() *ui.SVG, size float32, active func() bool, activeColor s.Color, tooltip func() string) ui.Element {
+func (u *AppUI) reactiveIconBtn(svg func() *ui.SVG, active func() bool, activeColor s.Color, tooltip func() string) ui.Element {
 	isActive := func() bool {
 		if active == nil {
 			return false
 		}
 		return active()
 	}
-	b := ui.ButtonBase().
+	b := ui.Button("").
 		Style(
-			s.Width(size),
-			s.Height(size),
-			s.HitSlop(4),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.NoShrink(true),
-			s.Cursor(s.CursorPointer),
-			s.BorderWidth(1),
-			s.Radius(func() float32 { return u.pal().Radius }),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
-			s.Pressed(s.Background(s.Palette.SurfacePressed)),
-			s.Dynamic(func() s.Attr {
-				if isActive() {
-					return s.Of(
-						s.Background(activeColor.Alpha(0.12)),
-						s.BorderColor(activeColor.Alpha(0.40)),
-					)
-				}
-				return s.Of(
-					s.Background(s.Transparent),
-					s.BorderColor(s.Transparent),
-				)
-			}),
+			reactiveBtnBaseStyle,
+			s.When(isActive,
+				s.Background(activeColor.Alpha(0.12)),
+				s.BorderColor(activeColor.Alpha(0.40)),
+				s.TextColor(activeColor),
+			),
 		)
 	if tooltip != nil {
 		b.Tooltip(tooltip)
 	}
 	b.Checked(isActive)
 	b.Children(func() {
-		ui.Icon(svg).Style(
-			s.Width(14),
-			s.Height(14),
-			s.NoShrink(true),
-			s.TextColor(func() s.Color {
-				if isActive() {
-					return activeColor
-				}
-				return s.Palette.TextMuted
-			}),
-		)
+		ui.Icon(svg).Style(s.Width(15), s.Height(15), s.NoShrink(true))
 	})
 	return b
 }
@@ -540,36 +528,28 @@ func (u *AppUI) railMiniItem(page string, svg *ui.SVG, tipKey string, showDot fu
 			s.Width(36),
 			s.Height(34),
 			s.HitSlop(3),
-			s.Radius(func() float32 { return u.pal().Radius }),
+			s.Radius(theme.Radius),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Cursor(s.CursorPointer),
+			s.Background(s.Transparent),
+			s.TextColor(s.Palette.TextMuted),
 			s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
 			s.Pressed(s.Background(s.Palette.SurfacePressed)),
-			s.Dynamic(func() s.Attr {
-				pal := u.pal()
-				if isActive() {
-					return s.Of(s.Background(pal.SidebarAccent), s.TextColor(pal.SidebarAccentFg))
-				}
-				return s.Of(s.Background(s.Transparent), s.TextColor(pal.SidebarFg.Alpha(0.72)))
-			}),
+			s.When(isActive, sidebarItemActiveStyle),
 		).
 		Tooltip(func() string { u.UIRev.Get(); return u.T(tipKey) })
 
 	b.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if ui.Untrack(isActive) {
-			painter.Fill(ui.Rect{X: r.X + 1.5, Y: r.Y + 7, W: 2.5, H: r.H - 14}, s.Palette.Accent, 1.25)
-		}
 		if showDot != nil && ui.Untrack(showDot) {
 			painter.Fill(ui.Rect{X: r.X + r.W - 8, Y: r.Y + 5, W: 5, H: 5}, s.Palette.Accent, 2.5)
 		}
 	})
 	ui.Effect(func() {
-		_ = isActive()
 		if showDot != nil {
 			_ = showDot()
+			b.Repaint()
 		}
-		b.Repaint()
 	})
 
 	b.Children(func() {
@@ -611,10 +591,10 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 					Style(
 						s.Height(22),
 						s.Padding(0, 7),
-						s.Radius(func() float32 { return u.pal().Radius }),
+						s.Radius(theme.Radius),
 						s.BorderWidth(1),
 						s.BorderColor(s.Palette.Border.Alpha(0.75)),
-						s.Background(func() s.Color { return u.pal().CardBg.Alpha(0.75) }),
+						s.Background(s.Palette.Background.Alpha(0.80)),
 						s.Align(s.Center),
 						s.Justify(s.Center),
 						s.Cursor(s.CursorPointer),
@@ -688,17 +668,13 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 					u.FastRev.Get()
 					return u.CoreSnap.Capabilities.SupportsSystemProxy
 				}, func() {
-					ui.Row().Style(s.Width(s.Fill), s.Height(theme.ControlSM), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Icon(IconGlobe).Style(
 							s.Width(13),
 							s.Height(13),
 							s.NoShrink(true),
-							s.TextColor(func() s.Color {
-								if u.SysProxySwitch.Get() {
-									return s.Palette.Success
-								}
-								return s.Palette.TextMuted
-							}),
+							s.TextColor(s.Palette.TextMuted),
+							s.When(u.SysProxySwitch, s.TextColor(s.Palette.Success)),
 						)
 						ui.Text(func() string { u.UIRev.Get(); return u.T("core.system_proxy") }).
 							Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextSM), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
@@ -710,7 +686,7 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 					})
 				})
 
-				ui.Row().Style(s.Width(s.Fill), s.Height(theme.ControlSM), s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 					ui.Icon(func() *ui.SVG {
 						if u.TunSwitch.Get() {
 							return IconShieldCheck
@@ -720,12 +696,8 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 						s.Width(13),
 						s.Height(13),
 						s.NoShrink(true),
-						s.TextColor(func() s.Color {
-							if u.TunSwitch.Get() {
-								return s.Palette.Success
-							}
-							return s.Palette.TextMuted
-						}),
+						s.TextColor(s.Palette.TextMuted),
+						s.When(u.TunSwitch, s.TextColor(s.Palette.Success)),
 					)
 					ui.Text(func() string { u.UIRev.Get(); return u.T("core.tun_mode") }).
 						Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextSM), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
@@ -741,30 +713,10 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 				u.renderBackendScopePopover(isCompactMemo)
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
-					btn := ui.ButtonBase().
-						Style(
-							s.Grow(1),
-							s.MinWidth(0),
-							s.Height(func() s.Length { return s.Px(u.pal().ControlH) }),
-							s.Padding(0, 10),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Cursor(s.CursorPointer),
-							s.Background(func() s.Color { return u.pal().CardBg }),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
-							s.Pressed(s.Background(s.Palette.SurfacePressed)),
-							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Border),
-							s.Radius(func() float32 { return u.pal().Radius }),
-						)
-					btn.Children(func() {
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Icon(IconExternalLink).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Text), s.NoShrink(true))
-							ui.Text(func() string { u.UIRev.Get(); return u.T("common.open_webui_short") }).
-								Style(s.FontSize(theme.TextSM), s.FontWeight(500), s.TextColor(s.Palette.Text), s.NoWrap(true))
-						})
-					})
-					btn.OnClick(func() {
+					u.shBtnDyn(BtnSecondary, IconExternalLink, func() string {
+						u.UIRev.Get()
+						return u.T("common.open_webui_short")
+					}).Style(s.Grow(1), s.MinWidth(0)).OnClick(func() {
 						u.OpenExternalWebUI()
 					})
 
@@ -780,7 +732,6 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 								return IconMonitor
 							}
 						},
-						theme.ControlMD,
 						nil,
 						s.Palette.Accent,
 						func() string {
@@ -801,7 +752,6 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 
 					u.reactiveIconBtn(
 						func() *ui.SVG { return IconLanguages },
-						theme.ControlMD,
 						nil,
 						s.Palette.Accent,
 						func() string {
@@ -839,57 +789,28 @@ func (u *AppUI) sidebarNavRow(page string, svg *ui.SVG, labelKey string, dotAler
 	btn := ui.ButtonBase().
 		Style(
 			s.Width(s.Fill),
-			s.Height(31),
+			s.Height(30),
 			s.Padding(0, 10),
-			s.Radius(func() float32 { return u.pal().Radius }),
+			s.Radius(theme.Radius),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Background(s.Transparent),
+			s.TextColor(s.Palette.TextMuted),
+			s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
 			s.Pressed(s.Background(s.Palette.SurfacePressed)),
-			s.Dynamic(func() s.Attr {
-				if isActive() {
-					return s.Background(u.pal().SidebarAccent)
-				}
-				return s.Background(s.Transparent)
-			}),
+			s.When(isActive, sidebarItemActiveStyle),
 		)
-
-	btn.Draw(func(painter *ui.Painter, r ui.Rect) {
-		if ui.Untrack(isActive) {
-			painter.Fill(ui.Rect{X: r.X + 1.5, Y: r.Y + 6, W: 2.5, H: r.H - 12}, s.Palette.Accent, 1.25)
-		}
-	})
-	ui.Effect(func() {
-		_ = isActive()
-		btn.Repaint()
-	})
 
 	btn.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			ui.Icon(svg).Style(
-				s.Width(14),
-				s.Height(14),
-				s.NoShrink(true),
-				s.TextColor(func() s.Color {
-					pal := u.pal()
-					if isActive() {
-						return pal.SidebarAccentFg
-					}
-					return pal.SidebarFg.Alpha(0.70)
-				}),
-			)
+			ui.Icon(svg).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 			ui.Text(func() string { u.UIRev.Get(); return u.T(labelKey) }).Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.FontSize(theme.TextBase),
+				s.FontWeight(s.Medium),
+				s.TextColor(s.Palette.Text),
 				s.SingleLine(true),
 				s.Ellipsis("..."),
-				s.Dynamic(func() s.Attr {
-					pal := u.pal()
-					if isActive() {
-						return s.Of(s.FontWeight(600), s.TextColor(pal.SidebarAccentFg))
-					}
-					return s.Of(s.FontWeight(500), s.TextColor(pal.SidebarFg.Alpha(0.80)))
-				}),
+				s.When(isActive, s.FontWeight(s.Semibold)),
 			)
 			if dotAlert != nil {
 				ui.Show(dotAlert, func() {
@@ -951,7 +872,6 @@ func (u *AppUI) renderBackendScopeMenu(isCompactMemo *ui.Memo[bool]) {
 func (u *AppUI) renderBackendScopeMiniPopover(isCompactMemo *ui.Memo[bool]) {
 	trigger := u.reactiveIconBtn(
 		func() *ui.SVG { return IconServer },
-		30,
 		func() bool { u.UIRev.Get(); return u.SelectedBackendID != nil },
 		s.Palette.Accent,
 		func() string {
@@ -974,28 +894,21 @@ func (u *AppUI) renderBackendScopeMiniPopover(isCompactMemo *ui.Memo[bool]) {
 			u.RefreshBackendsAsync()
 		}
 	})
-	ui.Popover(trigger, u.BackendPopoverOpen, func(panel ui.Element) {
-		panel.Style(s.Background(func() s.Color { return u.pal().PopoverBg }), s.BorderColor(s.Palette.BorderStrong), s.Shadow(theme.ShadowMD))
+	u.shPopover(trigger, u.BackendPopoverOpen, func() {
 		u.renderBackendScopeMenu(isCompactMemo)
 	})
 }
 
 func (u *AppUI) renderBackendScopePopover(isCompactMemo *ui.Memo[bool]) {
-	trigger := ui.ButtonBase().
+	trigger := ui.Button("").
 		Style(
 			s.Width(s.Fill),
-			s.Height(func() s.Length { return s.Px(u.pal().ControlH) }),
-			s.Padding(0, 8),
-			s.Radius(func() float32 { return u.pal().Radius }),
-			s.Background(func() s.Color { return u.pal().CardBg }),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
-			s.Pressed(s.Background(s.Palette.SurfacePressed)),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
+			s.Padding(6, 8),
+			s.Justify(s.Start),
 			s.Cursor(s.CursorPointer),
 		)
 	trigger.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
 			ui.Box().Style(
 				s.Width(6.5),
 				s.Height(6.5),
@@ -1031,7 +944,7 @@ func (u *AppUI) renderBackendScopePopover(isCompactMemo *ui.Memo[bool]) {
 					}
 				}
 				return scopeName
-			}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextSM), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+			}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextSM), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 			ui.Icon(IconChevronsUpDown).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 		})
 	})
@@ -1043,8 +956,7 @@ func (u *AppUI) renderBackendScopePopover(isCompactMemo *ui.Memo[bool]) {
 		}
 	})
 
-	ui.Popover(trigger, u.BackendPopoverOpen, func(panel ui.Element) {
-		panel.Style(s.Background(func() s.Color { return u.pal().PopoverBg }), s.BorderColor(s.Palette.BorderStrong), s.Shadow(theme.ShadowMD))
+	u.shPopover(trigger, u.BackendPopoverOpen, func() {
 		u.renderBackendScopeMenu(isCompactMemo)
 	})
 }
@@ -1052,24 +964,24 @@ func (u *AppUI) renderBackendScopePopover(isCompactMemo *ui.Memo[bool]) {
 func (u *AppUI) popoverItemRow(svg *ui.SVG, label string, dotColor s.Color, selected bool) ui.Element {
 	attrs := []s.Attr{
 		s.Width(s.Fill),
-		s.Height(theme.ControlMD),
-		s.Padding(0, 8),
-		s.Radius(func() float32 { return u.pal().Radius }),
+		s.Padding(5, 8),
+		s.Radius(theme.Radius),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
+		s.TextColor(s.Palette.Text),
+		s.Hover(s.Background(s.Palette.MenuHighlight), s.TextColor(s.Palette.MenuHighlightText)),
 	}
 	if selected {
-		attrs = append(attrs, s.Background(s.Palette.Accent.Alpha(0.10)))
+		attrs = append(attrs, s.Background(s.Palette.MenuHighlight), s.TextColor(s.Palette.MenuHighlightText))
 	}
 	b := ui.ButtonBase().Style(attrs...)
 	b.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
 			if svg != nil {
 				ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 			} else if dotColor.A > 0 {
 				statusDot(dotColor)
 			}
-			ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextSM), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
+			ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.FontSize(theme.TextSM), s.SingleLine(true), s.Ellipsis("..."))
 			if selected {
 				ui.Icon(IconCheck).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 			}
@@ -1126,7 +1038,7 @@ func (u *AppUI) renderWorkspaceHeader(
 		DragWindow().
 		Children(func() {
 			ui.Show(func() bool { return !isCompactMemo.Get() }, func() {
-				u.iconBtn(IconSidebar, theme.ControlMD, "").OnClick(func() {
+				u.iconBtn(IconSidebar, "").OnClick(func() {
 					u.toggleSidebarAction()
 				})
 			})
@@ -1135,10 +1047,10 @@ func (u *AppUI) renderWorkspaceHeader(
 				u.ActivePageSig.Get()
 				u.UIRev.Get()
 				return u.pageTitle()
-			}).Style(s.FontSize(theme.TextMD), s.FontWeight(600), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true))
+			}).Style(s.FontSize(theme.TextMD), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true))
 
 			if u.PreviewMode {
-				monoTag("PREVIEW", s.Palette.Warning, s.Palette.Warning.Alpha(0.14), 0)
+				u.monoTag("PREVIEW", s.Palette.Warning, s.Palette.Warning.Alpha(0.14), 0)
 			}
 
 			ui.Dynamic(func() {
@@ -1148,7 +1060,7 @@ func (u *AppUI) renderWorkspaceHeader(
 				if u.isMonitorPage() && u.SelectedBackendID != nil {
 					for _, st := range u.BackendStatuses {
 						if st.BackendID == *u.SelectedBackendID {
-							inlineTag(st.Name, s.Palette.TextMuted, s.Palette.Surface)
+							u.inlineTag(st.Name, s.Palette.TextMuted, s.Palette.Surface)
 							break
 						}
 					}
@@ -1184,7 +1096,7 @@ func (u *AppUI) renderHeaderContextualActions(
 			if k.wsWide {
 				u.renderMonitorHeaderFilters(isCompactMemo)
 			} else {
-				u.iconBtn(IconRotateCw, theme.ControlMD, u.T("common.refresh")).OnClick(func() {
+				u.iconBtn(IconRotateCw, u.T("common.refresh")).OnClick(func() {
 					isCompact := isCompactMemo.Peek()
 					if u.ActivePage == PageRules {
 						u.syncRulesManual(isCompact)
@@ -1259,7 +1171,7 @@ func (u *AppUI) renderHeaderContextualActions(
 				ui.Dynamic(func() {
 					u.FastRev.Get()
 					if u.UpdateState.Phase == updater.PhaseAvailable && u.UpdateState.Release != nil && u.UpdateState.Release.Version != "" {
-						inlineTag(u.UpdateState.Release.Version, s.Palette.Success, s.Palette.Success.Alpha(0.14))
+						u.inlineTag(u.UpdateState.Release.Version, s.Palette.Success, s.Palette.Success.Alpha(0.14))
 					}
 				})
 			})

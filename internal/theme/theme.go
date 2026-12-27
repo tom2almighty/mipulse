@@ -1,9 +1,6 @@
 package theme
 
 import (
-	"crypto/sha256"
-	"embed"
-	"encoding/hex"
 	"fmt"
 	"runtime"
 	"strings"
@@ -15,9 +12,6 @@ import (
 	"github.com/tom2almighty/mipulse/assets"
 	"github.com/tom2almighty/mipulse/internal/config"
 )
-
-//go:embed presets/*.json
-var presetFS embed.FS
 
 // WindowsFlagFontFamily is the internal family name registered for the embedded
 // Twemoji COLR/CPAL country-flag subset on Windows.
@@ -37,7 +31,6 @@ func EnsurePlatformFonts() {
 }
 
 // ResolveFontStack builds the effective Theme.Font string.
-// User font selection is preserved; theme JSON font declarations are never applied.
 // On Windows, DirectWrite custom font fallback requires a non-empty primary
 // family followed by the registered fallback family name.
 func ResolveFontStack(userFont string) string {
@@ -54,201 +47,90 @@ func ResolveFontStack(userFont string) string {
 	return f + ", " + WindowsFlagFontFamily
 }
 
-type builtInSpec struct {
-	id       config.ThemePreset
-	file     string
-	name     string
-	subtitle string
+// AccentSpec describes a selectable macOS AppKit-style accent color swatch.
+type AccentSpec struct {
+	ID       config.AccentColor
+	LabelKey string
+	Light    s.Color
+	Dark     s.Color
 }
 
-var builtInSpecs = []builtInSpec{
-	{id: config.PresetDefault, file: "presets/default.json", name: "Default", subtitle: "Shadcn Neutral"},
-	{id: config.PresetClaude, file: "presets/claude.json", name: "Claude", subtitle: "tweakcn"},
-	{id: config.PresetModernMinimal, file: "presets/modern-minimal.json", name: "Modern Minimal", subtitle: "tweakcn"},
-	{id: config.PresetVercel, file: "presets/vercel.json", name: "Vercel", subtitle: "tweakcn"},
-	{id: config.PresetTwitter, file: "presets/twitter.json", name: "Twitter", subtitle: "tweakcn"},
+// AccentSpecs lists the available accent choices in display order.
+var AccentSpecs = []AccentSpec{
+	{ID: config.AccentSystem, LabelKey: "settings.accent_system", Light: s.Hex("#007AFF"), Dark: s.Hex("#0A84FF")},
+	{ID: config.AccentBlue, LabelKey: "settings.accent_blue", Light: s.Hex("#007AFF"), Dark: s.Hex("#0A84FF")},
+	{ID: config.AccentIndigo, LabelKey: "settings.accent_indigo", Light: s.Hex("#5856D6"), Dark: s.Hex("#5E5CE6")},
+	{ID: config.AccentPurple, LabelKey: "settings.accent_purple", Light: s.Hex("#AF52DE"), Dark: s.Hex("#BF5AF2")},
+	{ID: config.AccentPink, LabelKey: "settings.accent_pink", Light: s.Hex("#FF2D55"), Dark: s.Hex("#FF375F")},
+	{ID: config.AccentOrange, LabelKey: "settings.accent_orange", Light: s.Hex("#FF9500"), Dark: s.Hex("#FF9F0A")},
+	{ID: config.AccentGreen, LabelKey: "settings.accent_green", Light: s.Hex("#28CD41"), Dark: s.Hex("#32D74B")},
+	{ID: config.AccentGraphite, LabelKey: "settings.accent_graphite", Light: s.Hex("#8E8E93"), Dark: s.Hex("#98989D")},
 }
 
-// BuiltInThemes holds the 5 embedded official Shadcn / tweakcn themes in display order.
-var BuiltInThemes []ShadcnTheme
-
-func init() {
-	BuiltInThemes = make([]ShadcnTheme, 0, len(builtInSpecs))
-	for _, spec := range builtInSpecs {
-		raw, err := presetFS.ReadFile(spec.file)
-		if err != nil {
-			panic(fmt.Sprintf("theme: missing embedded preset %s: %v", spec.file, err))
+// FindAccent returns the AccentSpec for id, defaulting to AccentSystem.
+func FindAccent(id config.AccentColor) AccentSpec {
+	for _, spec := range AccentSpecs {
+		if spec.ID == id {
+			return spec
 		}
-		parsed, err := ParseTheme(string(raw), spec.name)
-		if err != nil {
-			panic(fmt.Sprintf("theme: invalid embedded preset %s: %v", spec.file, err))
-		}
-		parsed.ID = spec.id
-		parsed.Name = spec.name
-		parsed.Subtitle = spec.subtitle
-		parsed.BuiltIn = true
-		BuiltInThemes = append(BuiltInThemes, parsed)
 	}
+	return AccentSpecs[0]
 }
 
-// AllThemes returns the built-in Shadcn/tweakcn presets followed by any valid user-imported themes.
-func AllThemes(custom []config.CustomTheme) []ShadcnTheme {
-	out := make([]ShadcnTheme, 0, len(BuiltInThemes)+len(custom))
-	out = append(out, BuiltInThemes...)
-	for _, ct := range custom {
-		parsed, err := ParseTheme(ct.Raw, ct.Name)
-		if err != nil {
-			continue
-		}
-		parsed.ID = config.ThemePreset(ct.ID)
-		if strings.TrimSpace(ct.Name) != "" {
-			parsed.Name = strings.TrimSpace(ct.Name)
-		}
-		parsed.Subtitle = "Custom"
-		if ct.SourceURL != "" {
-			parsed.Subtitle = "tweakcn URL"
-		}
-		parsed.SourceURL = ct.SourceURL
-		parsed.BuiltIn = false
-		out = append(out, parsed)
+// ParseCustomAccent parses a hex color string into an opaque RGB Color,
+// returning fallback if hex is empty, invalid, or unset.
+func ParseCustomAccent(hex string, fallback s.Color) s.Color {
+	c, err := s.ParseHex(strings.TrimSpace(hex))
+	if err != nil || !c.IsSet() {
+		return fallback
 	}
-	return out
+	return s.RGB(c.R, c.G, c.B)
 }
 
-// FindTheme locates the active theme by ID across built-in and custom themes,
-// falling back to Default (Shadcn Neutral).
-func FindTheme(id config.ThemePreset, custom []config.CustomTheme) ShadcnTheme {
-	for _, t := range BuiltInThemes {
-		if t.ID == id {
-			return t
-		}
-	}
-	for _, ct := range custom {
-		if config.ThemePreset(ct.ID) == id {
-			if parsed, err := ParseTheme(ct.Raw, ct.Name); err == nil {
-				parsed.ID = config.ThemePreset(ct.ID)
-				if strings.TrimSpace(ct.Name) != "" {
-					parsed.Name = strings.TrimSpace(ct.Name)
-				}
-				parsed.Subtitle = "Custom"
-				if ct.SourceURL != "" {
-					parsed.Subtitle = "tweakcn URL"
-				}
-				parsed.SourceURL = ct.SourceURL
-				parsed.BuiltIn = false
-				return parsed
-			}
-		}
-	}
-	return BuiltInThemes[0]
+// FormatHexRGB formats a Color as uppercase #RRGGBB without alpha.
+func FormatHexRGB(c s.Color) string {
+	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 
 // Key uniquely identifies the resolved appearance inputs so memos can skip
 // redundant ui.SetTheme calls on unrelated state updates.
 type Key struct {
-	Dark       bool
-	Preset     config.ThemePreset
-	CustomHash string
-	Font       string
-	Prefs      ui.Preferences
+	Dark         bool
+	Accent       config.AccentColor
+	CustomAccent string
+	Font         string
+	Prefs        ui.Preferences
 }
 
-// Palette exposes all resolved Shadcn UI tokens, fixed semantic status colors,
-// chart palette, and theme-driven corner radii for custom drawing and components.
+// Palette exposes the resolved native MyGo theme plus AppKit structural
+// backdrop surfaces and curated data visualization colors.
+// UI controls read s.Palette.* directly from UI.
 type Palette struct {
-	UI      *ui.Theme
-	Key     Key
-	Dark    bool
-	ThemeID config.ThemePreset
+	UI   *ui.Theme
+	Key  Key
+	Dark bool
 
-	// Core Shadcn tokens
-	Background    s.Color
-	Foreground    s.Color
-	CardBg        s.Color
-	CardFg        s.Color
-	PopoverBg     s.Color
-	PopoverFg     s.Color
-	Primary       s.Color
-	PrimaryFg     s.Color
-	Secondary     s.Color
-	SecondaryFg   s.Color
-	Muted         s.Color
-	MutedFg       s.Color
-	Accent        s.Color
-	AccentFg      s.Color
-	Destructive   s.Color
-	DestructiveFg s.Color
-	Border        s.Color
-	Input         s.Color
-	Ring          s.Color
+	// AppKit structural surfaces
+	SidebarBg   s.Color
+	CanvasBg    s.Color
+	InspectorBg s.Color
+	TextDim     s.Color
 
-	// Sidebar tokens
-	SidebarBg        s.Color
-	SidebarFg        s.Color
-	SidebarPrimary   s.Color
-	SidebarPrimaryFg s.Color
-	SidebarAccent    s.Color
-	SidebarAccentFg  s.Color
-	SidebarBorder    s.Color
-	SidebarRing      s.Color
-
-	// Derived structural surfaces
-	InspectorBg  s.Color
-	SegmentTrack s.Color
-	SegmentThumb s.Color
-	TextDim      s.Color
-
-	// Fixed semantic status tokens (Success / Warning / Info + Destructive as Danger)
-	Success s.Color
-	Warning s.Color
-	Info    s.Color
-	Danger  s.Color
-
-	// Chart tokens (--chart-1 .. --chart-5)
-	Chart     [5]s.Color
+	// Semantic & data visualization colors (Apple Charts inspired)
+	Info      s.Color
+	Chart     [8]s.Color
 	Down      s.Color
 	Up        s.Color
 	Others    s.Color
 	ChartGrid s.Color
-
-	// Theme-driven corner radii (from --radius) & density control height
-	RadiusSM float32
-	Radius   float32
-	RadiusLG float32
-	ControlH float32
 }
 
-// ChartColor returns a stable series color for arbitrary series indices:
-// indices 0..4 use Shadcn --chart-1..--chart-5; 5..7 use fixed semantic Info/Success/Warning.
+// ChartColor returns a stable, high-contrast series color for arbitrary indices.
 func (p Palette) ChartColor(idx int) s.Color {
 	if idx < 0 {
 		idx = 0
 	}
-	ext := [8]s.Color{
-		p.Chart[0], p.Chart[1], p.Chart[2], p.Chart[3], p.Chart[4],
-		p.Info, p.Success, p.Warning,
-	}
-	return ext[idx%len(ext)]
-}
-
-func resolveRadii(radiusPx float32) (sm, base, lg float32) {
-	if radiusPx <= 0.5 {
-		return 0, 0, 0
-	}
-	lg = clampFloat32(radiusPx, 2, 18)
-	base = clampFloat32(radiusPx-2, 2, 12)
-	sm = clampFloat32(radiusPx-4, 2, 8)
-	return sm, base, lg
-}
-
-func clampFloat32(v, lo, hi float32) float32 {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
+	return p.Chart[idx%len(p.Chart)]
 }
 
 // SyncSource pushes the user's light/dark/system mode choice to the MyGo OS appearance bridge.
@@ -263,7 +145,7 @@ func SyncSource(mode config.ThemeSetting) {
 	}
 }
 
-// Resolve computes the active MyGo ui.Theme and Shadcn Palette from the current UI context and config.
+// Resolve computes the active native MyGo theme and AppKit Palette from the current UI context and config.
 func Resolve(cfg config.UiConfig) Palette {
 	var dark bool
 	switch cfg.Theme {
@@ -284,143 +166,105 @@ func Resolve(cfg config.UiConfig) Palette {
 
 // ResolveForMode computes the Palette deterministically for a given dark mode and OS preferences.
 func ResolveForMode(cfg config.UiConfig, dark bool, prefs ui.Preferences) Palette {
-	st := FindTheme(cfg.ThemePreset, cfg.CustomThemes)
-	tone := st.Light
 	base := ui.LightTheme()
+	defaultAccent := s.Hex("#007AFF")
 	if dark {
-		tone = st.Dark
 		base = ui.DarkTheme()
+		defaultAccent = s.Hex("#0A84FF")
 	}
 
-	radSM, radBase, radLG := resolveRadii(tone.RadiusPx)
-
-	// Spacing & control height follow the active theme's --spacing token (default 0.25rem = 4px -> 28px controls).
-	spacing := clampFloat32(tone.SpacingPx, 3, 5)
-	controlH := clampFloat32(spacing*7, 26, 32)
-
-	t := base.WithPreferences(prefs).WithAccent(tone.Primary)
-
-	// MyGo native widget palette mapped directly from Shadcn tokens:
-	// - Surface = --muted (balanced neutral surface in both light & dark)
-	// - SurfaceHover = --accent (Shadcn hover/subtle highlight fill)
-	// - Accent = --primary (Shadcn brand/CTA primary)
-	surfaceHover := tone.Accent
-	surfacePressed := blendColors(tone.Accent, tone.Foreground, 0.10)
-	borderStrong := tone.Input
-	if sameRGB(borderStrong, tone.Border) && borderStrong.A == tone.Border.A {
-		borderStrong = blendColors(tone.Border, tone.Foreground, 0.14)
-	}
-
-	t.Background = tone.Background
-	t.Surface = tone.Muted
-	t.SurfaceHover = surfaceHover
-	t.SurfacePressed = surfacePressed
-	t.Border = tone.Border
-	t.BorderStrong = borderStrong
-	t.Text = tone.Foreground
-	t.TextMuted = tone.MutedForeground
-	t.Accent = tone.Primary
-	t.AccentText = tone.PrimaryForeground
-	t.InactiveAccent = tone.Primary
-	t.Danger = tone.Destructive
-	t.Success = tone.Success
-	t.Warning = tone.Warning
-	t.Inverse = tone.Foreground
-	t.InverseText = tone.Background
-	t.Scrollbar = tone.MutedForeground.Alpha(0.22)
+	t := base.WithAccent(defaultAccent)
+	t.MenuHighlight = t.SurfaceHover
+	t.MenuHighlightText = t.Text
+	t.Scrollbar = t.TextMuted.Alpha(0.24)
 	t.ScrollbarWidth = 4
 	t.ScrollbarStyle = ui.ScrollbarStyle{
 		TrackWidth: 8,
 		ThumbWidth: 4,
 		MinLength:  28,
-		Thumb:      tone.MutedForeground.Alpha(0.22),
-		Hover:      tone.MutedForeground.Alpha(0.46),
-		Active:     tone.MutedForeground.Alpha(0.66),
+		Thumb:      t.TextMuted.Alpha(0.24),
+		Hover:      t.TextMuted.Alpha(0.46),
+		Active:     t.TextMuted.Alpha(0.66),
 	}
-	t.Radius = radBase
-	t.Spacing = spacing
 	t.FontSize = TextBase
 	t.Font = ResolveFontStack(cfg.FontFamily)
 
-	inspectorBg := blendColors(tone.Background, tone.Muted, 0.45)
-	segThumb := tone.Card
-	if sameRGB(segThumb, tone.Muted) {
-		segThumb = tone.Background
+	accentID := cfg.Accent
+	if accentID == "" {
+		accentID = config.AccentSystem
 	}
-	chartGrid := tone.Border.Alpha(0.55)
-	if dark && tone.Border.A < 255 {
-		chartGrid = tone.Border
+	resolvedCustomHex := ""
+	switch accentID {
+	case config.AccentSystem:
+		t = t.WithPreferences(prefs)
+	case config.AccentCustom:
+		chosen := ParseCustomAccent(cfg.CustomAccent, defaultAccent)
+		resolvedCustomHex = FormatHexRGB(chosen)
+		p := prefs
+		p.Accent = s.Color{}
+		t = t.WithAccent(chosen).WithPreferences(p)
+	default:
+		spec := FindAccent(accentID)
+		chosen := spec.Light
+		if dark {
+			chosen = spec.Dark
+		}
+		p := prefs
+		p.Accent = s.Color{}
+		t = t.WithAccent(chosen).WithPreferences(p)
 	}
 
-	var customHash string
-	for _, ct := range cfg.CustomThemes {
-		if config.ThemePreset(ct.ID) == cfg.ThemePreset {
-			sum := sha256.Sum256([]byte(ct.Raw))
-			customHash = hex.EncodeToString(sum[:6])
-			break
+	var (
+		sidebarBg, canvasBg, inspectorBg, info s.Color
+		chart                                  [8]s.Color
+	)
+	if dark {
+		sidebarBg = s.Hex("#1C1C20")
+		canvasBg = s.Hex("#141416")
+		inspectorBg = s.Hex("#1C1C20")
+		info = s.Hex("#0A84FF")
+		chart = [8]s.Color{
+			s.Hex("#0A84FF"), // blue
+			s.Hex("#BF5AF2"), // purple
+			s.Hex("#FF9F0A"), // orange
+			s.Hex("#40CBE0"), // teal
+			s.Hex("#FF375F"), // pink
+			s.Hex("#5E5CE6"), // indigo
+			s.Hex("#30D158"), // green
+			s.Hex("#AC8E68"), // warm gray
+		}
+	} else {
+		sidebarBg = s.Hex("#F5F5F7")
+		canvasBg = s.Hex("#F5F5F7")
+		inspectorBg = s.Hex("#F8F8FA")
+		info = s.Hex("#007AFF")
+		chart = [8]s.Color{
+			s.Hex("#007AFF"), // blue
+			s.Hex("#AF52DE"), // purple
+			s.Hex("#FF9500"), // orange
+			s.Hex("#00C7BE"), // teal
+			s.Hex("#FF2D55"), // pink
+			s.Hex("#5856D6"), // indigo
+			s.Hex("#34C759"), // green
+			s.Hex("#A2845E"), // warm gray
 		}
 	}
 
 	return Palette{
-		UI: t,
-		Key: Key{
-			Dark:       dark,
-			Preset:     st.ID,
-			CustomHash: customHash,
-			Font:       strings.TrimSpace(cfg.FontFamily),
-			Prefs:      prefs,
-		},
-		Dark:    dark,
-		ThemeID: st.ID,
+		UI:   t,
+		Key:  Key{Dark: dark, Accent: accentID, CustomAccent: resolvedCustomHex, Font: strings.TrimSpace(cfg.FontFamily), Prefs: prefs},
+		Dark: dark,
 
-		Background:    tone.Background,
-		Foreground:    tone.Foreground,
-		CardBg:        tone.Card,
-		CardFg:        tone.CardForeground,
-		PopoverBg:     tone.Popover,
-		PopoverFg:     tone.PopoverForeground,
-		Primary:       tone.Primary,
-		PrimaryFg:     tone.PrimaryForeground,
-		Secondary:     tone.Secondary,
-		SecondaryFg:   tone.SecondaryForeground,
-		Muted:         tone.Muted,
-		MutedFg:       tone.MutedForeground,
-		Accent:        tone.Accent,
-		AccentFg:      tone.AccentForeground,
-		Destructive:   tone.Destructive,
-		DestructiveFg: tone.DestructiveForeground,
-		Border:        tone.Border,
-		Input:         tone.Input,
-		Ring:          tone.Ring,
+		SidebarBg:   sidebarBg,
+		CanvasBg:    canvasBg,
+		InspectorBg: inspectorBg,
+		TextDim:     t.TextMuted.Alpha(0.68),
 
-		SidebarBg:        tone.Sidebar,
-		SidebarFg:        tone.SidebarForeground,
-		SidebarPrimary:   tone.SidebarPrimary,
-		SidebarPrimaryFg: tone.SidebarPrimaryForeground,
-		SidebarAccent:    tone.SidebarAccent,
-		SidebarAccentFg:  tone.SidebarAccentForeground,
-		SidebarBorder:    tone.SidebarBorder,
-		SidebarRing:      tone.SidebarRing,
-
-		InspectorBg:  inspectorBg,
-		SegmentTrack: tone.Muted,
-		SegmentThumb: segThumb,
-		TextDim:      tone.MutedForeground.Alpha(0.68),
-
-		Success: tone.Success,
-		Warning: tone.Warning,
-		Info:    tone.Info,
-		Danger:  tone.Destructive,
-
-		Chart:     tone.Chart,
-		Down:      tone.Chart[0],
-		Up:        tone.Chart[1],
-		Others:    tone.MutedForeground.Alpha(0.38),
-		ChartGrid: chartGrid,
-
-		RadiusSM: radSM,
-		Radius:   radBase,
-		RadiusLG: radLG,
-		ControlH: controlH,
+		Info:      info,
+		Chart:     chart,
+		Down:      chart[0],
+		Up:        chart[1],
+		Others:    t.TextMuted.Alpha(0.38),
+		ChartGrid: t.Border.Alpha(0.55),
 	}
 }

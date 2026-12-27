@@ -15,9 +15,13 @@ func TestAppConfigNormalizeAndJSONRoundTrip(t *testing.T) {
 	cfg.Monitor.FlushIntervalMs = 1000
 	cfg.Profiles["b"] = ProfileConfig{Type: ProfileURL, URL: "https://example.com/sub.yaml"}
 	cfg.Profiles["a"] = ProfileConfig{Type: ProfileLocal, Path: "config.yaml"}
-	cfg.Ui.CustomThemes = []CustomTheme{{ID: "custom:demo", Name: "Demo", Raw: ":root { --background: #fff; --primary: #000; }"}}
+	cfg.Ui.Accent = AccentCustom
+	cfg.Ui.CustomAccent = "  #e11d48  "
 	cfg.Normalize()
 
+	if cfg.Ui.CustomAccent != "#e11d48" {
+		t.Fatalf("CustomAccent = %q, want #e11d48", cfg.Ui.CustomAccent)
+	}
 	if cfg.SystemProxy.Host != DefaultProxyHost {
 		t.Fatalf("host = %q", cfg.SystemProxy.Host)
 	}
@@ -36,7 +40,7 @@ func TestAppConfigNormalizeAndJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Ui.ThemePreset != PresetDefault || decoded.Profiles["b"].Type != ProfileURL || len(decoded.Ui.CustomThemes) != 1 {
+	if decoded.Ui.Accent != AccentCustom || decoded.Ui.CustomAccent != "#e11d48" || decoded.Profiles["b"].Type != ProfileURL {
 		t.Fatalf("roundtrip mismatch: %+v", decoded)
 	}
 }

@@ -219,13 +219,12 @@ func (c *Controller) prepareFlyoutSurface() (ui.Element, *ui.Memo[theme.Palette]
 		style.Padding(6),
 		style.Gap(2),
 		style.Dynamic(func() style.Attr {
-			pal := palMemo.Get()
 			if runtime.GOOS == "windows" {
-				return style.Background(pal.PopoverBg)
+				return style.Background(style.Palette.Background)
 			}
 			return style.Of(
-				style.Background(pal.PopoverBg),
-				style.Radius(pal.RadiusLG),
+				style.Background(style.Palette.Background),
+				style.Radius(theme.RadiusLG),
 				style.BorderWidth(1),
 				style.BorderColor(style.Palette.BorderStrong),
 			)
@@ -234,16 +233,18 @@ func (c *Controller) prepareFlyoutSurface() (ui.Element, *ui.Memo[theme.Palette]
 	return root, palMemo
 }
 
-func flyoutMenuRow(palMemo *ui.Memo[theme.Palette], svg *ui.SVG, label func() string, active, disabled func() bool, danger bool, trailing func()) ui.Element {
+func flyoutMenuRow(svg *ui.SVG, label func() string, active, disabled func() bool, danger bool, trailing func()) ui.Element {
 	if active == nil {
 		active = func() bool { return false }
 	}
 	if disabled == nil {
 		disabled = func() bool { return false }
 	}
-	hoverBg := style.Palette.SurfaceHover
+	hoverBg := style.Palette.MenuHighlight
+	textCol := style.Palette.Text
 	if danger {
 		hoverBg = style.Palette.Danger.Alpha(0.12)
+		textCol = style.Palette.Danger
 	}
 	btn := ui.ButtonBase().
 		Disabled(disabled).
@@ -251,16 +252,15 @@ func flyoutMenuRow(palMemo *ui.Memo[theme.Palette], svg *ui.SVG, label func() st
 			style.Width(style.Fill),
 			style.Height(26),
 			style.Padding(0, 8),
-			style.Radius(func() float32 { return min(palMemo.Get().Radius, 8) }),
+			style.Radius(theme.Radius),
 			style.Cursor(style.CursorPointer),
+			style.TextColor(textCol),
 			style.Hover(style.Background(hoverBg)),
 			style.Pressed(style.Background(style.Palette.SurfacePressed)),
-			style.Dynamic(func() style.Attr {
-				if active() && !disabled() {
-					return style.Background(style.Palette.SurfaceHover)
-				}
-				return style.Attr{}
-			}),
+			style.When(func() bool { return active() && !disabled() },
+				style.Background(style.Palette.MenuHighlight),
+				style.TextColor(style.Palette.MenuHighlightText),
+			),
 		)
 	btn.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
@@ -269,35 +269,19 @@ func flyoutMenuRow(palMemo *ui.Memo[theme.Palette], svg *ui.SVG, label func() st
 					style.Width(13),
 					style.Height(13),
 					style.NoShrink(true),
-					style.TextColor(func() style.Color {
-						if danger {
-							return style.Palette.Danger
-						}
-						if disabled() {
-							return style.Palette.TextMuted.Alpha(0.45)
-						}
-						if active() {
-							return style.Palette.Accent
-						}
-						return style.Palette.TextMuted
-					}),
+					style.TextColor(style.Palette.TextMuted),
+					style.When(func() bool { return danger }, style.TextColor(style.Palette.Danger)),
+					style.When(func() bool { return !danger && disabled() }, style.TextColor(style.Palette.TextMuted.Alpha(0.45))),
+					style.When(func() bool { return !danger && !disabled() && active() }, style.TextColor(style.Palette.Accent)),
 				)
 			}
 			ui.Text(label).Style(
 				style.Grow(1),
 				style.MinWidth(0),
-				style.FontSize(12),
+				style.FontSize(theme.TextSM),
 				style.SingleLine(true),
 				style.Ellipsis("..."),
-				style.TextColor(func() style.Color {
-					if danger {
-						return style.Palette.Danger
-					}
-					if disabled() {
-						return style.Palette.TextMuted.Alpha(0.5)
-					}
-					return palMemo.Get().PopoverFg
-				}),
+				style.When(func() bool { return !danger && disabled() }, style.TextColor(style.Palette.TextMuted.Alpha(0.5))),
 			)
 			if trailing != nil {
 				trailing()
@@ -328,16 +312,16 @@ func (c *Controller) renderFlyout() {
 					return palMemo.Get().TextDim
 				}),
 			)
-			ui.Text("mipulse").Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(style.Palette.Text), style.NoWrap(true))
+			ui.Text("mipulse").Style(style.FontSize(theme.TextSM), style.FontWeight(style.Bold), style.TextColor(style.Palette.Text), style.NoWrap(true))
 			ui.Spacer()
 			ui.Text(func() string {
 				s := c.stateSig.Get()
 				return "↓ " + format.FormatSpeed(s.DownloadSpeed) + " ↑ " + format.FormatSpeed(s.UploadSpeed)
-			}).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true), style.NoShrink(true))
+			}).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true), style.NoShrink(true))
 		})
 
 		// 2. Open Window
-		flyoutMenuRow(palMemo, flyIconMonitor, tStr("tray.open_window"), nil, nil, false, nil).OnClick(func() {
+		flyoutMenuRow(flyIconMonitor, tStr("tray.open_window"), nil, nil, false, nil).OnClick(func() {
 			c.closeFlyout()
 			if c.handlers.OnOpenWindow != nil {
 				c.handlers.OnOpenWindow()
@@ -348,20 +332,20 @@ func (c *Controller) renderFlyout() {
 
 		// 3. Core Lifecycle
 		ui.Show(func() bool { return c.stateSig.Get().CoreRunning }, func() {
-			flyoutMenuRow(palMemo, flyIconRestart, tStr("tray.restart_core"), nil, nil, false, nil).OnClick(func() {
+			flyoutMenuRow(flyIconRestart, tStr("tray.restart_core"), nil, nil, false, nil).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnRestartCore != nil {
 					c.handlers.OnRestartCore()
 				}
 			})
-			flyoutMenuRow(palMemo, flyIconStop, tStr("tray.stop_core"), nil, nil, true, nil).OnClick(func() {
+			flyoutMenuRow(flyIconStop, tStr("tray.stop_core"), nil, nil, true, nil).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnStopCore != nil {
 					c.handlers.OnStopCore()
 				}
 			})
 		}, func() {
-			flyoutMenuRow(palMemo, flyIconPlay, tStr("tray.start_core"), nil, nil, false, nil).OnClick(func() {
+			flyoutMenuRow(flyIconPlay, tStr("tray.start_core"), nil, nil, false, nil).OnClick(func() {
 				c.closeFlyout()
 				if c.handlers.OnStartCore != nil {
 					c.handlers.OnStartCore()
@@ -376,14 +360,10 @@ func (c *Controller) renderFlyout() {
 					style.Width(13),
 					style.Height(13),
 					style.NoShrink(true),
-					style.TextColor(func() style.Color {
-						if c.proxySig.Get() {
-							return style.Palette.Success
-						}
-						return style.Palette.TextMuted
-					}),
+					style.TextColor(style.Palette.TextMuted),
+					style.When(c.proxySig, style.TextColor(style.Palette.Success)),
 				)
-				ui.Text(tStr("tray.system_proxy")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
+				ui.Text(tStr("tray.system_proxy")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(theme.TextSM), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
 				ui.Switch(c.proxySig, "").
 					Label(tStr("tray.system_proxy")).
 					OnChange(func() {
@@ -399,14 +379,10 @@ func (c *Controller) renderFlyout() {
 				style.Width(13),
 				style.Height(13),
 				style.NoShrink(true),
-				style.TextColor(func() style.Color {
-					if c.tunSig.Get() {
-						return style.Palette.Success
-					}
-					return style.Palette.TextMuted
-				}),
+				style.TextColor(style.Palette.TextMuted),
+				style.When(c.tunSig, style.TextColor(style.Palette.Success)),
 			)
-			ui.Text(tStr("tray.tun_mode")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
+			ui.Text(tStr("tray.tun_mode")).Style(style.Grow(1), style.MinWidth(0), style.FontSize(theme.TextSM), style.TextColor(style.Palette.Text), style.SingleLine(true), style.Ellipsis("..."))
 			ui.Switch(c.tunSig, "").
 				Label(tStr("tray.tun_mode")).
 				Disabled(func() bool { return !c.stateSig.Get().CoreRunning }).
@@ -420,7 +396,6 @@ func (c *Controller) renderFlyout() {
 		// 5. Profiles (Popup Submenu)
 		ui.Show(func() bool { return len(c.stateSig.Get().Profiles) > 0 }, func() {
 			profBtn := flyoutMenuRow(
-				palMemo,
 				flyIconLayers,
 				tStr("tray.profiles"),
 				func() bool { return c.subKindSig.Get() == "profiles" },
@@ -437,7 +412,6 @@ func (c *Controller) renderFlyout() {
 
 		// 6. Copy Proxy Env (Popup Submenu)
 		envBtn := flyoutMenuRow(
-			palMemo,
 			flyIconTerminal,
 			tStr("tray.copy_env"),
 			func() bool { return c.subKindSig.Get() == "env" },
@@ -452,14 +426,13 @@ func (c *Controller) renderFlyout() {
 		})
 
 		// 7. Open YAML & WebUI
-		flyoutMenuRow(palMemo, flyIconFile, tStr("tray.open_yaml"), nil, nil, false, nil).OnClick(func() {
+		flyoutMenuRow(flyIconFile, tStr("tray.open_yaml"), nil, nil, false, nil).OnClick(func() {
 			c.closeFlyout()
 			if c.handlers.OnOpenYAML != nil {
 				c.handlers.OnOpenYAML()
 			}
 		})
 		flyoutMenuRow(
-			palMemo,
 			flyIconExtLink,
 			tStr("tray.open_webui"),
 			nil,
@@ -480,7 +453,6 @@ func (c *Controller) renderFlyout() {
 
 		// 8. Quit
 		flyoutMenuRow(
-			palMemo,
 			flyIconPower,
 			func() string {
 				s := c.stateSig.Get()
@@ -503,7 +475,7 @@ func (c *Controller) renderFlyout() {
 }
 
 func (c *Controller) renderSubFlyout(kind string) {
-	root, palMemo := c.prepareFlyoutSurface()
+	root, _ := c.prepareFlyoutSurface()
 
 	root.Children(func() {
 		if kind == "profiles" {
@@ -514,7 +486,7 @@ func (c *Controller) renderSubFlyout(kind string) {
 						func(name string) string { return name },
 						func(name string) {
 							isActive := func() bool { return c.stateSig.Get().ActiveProfile == name }
-							flyoutMenuRow(palMemo, nil, func() string { return name }, isActive, nil, false, func() {
+							flyoutMenuRow(nil, func() string { return name }, isActive, nil, false, func() {
 								ui.Show(isActive, func() {
 									ui.Icon(flyIconCheck).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.Accent), style.NoShrink(true))
 								})
@@ -542,7 +514,6 @@ func (c *Controller) renderSubFlyout(kind string) {
 		} {
 			shell, key := item.shell, item.key
 			flyoutMenuRow(
-				palMemo,
 				flyIconTerminal,
 				func() string { return i18n.T(c.stateSig.Get().Locale, key) },
 				nil,

@@ -134,7 +134,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 				ui.Icon(IconSearch).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.NoShrink(true))
 				ui.Text(func() string { u.UIRev.Get(); return u.T("rules.test_title") }).
 					Style(s.FontSize(theme.TextMD), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
-				u.iconBtn(IconClose, theme.ControlSM, u.T("common.cancel")).OnClick(func() {
+				u.iconBtnCompact(IconClose, u.T("common.cancel")).OnClick(func() {
 					u.RuleTestModalOpen.Set(false)
 				})
 			})
@@ -150,14 +150,14 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 					Style(s.Grow(1), s.MinWidth(0), s.Font(theme.MonoFont)).
 					Label(func() string { u.UIRev.Get(); return u.T("rules.test_target_placeholder") })
 
-				ui.PrimaryButton(func() string {
+				u.shBtnDyn(BtnPrimary, nil, func() string {
 					u.FastRev.Get()
 					u.UIRev.Get()
 					if u.RuleTestRunning.Load() {
 						return u.T("rules.test_running")
 					}
 					return u.T("rules.test_run")
-				}).Style(s.NoShrink(true), s.Cursor(s.CursorPointer)).OnClick(submitIfReady)
+				}).OnClick(submitIfReady)
 			})
 
 			// Optional parameters row (port, process, network)
@@ -199,7 +199,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 							s.Background(s.Palette.Danger.Alpha(0.10)),
 							s.BorderWidth(1),
 							s.BorderColor(s.Palette.Danger.Alpha(0.35)),
-							s.Radius(pal.Radius),
+							s.Radius(theme.Radius),
 							s.Gap(theme.Space2),
 							s.Align(s.Start),
 							s.NoShrink(true),
@@ -219,7 +219,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 						ui.Text(u.T("rules.test_resolved_ip")+":").
 							Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
 						for i, ip := range res.ResolvedIPs {
-							monoTag(ip, s.Palette.TextMuted, s.Palette.Surface, 200).Key(i)
+							u.monoTag(ip, s.Palette.TextMuted, s.Palette.Surface, 200).Key(i)
 						}
 					}
 				})
@@ -254,7 +254,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 											s.Background(s.Palette.Surface),
 											s.BorderWidth(1),
 											s.BorderColor(s.Palette.Border),
-											s.Radius(pal.Radius),
+											s.Radius(theme.Radius),
 										).
 										Children(func() {
 											ui.Text(u.T("rules.test_no_match")).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
@@ -269,21 +269,21 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 											s.Background(s.Palette.Accent.Alpha(0.08)),
 											s.BorderWidth(1),
 											s.BorderColor(s.Palette.Accent.Alpha(0.45)),
-											s.Radius(pal.RadiusLG),
+											s.Radius(theme.RadiusLG),
 											s.Gap(6),
 										).
 										Children(func() {
 											ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
-												monoTag(fmt.Sprintf("#%d", w.RuleIndex), s.Palette.Accent, s.Palette.Accent.Alpha(0.14), 0)
-												monoTag(w.RuleType, s.Palette.Text, s.Palette.Surface, 130)
+												u.monoTag(fmt.Sprintf("#%d", w.RuleIndex), s.Palette.Accent, s.Palette.Accent.Alpha(0.14), 0)
+												u.monoTag(w.RuleType, s.Palette.Text, s.Palette.Surface, 130)
 												label := w.Payload
 												if label == "" {
 													label = w.RuleType
 												}
 												ui.Text(label).
 													Tooltip(label).
-													Style(s.Font(theme.MonoFont), s.FontSize(theme.TextSM), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
-												inlineTagMax(w.Proxy, s.Palette.Accent, s.Palette.Accent.Alpha(0.14), 160)
+													Style(s.Font(theme.MonoFont), s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))
+												u.inlineTagMax(w.Proxy, s.Palette.Accent, s.Palette.Accent.Alpha(0.14), 160)
 											})
 											if w.Detail != "" {
 												ui.Text(w.Detail).Style(s.Width(s.Fill), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
@@ -301,10 +301,10 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 										Style(
 											s.Width(s.Fill),
 											s.MinWidth(0),
-											s.Background(pal.CardBg),
+											s.Background(s.Palette.Background),
 											s.BorderWidth(1),
 											s.BorderColor(s.Palette.Border),
-											s.Radius(pal.Radius),
+											s.Radius(theme.Radius),
 											s.Overflow(s.Clip),
 										).
 										Children(func() {
@@ -315,7 +315,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 												ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(7, 10), s.Gap(3)).Key(i).Children(func() {
 													ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Align(s.Center)).Children(func() {
 														ui.Textf("#%d", m.RuleIndex).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Width(36), s.NoShrink(true))
-														monoTag(m.RuleType, s.Palette.TextMuted, s.Palette.Surface, 120)
+														u.monoTag(m.RuleType, s.Palette.TextMuted, s.Palette.Surface, 120)
 														lbl := m.Payload
 														if lbl == "" {
 															lbl = m.RuleType
@@ -350,7 +350,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 											s.Background(pal.InspectorBg),
 											s.BorderWidth(1),
 											s.BorderColor(s.Palette.Border),
-											s.Radius(pal.Radius),
+											s.Radius(theme.Radius),
 											s.Overflow(s.Clip),
 										).
 										Children(func() {
@@ -360,7 +360,7 @@ func (u *AppUI) renderRuleTesterModal(sizeReader ui.Reader[ui.Size]) {
 												}
 												ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(6, 10), s.Gap(6), s.Align(s.Center)).Key(i).Children(func() {
 													ui.Textf("#%d", sk.RuleIndex).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.Width(36), s.NoShrink(true))
-													monoTag(sk.RuleType, s.Palette.TextMuted, s.Palette.Surface, 110)
+													u.monoTag(sk.RuleType, s.Palette.TextMuted, s.Palette.Surface, 110)
 													ui.Text(sk.Payload).
 														Tooltip(sk.Payload).
 														Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("..."))

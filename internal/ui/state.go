@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/tom2almighty/mipulse/internal/appstate"
 	"github.com/tom2almighty/mipulse/internal/collector"
+	"github.com/tom2almighty/mipulse/internal/config"
 	"github.com/tom2almighty/mipulse/internal/coremanager"
 	"github.com/tom2almighty/mipulse/internal/i18n"
 	"github.com/tom2almighty/mipulse/internal/rulematch"
@@ -53,11 +54,14 @@ type AppUI struct {
 	win   *mygo.Window
 
 	// Reactive version ticks
-	FastRev  *ui.Signal[uint64] // 1s live status / speed / notifications
-	DataRev  *ui.Signal[uint64] // async SQLite query & backend cache updates
-	UIRev    *ui.Signal[uint64] // filter, tab, locale, config changes
-	ThemeRev *ui.Signal[uint64] // appearance-only changes (theme, skin, accent, density, radius, font)
-	PalMemo  *ui.Memo[theme.Palette]
+	FastRev          *ui.Signal[uint64] // 1s live status / speed / notifications
+	DataRev          *ui.Signal[uint64] // async SQLite query & backend cache updates
+	UIRev            *ui.Signal[uint64] // filter, tab, locale, config changes
+	ThemeRev         *ui.Signal[uint64] // appearance-only changes (theme, skin, accent, density, radius, font)
+	LiveCustomAccent *ui.Signal[string]
+	PalMemo          *ui.Memo[theme.Palette]
+	accentSaveMu     sync.Mutex
+	accentSaveTimer  *time.Timer
 
 	ActivePage           string
 	ActivePageSig        *ui.Signal[string]
@@ -175,13 +179,6 @@ type AppUI struct {
 	AutostartDelaySynced bool
 	FontOptions          []string
 	FontsLoaded          bool
-	ThemeImportOpen      *ui.Signal[bool]
-	ThemeImportTabSig    *ui.Signal[int] // 0 = CSS/JSON paste, 1 = URL fetch
-	ThemeImportName      *ui.Signal[string]
-	ThemeImportCSS       *ui.Signal[string]
-	ThemeImportURL       *ui.Signal[string]
-	ThemeImportErr       *ui.Signal[string]
-	ThemeImportBusy      *ui.Signal[bool]
 	CleanupScopeIdx      int
 	CleanupStartStr      *ui.Signal[string]
 	CleanupEndStr        *ui.Signal[string]
@@ -239,6 +236,7 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		DataRev:                ui.NewSignal(uint64(0)),
 		UIRev:                  ui.NewSignal(uint64(0)),
 		ThemeRev:               ui.NewSignal(uint64(0)),
+		LiveCustomAccent:       ui.NewSignal(""),
 		ActivePage:             PageTrends,
 		ActivePageSig:          ui.NewSignal(PageTrends),
 		SidebarCollapsed:       cfg.Ui.SidebarCollapsed,
@@ -308,13 +306,6 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		AddBackendURL:          ui.NewSignal(""),
 		AddBackendSecret:       ui.NewSignal(""),
 		AutostartDelay:         ui.NewSignal(float64(15)),
-		ThemeImportOpen:        ui.NewSignal(false),
-		ThemeImportTabSig:      ui.NewSignal(0),
-		ThemeImportName:        ui.NewSignal(""),
-		ThemeImportCSS:         ui.NewSignal(""),
-		ThemeImportURL:         ui.NewSignal(""),
-		ThemeImportErr:         ui.NewSignal(""),
-		ThemeImportBusy:        ui.NewSignal(false),
 		CleanupStartStr:        ui.NewSignal(""),
 		CleanupEndStr:          ui.NewSignal(""),
 		CleanupStartDate:       ui.NewSignal(now.AddDate(0, 0, -30)),
@@ -376,6 +367,29 @@ func (u *AppUI) pal() theme.Palette {
 		return u.PalMemo.Get()
 	}
 	return theme.Resolve(u.App.Core.Config().Ui)
+}
+
+func (u *AppUI) cancelPendingAccentSave() {
+	u.accentSaveMu.Lock()
+	if u.accentSaveTimer != nil {
+		u.accentSaveTimer.Stop()
+		u.accentSaveTimer = nil
+	}
+	u.accentSaveMu.Unlock()
+}
+
+func (u *AppUI) scheduleCustomAccentSave(hex string) {
+	u.accentSaveMu.Lock()
+	if u.accentSaveTimer != nil {
+		u.accentSaveTimer.Stop()
+	}
+	u.accentSaveTimer = time.AfterFunc(150*time.Millisecond, func() {
+		next := u.App.Core.Config()
+		next.Ui.Accent = config.AccentCustom
+		next.Ui.CustomAccent = hex
+		_ = u.App.Core.SaveConfig(next)
+	})
+	u.accentSaveMu.Unlock()
 }
 
 func (u *AppUI) copyWithToast(text string) {

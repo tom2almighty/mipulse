@@ -13,7 +13,7 @@ import (
 	"github.com/tom2almighty/mipulse/internal/theme"
 )
 
-func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
+func (u *AppUI) renderSettingsStorage(_ ui.Reader[ui.Size], isCompactMemo *ui.Memo[bool]) {
 	// 1. SQLite Storage Stats & Retention
 	ui.Dynamic(func() {
 		u.DataRev.Get()
@@ -22,13 +22,13 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 		cfg := u.App.Core.Config()
 		stats := u.StorageStats
 
-		u.flatSection(u.T("storage.title"), "", func() {
+		u.flatSection(u.T("storage.title"), func() {
 			renderStatCell := func(label, mainVal, subVal string) {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(12, 14), s.Gap(3)).Children(func() {
-					ui.Text(label).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					ui.Text(mainVal).Style(s.FontSize(16), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					ui.Text(label).Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Text(mainVal).Style(s.FontSize(theme.TextLG), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.SingleLine(true))
 					if subVal != "" {
-						ui.Text(subVal).Style(s.FontSize(10.5), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Text(subVal).Style(s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					}
 				})
 			}
@@ -87,7 +87,7 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 					case "wal":
 						return pal.Info
 					case "freelist":
-						return pal.Warning
+						return s.Palette.Warning
 					default:
 						return pal.Others
 					}
@@ -99,16 +99,16 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 				ui.Divider()
 				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						ui.Text(u.T("storage.breakdown_title")).Style(s.FontSize(theme.TextXS), s.FontWeight(600), s.TextColor(s.Palette.TextMuted))
+						ui.Text(u.T("storage.breakdown_title")).Style(s.FontSize(theme.TextXS), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 						ui.Spacer()
 						if stats.FreelistBytes > 0 {
-							inlineTag(u.T("storage.reclaimable_hint", "size", format.FormatBytes(stats.FreelistBytes)), pal.Warning, pal.Warning.Alpha(0.14))
+							u.inlineTag(u.T("storage.reclaimable_hint", "size", format.FormatBytes(stats.FreelistBytes)), s.Palette.Warning, s.Palette.Warning.Alpha(0.14))
 						}
 					})
 
 					// Stacked proportion bar
 					if totalBytes > 0 {
-						ui.Row().Style(s.Width(s.Fill), s.Height(7), s.Radius(3.5), s.Overflow(s.Clip), s.Gap(1), s.Background(pal.Muted)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Height(7), s.Radius(3.5), s.Overflow(s.Clip), s.Gap(1), s.Background(s.Palette.Surface)).Children(func() {
 							for _, item := range stats.Breakdown {
 								if item.Bytes <= 0 {
 									continue
@@ -162,13 +162,13 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 				spanStr = format.FormatTimestampTooltip(*oldest, true) + " → " + format.FormatTimestampTooltip(*stats.NewestTs, true)
 			}
 			settingRow(u.T("storage.time_span"), "", func() {
-				ui.Text(spanStr).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
+				ui.Text(spanStr).Style(s.FontSize(theme.TextSM), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted))
 			})
 
 			ui.Divider()
 
 			settingRow(u.T("storage.db_path"), u.App.Paths.DBPath, func() {
-				u.iconBtn(IconFolderOpen, theme.ControlMD, u.App.Paths.DataDir).OnClick(func() {
+				u.iconBtn(IconFolderOpen, u.App.Paths.DataDir).OnClick(func() {
 					_ = platform.OpenInFileManager(u.App.Paths.DataDir)
 				})
 			})
@@ -199,7 +199,7 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 			ui.Divider()
 
 			ui.Row().Style(s.Width(s.Fill), s.Padding(10, 14), s.Gap(8), s.Align(s.Center)).Children(func() {
-				u.flatBtn(IconRotateCw, u.T("storage.flush"), false, false).OnClick(func() {
+				u.shBtn(BtnSecondary, IconRotateCw, u.T("storage.flush")).OnClick(func() {
 					go func() {
 						if err := u.App.Collector.FlushAllBuckets(); err != nil {
 							u.App.NotifyErr(err.Error())
@@ -210,7 +210,7 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 						u.Invalidate()
 					}()
 				})
-				u.flatBtn(IconSparkles, u.T("storage.vacuum"), false, false).OnClick(func() {
+				u.shBtn(BtnSecondary, IconSparkles, u.T("storage.vacuum")).OnClick(func() {
 					go func() {
 						before, after, err := u.App.Store.Vacuum()
 						if err != nil {
@@ -229,9 +229,9 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 	// 2. Traffic Data Cleanup (keeps DateInputs mounted)
 	ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
 		ui.Text(func() string { u.UIRev.Get(); return u.T("storage.cleanup_title") }).
-			Style(s.FontSize(12), s.FontWeight(600), s.TextColor(s.Palette.TextMuted), s.Padding(0, 2))
+			Style(s.FontSize(theme.TextSM), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.Padding(0, 4))
 		ui.Column().
-			Style(s.Width(s.Fill), s.Background(func() s.Color { return u.pal().CardBg }), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.35)), s.Radius(func() float32 { return u.pal().RadiusLG }), s.Padding(14), s.Gap(10)).
+			Style(s.Width(s.Fill), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Danger.Alpha(0.32)), s.Radius(theme.RadiusLG), s.Padding(14), s.Gap(10)).
 			Children(func() {
 				ui.Dynamic(func() {
 					u.DataRev.Get()
@@ -266,14 +266,14 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 						{90, "storage.older_90d"},
 					} {
 						days, key := d.days, d.key
-						ui.Button(func() string { u.UIRev.Get(); return u.T(key) }).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+						u.shBtnDyn(BtnSecondary, nil, func() string { u.UIRev.Get(); return u.T(key) }).OnClick(func() {
 							u.ConfirmKind = "older"
 							u.ConfirmDays = days
 							u.bumpUI()
 							u.ConfirmModalOpen.Set(true)
 						})
 					}
-					ui.Button(func() string { u.UIRev.Get(); return u.T("storage.clear_removed_rules") }).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+					u.shBtnDyn(BtnSecondary, nil, func() string { u.UIRev.Get(); return u.T("storage.clear_removed_rules") }).OnClick(func() {
 						u.ConfirmKind = "removed_rules"
 						u.bumpUI()
 						u.ConfirmModalOpen.Set(true)
@@ -281,7 +281,7 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 					ui.Spacer()
 					ui.Dynamic(func() {
 						u.UIRev.Get()
-						u.flatBtn(IconTrash, u.T("storage.clear_all"), false, true).OnClick(func() {
+						u.shBtn(BtnDanger, IconTrash, u.T("storage.clear_all")).OnClick(func() {
 							u.ConfirmKind = "all"
 							u.bumpUI()
 							u.ConfirmModalOpen.Set(true)
@@ -290,15 +290,15 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 				})
 
 				ui.Divider()
-				ui.Text(func() string { u.UIRev.Get(); return u.T("storage.range_title") }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(func() string { u.UIRev.Get(); return u.T("storage.range_title") }).Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
 
 				renderRangeRow := func() {
 					ui.DateInput(u.CleanupStartDate).Style(s.Cursor(s.CursorPointer))
-					ui.Text("→").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					ui.Text("→").Style(s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
 					ui.DateInput(u.CleanupEndDate).Style(s.Cursor(s.CursorPointer))
 					ui.Dynamic(func() {
 						u.UIRev.Get()
-						u.flatBtn(IconTrash, u.T("storage.clear_range"), false, true).OnClick(func() {
+						u.shBtn(BtnDanger, IconTrash, u.T("storage.clear_range")).OnClick(func() {
 							if u.CleanupEndDate.Peek().Before(u.CleanupStartDate.Peek()) {
 								u.App.NotifyErr(u.T("storage.range_required"))
 								u.bumpFast()
@@ -320,108 +320,103 @@ func (u *AppUI) renderSettingsStorage(sizeReader ui.Reader[ui.Size], isCompactMe
 			})
 	})
 
-	// Confirmation Dialog (overflow-safe responsive modal)
-	u.shDialog(u.ConfirmModalOpen, sizeReader, 400, func() {
-		ui.Dynamic(func() {
-			u.UIRev.Get()
-			u.DataRev.Get()
-			isCompact := isCompactMemo.Peek()
-
-			var scopePtr *int64
-			scopeName := u.T("common.all_backends")
-			backends := u.backendsCache()
-			if u.CleanupScopeIdx > 0 && u.CleanupScopeIdx-1 < len(backends) {
-				id := backends[u.CleanupScopeIdx-1].ID
-				scopePtr = &id
-				scopeName = backends[u.CleanupScopeIdx-1].Name
-			}
-
-			title := u.T("storage.confirm_clear_all_title")
-			desc := u.T("storage.confirm_clear_all_desc") + " (" + scopeName + ")"
-			switch u.ConfirmKind {
-			case "range":
-				title = u.T("storage.confirm_clear_range_title")
-				desc = u.T("storage.confirm_clear_range_desc") + " " + u.CleanupStartStr.Peek() + " → " + u.CleanupEndStr.Peek() + " (" + scopeName + ")"
+	// Native MyGo AlertDialog for destructive cleanup confirmation
+	runCleanup := func() {
+		isCompact := isCompactMemo.Peek()
+		var scopePtr *int64
+		backends := u.backendsCache()
+		if u.CleanupScopeIdx > 0 && u.CleanupScopeIdx-1 < len(backends) {
+			id := backends[u.CleanupScopeIdx-1].ID
+			scopePtr = &id
+		}
+		kind := u.ConfirmKind
+		days := u.ConfirmDays
+		sStr, eStr := u.CleanupStartStr.Peek(), u.CleanupEndStr.Peek()
+		go func() {
+			switch kind {
+			case "all":
+				u.App.Collector.ClearBuffer(scopePtr)
+				if err := u.App.Store.ClearTraffic(scopePtr); err != nil {
+					u.App.NotifyErr(err.Error())
+				} else {
+					u.App.NotifyOK(u.T("toast.cleared_all_traffic"))
+				}
 			case "older":
-				title = u.T("storage.confirm_clear_range_title")
-				desc = fmt.Sprintf("%s (%s, > %dd)", u.T("storage.confirm_clear_range_desc"), scopeName, u.ConfirmDays)
+				cutoff := storage.DailyBucketMs * int64(days)
+				nowMs := time.Now().UnixMilli()
+				endBound := nowMs - cutoff
+				u.App.Collector.ClearBufferRange(scopePtr, nil, &endBound)
+				det, day, err := u.App.Store.ClearTrafficRange(scopePtr, nil, &endBound)
+				if err != nil {
+					u.App.NotifyErr(err.Error())
+				} else {
+					u.App.NotifyOK(u.T("toast.deleted_older_rows", "days", strconv.Itoa(days), "detail", strconv.FormatInt(det, 10), "daily", strconv.FormatInt(day, 10)))
+				}
 			case "removed_rules":
-				title = u.T("storage.confirm_clear_removed_rules_title")
-				desc = u.T("storage.confirm_clear_removed_rules_desc") + " (" + scopeName + ")"
+				u.App.Collector.ClearRemovedRuleBuffer(scopePtr)
+				res, err := u.App.Store.ClearRemovedRuleData(scopePtr)
+				switch {
+				case err != nil:
+					u.App.NotifyErr(err.Error())
+				case res.CatalogDeleted == 0 && res.DetailDeleted == 0 && res.DailyDeleted == 0:
+					u.App.NotifyOK(u.T("toast.no_removed_rules_data"))
+				default:
+					u.App.NotifyOK(u.T("toast.deleted_removed_rules",
+						"catalog", strconv.FormatInt(res.CatalogDeleted, 10),
+						"detail", strconv.FormatInt(res.DetailDeleted, 10),
+						"daily", strconv.FormatInt(res.DailyDeleted, 10),
+					))
+				}
+			case "range":
+				sMs, eMs, err := storage.ParseDateRangeMs(sStr, eStr)
+				if err != nil {
+					u.App.NotifyErr(err.Error())
+				} else {
+					u.App.Collector.ClearBufferRange(scopePtr, sMs, eMs)
+					det, day, err := u.App.Store.ClearTrafficRange(scopePtr, sMs, eMs)
+					if err != nil {
+						u.App.NotifyErr(err.Error())
+					} else {
+						u.App.NotifyOK(u.T("toast.deleted_range_rows", "detail", strconv.FormatInt(det, 10), "daily", strconv.FormatInt(day, 10)))
+					}
+				}
 			}
+			u.App.Collector.BumpDataVersion()
+			u.RefreshStorageStatsAsync()
+			u.TriggerOverviewQuery(true, isCompact)
+			u.Invalidate()
+		}()
+	}
 
-			ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(theme.Space3)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
-					ui.Icon(IconAlertTriangle).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.Danger), s.NoShrink(true))
-					ui.Text(title).Style(s.FontSize(theme.TextMD), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
-				})
-				ui.Text(desc).Style(s.Width(s.Fill), s.FontSize(theme.TextSM), s.TextColor(s.Palette.TextMuted))
-				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space2), s.Justify(s.End)).Children(func() {
-					ui.Button(u.T("common.cancel")).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
-						u.ConfirmModalOpen.Set(false)
-					})
-					u.flatBtn(IconTrash, u.T("common.delete"), false, true).OnClick(func() {
-						kind := u.ConfirmKind
-						days := u.ConfirmDays
-						sStr, eStr := u.CleanupStartStr.Peek(), u.CleanupEndStr.Peek()
-						u.ConfirmModalOpen.Set(false)
-						go func() {
-							switch kind {
-							case "all":
-								u.App.Collector.ClearBuffer(scopePtr)
-								if err := u.App.Store.ClearTraffic(scopePtr); err != nil {
-									u.App.NotifyErr(err.Error())
-								} else {
-									u.App.NotifyOK(u.T("toast.cleared_all_traffic"))
-								}
-							case "older":
-								cutoff := storage.DailyBucketMs * int64(days)
-								nowMs := time.Now().UnixMilli()
-								endBound := nowMs - cutoff
-								u.App.Collector.ClearBufferRange(scopePtr, nil, &endBound)
-								det, day, err := u.App.Store.ClearTrafficRange(scopePtr, nil, &endBound)
-								if err != nil {
-									u.App.NotifyErr(err.Error())
-								} else {
-									u.App.NotifyOK(u.T("toast.deleted_older_rows", "days", strconv.Itoa(days), "detail", strconv.FormatInt(det, 10), "daily", strconv.FormatInt(day, 10)))
-								}
-							case "removed_rules":
-								u.App.Collector.ClearRemovedRuleBuffer(scopePtr)
-								res, err := u.App.Store.ClearRemovedRuleData(scopePtr)
-								switch {
-								case err != nil:
-									u.App.NotifyErr(err.Error())
-								case res.CatalogDeleted == 0 && res.DetailDeleted == 0 && res.DailyDeleted == 0:
-									u.App.NotifyOK(u.T("toast.no_removed_rules_data"))
-								default:
-									u.App.NotifyOK(u.T("toast.deleted_removed_rules",
-										"catalog", strconv.FormatInt(res.CatalogDeleted, 10),
-										"detail", strconv.FormatInt(res.DetailDeleted, 10),
-										"daily", strconv.FormatInt(res.DailyDeleted, 10),
-									))
-								}
-							case "range":
-								sMs, eMs, err := storage.ParseDateRangeMs(sStr, eStr)
-								if err != nil {
-									u.App.NotifyErr(err.Error())
-								} else {
-									u.App.Collector.ClearBufferRange(scopePtr, sMs, eMs)
-									det, day, err := u.App.Store.ClearTrafficRange(scopePtr, sMs, eMs)
-									if err != nil {
-										u.App.NotifyErr(err.Error())
-									} else {
-										u.App.NotifyOK(u.T("toast.deleted_range_rows", "detail", strconv.FormatInt(det, 10), "daily", strconv.FormatInt(day, 10)))
-									}
-								}
-							}
-							u.App.Collector.BumpDataVersion()
-							u.RefreshStorageStatsAsync()
-							u.TriggerOverviewQuery(true, isCompact)
-							u.Invalidate()
-						}()
-					})
-				})
-			})
-		})
+	resolveConfirmCopy := func() (title, desc string) {
+		scopeName := u.T("common.all_backends")
+		backends := u.backendsCache()
+		if u.CleanupScopeIdx > 0 && u.CleanupScopeIdx-1 < len(backends) {
+			scopeName = backends[u.CleanupScopeIdx-1].Name
+		}
+		title = u.T("storage.confirm_clear_all_title")
+		desc = u.T("storage.confirm_clear_all_desc") + " (" + scopeName + ")"
+		switch u.ConfirmKind {
+		case "range":
+			title = u.T("storage.confirm_clear_range_title")
+			desc = u.T("storage.confirm_clear_range_desc") + " " + u.CleanupStartStr.Peek() + " → " + u.CleanupEndStr.Peek() + " (" + scopeName + ")"
+		case "older":
+			title = u.T("storage.confirm_clear_range_title")
+			desc = fmt.Sprintf("%s (%s, > %dd)", u.T("storage.confirm_clear_range_desc"), scopeName, u.ConfirmDays)
+		case "removed_rules":
+			title = u.T("storage.confirm_clear_removed_rules_title")
+			desc = u.T("storage.confirm_clear_removed_rules_desc") + " (" + scopeName + ")"
+		}
+		return title, desc
+	}
+
+	ui.DynamicOn(u.Locale, func(_ string) {
+		ui.AlertDialog(
+			u.ConfirmModalOpen,
+			func() string { u.UIRev.Get(); u.DataRev.Get(); t, _ := resolveConfirmCopy(); return t },
+			func() string { u.UIRev.Get(); u.DataRev.Get(); _, d := resolveConfirmCopy(); return d },
+			ui.AlertButton{Label: u.T("common.cancel")},
+			ui.AlertButton{Label: u.T("common.delete"), Destructive: true, OnClick: runCleanup},
+		)
 	})
 }

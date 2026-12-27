@@ -70,7 +70,7 @@ func run() error {
 	cfg := config.DefaultAppConfig()
 	cfg.Ui.Language = config.LangZhCN
 	cfg.Ui.Theme = config.ThemeSystem
-	cfg.Ui.ThemePreset = config.PresetDefault
+	cfg.Ui.Accent = config.AccentSystem
 	cfg.Core.Path = `C:\Tools\mihomo\mihomo.exe`
 	cfg.Core.ActiveProfile = "Primary-Sub"
 	cfg.Profiles = map[string]config.ProfileConfig{
@@ -393,7 +393,7 @@ func seedMockData(store *storage.Storage, b1ID, b2ID int64) {
 		{b1ID, "chrome.exe", "api.notion.so", "🇺🇸 美国 03 · 洛杉矶 GIA", "match", "fake-ip", "192.168.1.10", 42, 9, 51},
 		{b1ID, "chrome.exe", "cdn.figma.com", "🇺🇸 美国 01 · 硅谷", "match", "fake-ip", "192.168.1.10", 66, 5, 44},
 		{b1ID, "chrome.exe", "vercel.com", "🇺🇸 美国 01 · 硅谷", "match", "fake-ip", "192.168.1.10", 31, 4, 33},
-		{b1ID, "chrome.exe", "tweakcn.com", "🇺🇸 美国 03 · 洛杉矶 GIA", "match", "fake-ip", "192.168.1.10", 19, 3, 27},
+		{b1ID, "chrome.exe", "apple.com", "🇺🇸 美国 03 · 洛杉矶 GIA", "match", "fake-ip", "192.168.1.10", 19, 3, 27},
 		{b1ID, "chrome.exe", "supabase.co", "🇸🇬 新加坡 01 · 狮城", "match", "fake-ip", "192.168.1.10", 25, 6, 30},
 		{b1ID, "chrome.exe", "huggingface.co", "🇺🇸 美国 03 · 洛杉矶 GIA", "match", "fake-ip", "192.168.1.10", 118, 8, 52},
 		{b1ID, "chrome.exe", "cloudflare.com", "🇯🇵 日本 01 · 东京 BGP", "match", "fake-ip", "192.168.1.10", 22, 4, 38},

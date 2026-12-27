@@ -46,7 +46,7 @@ func (u *AppUI) renderFlowPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.Re
 				Style(
 					style.Width(style.Fill),
 					style.Padding(9, 20),
-					style.Background(u.pal().CardBg),
+					style.Background(style.Palette.Background),
 					style.BorderColor(style.Palette.Border),
 					style.Gap(10),
 					style.Align(style.Center),
@@ -109,7 +109,7 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 			Style(
 				style.Width(style.Fill),
 				style.Padding(2, 20, 8, 20),
-				style.Background(func() style.Color { return palMemo.Get().CardBg }),
+				style.Background(style.Palette.Background),
 				style.BorderColor(style.Palette.Border),
 				style.Gap(7),
 				style.NoShrink(true),
@@ -193,10 +193,12 @@ func (u *AppUI) renderExplorerPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 						u.UIRev.Get()
 						bal := u.ScaleBalanced
 						lbl := u.T("explorer.scale_linear")
+						v := BtnSecondary
 						if bal {
 							lbl = u.T("explorer.scale_sqrt")
+							v = BtnActive
 						}
-						u.flatBtn(IconGauge, lbl, bal, false).
+						u.shBtn(v, IconGauge, lbl).
 							Tooltip(u.T("explorer.scale_tooltip")).
 							OnClick(func() {
 								u.ScaleBalanced = !u.ScaleBalanced
@@ -420,7 +422,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 				style.Width(style.Fill),
 				style.Height(32),
 				style.Margin(0, 0, 2, 0),
-				style.Radius(pal.Radius),
+				style.Radius(theme.Radius),
 				style.Cursor(style.CursorPointer),
 			}
 			if selected {
@@ -440,7 +442,7 @@ func (u *AppUI) renderRankingSection(pal theme.Palette, rows []storage.Aggregate
 					if selected {
 						alpha = 0.17
 					}
-					painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, pal.Radius, func() {
+					painter.Clip(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, theme.Radius, func() {
 						switch {
 						case metric == 0 && r.Total > 0:
 							dFrac := float32(r.Download) / float32(r.Total)
@@ -540,15 +542,15 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 					u.TriggerOverviewQuery(true, isCompact)
 				})
 			}
-			inlineTag(u.dimLabel(parentDim), style.Palette.TextMuted, style.Palette.Surface)
-			inlineTag(fmt.Sprintf("%d %s", len(snap.Substats), u.T("explorer.items_suffix")), style.Palette.TextMuted, style.Palette.Surface)
+			u.inlineTag(u.dimLabel(parentDim), style.Palette.TextMuted, style.Palette.Surface)
+			u.inlineTag(fmt.Sprintf("%d %s", len(snap.Substats), u.T("explorer.items_suffix")), style.Palette.TextMuted, style.Palette.Surface)
 			ui.Spacer()
 			if selRow != nil && grand > 0 {
 				share := float64(selRow.Total) * 100 / float64(grand)
-				inlineTag(format.FormatShare(share), style.Palette.Accent, style.Palette.Accent.Alpha(0.12))
+				u.inlineTag(format.FormatShare(share), style.Palette.Accent, style.Palette.Accent.Alpha(0.12))
 			}
 			if !showBack {
-				u.iconBtn(IconClose, theme.ControlSM, u.T("common.cancel")).OnClick(func() {
+				u.iconBtnCompact(IconClose, u.T("common.cancel")).OnClick(func() {
 					u.setSelectedEntity("")
 					u.bumpUI()
 					u.TriggerOverviewQuery(true, isCompact)
@@ -587,7 +589,7 @@ func (u *AppUI) renderInspectorSection(pal theme.Palette, snap storage.OverviewA
 				tss[i] = pt.Timestamp
 			}
 			daily := n >= 2 && snap.EntityTrend[1].Timestamp-snap.EntityTrend[0].Timestamp >= storage.DailyBucketMs
-			ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(10), style.Background(pal.CardBg), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(pal.Radius)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4), style.Padding(10), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(theme.Radius)).Children(func() {
 				ui.Text(u.T("explorer.entity_trend")).Style(style.FontSize(theme.TextXS), style.FontWeight(600), style.TextColor(style.Palette.TextMuted))
 				renderSparklineSeries(pal, xs, downs, ups, tss, daily, 64, true, u.EntityHoverIdx)
 			})

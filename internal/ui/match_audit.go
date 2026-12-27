@@ -170,7 +170,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 			Style(
 				s.Width(s.Fill),
 				s.Padding(8, 20),
-				s.Background(func() s.Color { return palMemo.Get().CardBg }),
+				s.Background(s.Palette.Background),
 				s.BorderColor(s.Palette.Border),
 				s.BorderWidth(0, 0, 1, 0),
 				s.Gap(7),
@@ -477,7 +477,6 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 				ui.Dynamic(func() {
 					u.DataRev.Get()
 					u.UIRev.Get()
-					pal := palMemo.Get()
 					compact := isCompactMemo.Get()
 					allRows := u.MatchAuditSnap.Rows
 					grouped := u.MatchGroupDomain.Peek()
@@ -533,7 +532,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 								Style(
 									s.Width(s.Fill),
 									s.Padding(7, 10),
-									s.Radius(pal.Radius),
+									s.Radius(theme.Radius),
 									s.Align(s.Center),
 									s.Gap(10),
 									s.Background(rowBg),
@@ -542,7 +541,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 
 							rowEl.Children(func() {
 								// Checkbox button
-								cbBg := pal.CardBg
+								cbBg := s.Palette.Background
 								cbBorder := s.Palette.BorderStrong
 								if checked {
 									cbBg = s.Palette.Accent
@@ -551,7 +550,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 								cb := ui.ButtonBase().Style(
 									s.Width(16),
 									s.Height(16),
-									s.Radius(pal.RadiusSM),
+									s.Radius(theme.RadiusSM),
 									s.Background(cbBg),
 									s.BorderWidth(1),
 									s.BorderColor(cbBorder),
@@ -582,19 +581,19 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 												Tooltip(r.Host).
 												Style(s.Font(theme.MonoFont), s.FontSize(theme.TextSM), s.FontWeight(500), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Ellipsis("..."))
 											if r.IsProcessRow {
-												inlineTag(u.T("match.hosts_count", "count", strconv.Itoa(r.SubCount)), s.Palette.TextMuted, pal.Muted)
+												u.inlineTag(u.T("match.hosts_count", "count", strconv.Itoa(r.SubCount)), s.Palette.TextMuted, s.Palette.Surface)
 											} else if grouped && r.SubCount > 1 {
-												inlineTag(fmt.Sprintf("+%d", r.SubCount-1), s.Palette.TextMuted, pal.Muted)
+												u.inlineTag(fmt.Sprintf("+%d", r.SubCount-1), s.Palette.TextMuted, s.Palette.Surface)
 											}
 											if !r.IsProcessRow && r.DNSMode == "fake-ip-unresolved" {
-												inlineTag("Fake-IP?", pal.Warning, pal.Warning.Alpha(0.14))
+												u.inlineTag("Fake-IP?", s.Palette.Warning, s.Palette.Warning.Alpha(0.14))
 											}
 											if u.matchStatusFilter() == "all" {
 												switch r.Status {
 												case storage.MatchStatusResolved:
-													inlineTag(u.T("match.status_resolved"), pal.Success, pal.Success.Alpha(0.14))
+													u.inlineTag(u.T("match.status_resolved"), s.Palette.Success, s.Palette.Success.Alpha(0.14))
 												case storage.MatchStatusIgnored:
-													inlineTag(u.T("match.status_ignored"), s.Palette.TextMuted, pal.Muted)
+													u.inlineTag(u.T("match.status_ignored"), s.Palette.TextMuted, s.Palette.Surface)
 												}
 											}
 										})
@@ -690,14 +689,14 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 								// Inline quick triage actions
 								ui.Row().Style(s.Width(64), s.Justify(s.End), s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 									if r.Status == storage.MatchStatusPending {
-										u.iconBtn(IconCheck, 24, u.T("match.mark_resolved")).OnClick(func() {
+										u.iconBtnCompact(IconCheck, u.T("match.mark_resolved")).OnClick(func() {
 											u.setMatchItemsStatus([]storage.MatchRecord{r}, storage.MatchStatusResolved)
 										})
-										u.iconBtn(IconClose, 24, u.T("match.mark_ignored")).OnClick(func() {
+										u.iconBtnCompact(IconClose, u.T("match.mark_ignored")).OnClick(func() {
 											u.setMatchItemsStatus([]storage.MatchRecord{r}, storage.MatchStatusIgnored)
 										})
 									} else {
-										u.iconBtn(IconRotateCw, 24, u.T("match.mark_pending")).OnClick(func() {
+										u.iconBtnCompact(IconRotateCw, u.T("match.mark_pending")).OnClick(func() {
 											u.setMatchItemsStatus([]storage.MatchRecord{r}, storage.MatchStatusPending)
 										})
 									}
@@ -786,7 +785,7 @@ func (u *AppUI) renderMatchAuditTab(palMemo *ui.Memo[theme.Palette], isCompactMe
 				Style(
 					s.Width(s.Fill),
 					s.Padding(7, 20),
-					s.Background(func() s.Color { return palMemo.Get().CardBg }),
+					s.Background(s.Palette.Background),
 					s.BorderColor(s.Palette.Border),
 					s.BorderWidth(1, 0, 0, 0),
 					s.Align(s.Center),

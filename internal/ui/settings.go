@@ -12,6 +12,7 @@ func (u *AppUI) renderSettingsPage(palMemo *ui.Memo[theme.Palette], sizeReader u
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
+			s.Background(func() s.Color { return u.pal().CanvasBg }),
 			s.Dynamic(func() s.Attr {
 				if isCompactMemo.Get() {
 					return s.Padding(14, 24)

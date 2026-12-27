@@ -67,52 +67,31 @@ func (u *AppUI) renderMonitorFilterControls(
 			u.UIRev.Get()
 			return u.Range == RangeCustom && (u.CustomStartStr.Get() != "" || u.CustomEndStr.Get() != "")
 		}
-		dateBtn := ui.ButtonBase().
+		dateBtn := ui.Button("").
 			Style(
-				s.Height(func() s.Length { return s.Px(u.pal().ControlH) }),
-				s.HitSlop(3),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.NoShrink(true),
+				s.Padding(6),
+				s.Background(s.Transparent),
+				s.BorderColor(s.Transparent),
+				s.TextColor(s.Palette.TextMuted),
 				s.Cursor(s.CursorPointer),
-				s.BorderWidth(1),
-				s.Radius(func() float32 { return u.pal().Radius }),
-				s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
 				s.Pressed(s.Background(s.Palette.SurfacePressed)),
-				s.Dynamic(func() s.Attr {
-					if hasCustomRange() {
-						return s.Of(
-							s.Padding(0, 10),
-							s.Background(s.Palette.Accent.Alpha(0.12)),
-							s.BorderColor(s.Palette.Accent.Alpha(0.45)),
-						)
-					}
-					return s.Of(
-						s.Width(u.pal().ControlH),
-						s.Background(s.Transparent),
-						s.BorderColor(s.Transparent),
-					)
-				}),
+				s.When(hasCustomRange,
+					s.Padding(6, 10),
+					s.Background(s.Palette.Accent.Alpha(0.12)),
+					s.BorderColor(s.Palette.Accent.Alpha(0.45)),
+					s.TextColor(s.Palette.Accent),
+				),
 			).
 			Tooltip(func() string { u.UIRev.Get(); return u.T("range.custom_placeholder") })
 
 		dateBtn.Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Icon(IconCalendar).Style(
-					s.Width(14),
-					s.Height(14),
-					s.NoShrink(true),
-					s.TextColor(func() s.Color {
-						if hasCustomRange() {
-							return s.Palette.Accent
-						}
-						return s.Palette.TextMuted
-					}),
-				)
+				ui.Icon(IconCalendar).Style(s.Width(14), s.Height(14), s.NoShrink(true))
 				ui.Show(hasCustomRange, func() {
 					ui.Text(func() string {
 						return fmt.Sprintf("%s → %s", u.CustomStartDate.Get().Format("01-02"), u.CustomEndDate.Get().Format("01-02"))
-					}).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.Accent), s.NoWrap(true))
+					}).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(s.Medium), s.NoWrap(true))
 				})
 			})
 		})
@@ -141,31 +120,14 @@ func (u *AppUI) renderMonitorFilterControls(
 			u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 		}
 
-		ui.Popover(dateBtn, u.CustomRangeOpen, func(panel ui.Element) {
-			panel.Style(s.Background(func() s.Color { return u.pal().PopoverBg }), s.BorderColor(s.Palette.BorderStrong), s.Shadow(theme.ShadowMD))
+		u.shPopover(dateBtn, u.CustomRangeOpen, func() {
 			ui.Column().Style(s.Padding(10), s.Gap(10)).Children(func() {
 				// Quick presets strip
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					quickPill := func(key string, days int) {
-						b := ui.ButtonBase().
-							Style(
-								s.Grow(1),
-								s.Height(24),
-								s.Padding(0, 8),
-								s.Radius(func() float32 { return u.pal().Radius }),
-								s.Background(s.Palette.Surface),
-								s.BorderWidth(1),
-								s.BorderColor(s.Palette.Border),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-							).
-							Children(func() {
-								ui.Text(func() string { u.UIRev.Get(); return u.T(key) }).
-									Style(s.FontSize(theme.TextXS), s.FontWeight(500), s.TextColor(s.Palette.Text), s.NoWrap(true))
-							})
-						b.OnClick(func() { applyQuickRange(days) })
+						u.shBtnDyn(BtnSecondary, nil, func() string { u.UIRev.Get(); return u.T(key) }).
+							Style(s.Grow(1), s.MinWidth(0)).
+							OnClick(func() { applyQuickRange(days) })
 					}
 					quickPill("range.quick_today", 0)
 					quickPill("range.quick_3d", 2)
@@ -173,24 +135,25 @@ func (u *AppUI) renderMonitorFilterControls(
 				})
 
 				renderSlot := func(titleKey string, dateSig *ui.Signal[time.Time], step int) {
+					isStepActive := func() bool { return stepSig.Get() == step }
 					slot := ui.ButtonBase().
 						Style(
 							s.Grow(1),
 							s.Padding(5, 8),
 							s.BorderWidth(1),
-							s.Radius(func() float32 { return u.pal().Radius }),
+							s.BorderColor(s.Palette.Border),
+							s.Background(s.Palette.Surface),
+							s.Radius(theme.Radius),
 							s.Cursor(s.CursorPointer),
-							s.Dynamic(func() s.Attr {
-								if stepSig.Get() == step {
-									return s.Of(s.BorderColor(s.Palette.Accent), s.Background(s.Palette.Accent.Alpha(0.08)))
-								}
-								return s.Of(s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface))
-							}),
+							s.When(isStepActive,
+								s.BorderColor(s.Palette.Accent),
+								s.Background(s.Palette.Accent.Alpha(0.08)),
+							),
 						).
 						Children(func() {
 							ui.Column().Style(s.Gap(1)).Children(func() {
-								ui.Text(func() string { u.UIRev.Get(); return u.T(titleKey) }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-								ui.Text(func() string { return dateSig.Get().Format("2006-01-02") }).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(600), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
+								ui.Text(func() string { u.UIRev.Get(); return u.T(titleKey) }).Style(s.FontSize(theme.TextXS), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+								ui.Text(func() string { return dateSig.Get().Format("2006-01-02") }).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontWeight(s.Semibold), s.FontFeatures("tnum"), s.TextColor(s.Palette.Text), s.NoWrap(true))
 							})
 						})
 					slot.OnClick(func() {
@@ -224,7 +187,7 @@ func (u *AppUI) renderMonitorFilterControls(
 				})
 
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Justify(s.End)).Children(func() {
-					ui.Button(func() string { u.UIRev.Get(); return u.T("common.cancel") }).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+					u.shBtnDyn(BtnSecondary, nil, func() string { u.UIRev.Get(); return u.T("common.cancel") }).OnClick(func() {
 						u.CustomStartStr.Set("")
 						u.CustomEndStr.Set("")
 						if u.Range == RangeCustom {
@@ -235,7 +198,7 @@ func (u *AppUI) renderMonitorFilterControls(
 						u.bumpUI()
 						u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 					})
-					ui.PrimaryButton(func() string { u.UIRev.Get(); return u.T("common.apply") }).Style(s.Cursor(s.CursorPointer)).OnClick(func() {
+					u.shBtnDyn(BtnPrimary, nil, func() string { u.UIRev.Get(); return u.T("common.apply") }).OnClick(func() {
 						u.CustomStartStr.Set(u.CustomStartDate.Peek().Format("2006-01-02"))
 						u.CustomEndStr.Set(u.CustomEndDate.Peek().Format("2006-01-02"))
 						u.Range = RangeCustom
@@ -310,7 +273,7 @@ func (u *AppUI) renderMonitorFilterControls(
 		})
 
 		if showRefresh {
-			u.iconBtn(IconRotateCw, theme.ControlMD, u.T("common.refresh")).OnClick(func() {
+			u.iconBtn(IconRotateCw, u.T("common.refresh")).OnClick(func() {
 				isCompact := isCompactMemo.Peek()
 				if u.ActivePage == PageRules {
 					u.syncRulesManual(isCompact)
@@ -443,7 +406,7 @@ func (u *AppUI) renderMetricRibbon(palMemo *ui.Memo[theme.Palette], isCompactMem
 		)
 	}
 
-	ui.Box().Style(s.Width(s.Fill), s.Background(func() s.Color { return palMemo.Get().CardBg })).Children(func() {
+	ui.Box().Style(s.Width(s.Fill), s.Background(s.Palette.Background)).Children(func() {
 		ui.Show(isCompactMemo, func() {
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {

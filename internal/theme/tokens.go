@@ -2,10 +2,8 @@ package theme
 
 import s "github.com/egoist/mygo/style"
 
-// Typography, spacing, and layout metrics shared across all Shadcn / tweakcn themes.
-// Color tokens, chart palettes, and corner radii are resolved dynamically from the
-// active Shadcn theme (see parser.go and theme.go).
-
+// Typography, spacing, radius, and layout metrics shared across the native
+// MyGo desktop UI (calibrated for macOS AppKit 13pt body rhythm).
 const (
 	// Typography scale (6 steps)
 	TextXS   float32 = 11
@@ -23,16 +21,10 @@ const (
 	Space5 float32 = 20
 	Space6 float32 = 24
 
-	// Default corner radius constants (individual controls may also follow Palette.Radius)
+	// Corner radius scale aligned with MyGo's native Theme.Radius (6)
 	RadiusSM float32 = 4
-	RadiusMD float32 = 6
+	Radius   float32 = 6
 	RadiusLG float32 = 8
-	RadiusXL float32 = 12
-
-	// Default control heights
-	ControlSM float32 = 24
-	ControlMD float32 = 28
-	ControlLG float32 = 34
 
 	// Layout chrome metrics
 	SidebarExpandedWidth float32 = 212
@@ -43,9 +35,9 @@ const (
 	MonoFont = "monospace"
 )
 
-// Elevation shadows adapt automatically between light and dark windows.
+// Subtle AppKit elevation shadows adapting automatically between light and dark windows.
 var (
-	ShadowSM = s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.08), s.RGBA(0, 0, 0, 0.34))}
-	ShadowMD = s.BoxShadow{X: 0, Y: 4, Blur: 14, Color: s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(0, 0, 0, 0.48))}
-	ShadowLG = s.BoxShadow{X: 0, Y: 12, Blur: 36, Color: s.LightDark(s.RGBA(0, 0, 0, 0.18), s.RGBA(0, 0, 0, 0.62))}
+	ShadowSM = s.BoxShadow{X: 0, Y: 1, Blur: 2, Color: s.LightDark(s.RGBA(0, 0, 0, 0.06), s.RGBA(0, 0, 0, 0.28))}
+	ShadowMD = s.BoxShadow{X: 0, Y: 4, Blur: 14, Color: s.LightDark(s.RGBA(0, 0, 0, 0.10), s.RGBA(0, 0, 0, 0.42))}
+	ShadowLG = s.BoxShadow{X: 0, Y: 12, Blur: 32, Color: s.LightDark(s.RGBA(0, 0, 0, 0.16), s.RGBA(0, 0, 0, 0.56))}
 )

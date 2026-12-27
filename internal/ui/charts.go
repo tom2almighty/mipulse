@@ -162,7 +162,7 @@ func renderTrendChart(
 					hSpan := xBand.Band(hoverIdx)
 					hx := r.X + hSpan.Lo*r.W - 3
 					hw := (hSpan.Hi-hSpan.Lo)*r.W + 6
-					painter.Fill(ui.Rect{X: hx, Y: r.Y, W: hw, H: r.H}, p.Muted.Alpha(0.55), 4)
+					painter.Fill(ui.Rect{X: hx, Y: r.Y, W: hw, H: r.H}, style.Palette.Surface.Alpha(0.75), 4)
 				}
 				for i := range n {
 					if vals[i] <= 0 {
@@ -267,7 +267,7 @@ func renderTrendChart(
 					painter.StrokePath(&guide, 1, p.UI.BorderStrong)
 
 					drawDot := func(cy float32, col style.Color) {
-						painter.Fill(ui.Rect{X: cx - 5, Y: cy - 5, W: 10, H: 10}, p.CardBg, 5)
+						painter.Fill(ui.Rect{X: cx - 5, Y: cy - 5, W: 10, H: 10}, style.Palette.Background, 5)
 						painter.Fill(ui.Rect{X: cx - 3.5, Y: cy - 3.5, W: 7, H: 7}, col, 3.5)
 					}
 					if metric == 0 || metric == 1 {
@@ -324,27 +324,27 @@ func renderTrendChart(
 			chart.Anchor(xs[idx], 1, hAlign, style.Start, func() {
 				ui.Column().
 					Style(
-						style.Background(p.PopoverBg),
+						style.Background(style.Palette.Background),
 						style.BorderWidth(1),
 						style.BorderColor(style.Palette.BorderStrong),
-						style.Radius(p.Radius),
+						style.Radius(theme.Radius),
 						style.Padding(6, 10),
 						style.Gap(3),
 						style.Shadow(theme.ShadowMD),
 					).
 					Children(func() {
-						ui.Text(format.FormatTimestampTooltip(pt.Timestamp, daily)).Style(style.FontSize(11), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+						ui.Text(format.FormatTimestampTooltip(pt.Timestamp, daily)).Style(style.FontSize(theme.TextXS), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(p.Down))
-							ui.Text(u.T("common.download")+": "+format.FormatBytes(pt.Download)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+							ui.Text(u.T("common.download")+": "+format.FormatBytes(pt.Download)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 						})
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(p.Up))
-							ui.Text(u.T("common.upload")+": "+format.FormatBytes(pt.Upload)).Style(style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+							ui.Text(u.T("common.upload")+": "+format.FormatBytes(pt.Upload)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 						})
-						ui.Text(u.T("overview.chart_bucket_rate")+": "+format.FormatSpeed(bucketRate)).Style(style.FontSize(10), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+						ui.Text(u.T("overview.chart_bucket_rate")+": "+format.FormatSpeed(bucketRate)).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 						ui.Divider()
-						ui.Text(u.T("common.total")+": "+format.FormatBytes(pt.Download+pt.Upload)).Style(style.FontSize(11), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+						ui.Text(u.T("common.total")+": "+format.FormatBytes(pt.Download+pt.Upload)).Style(style.FontSize(theme.TextXS), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
 					})
 			})
 		})
@@ -472,16 +472,17 @@ func renderSparklineSeries(
 				chart.Anchor(xs[idx], 1, hAlign, style.Start, func() {
 					ui.Column().
 						Style(
-							style.Background(style.Palette.Surface),
+							style.Background(style.Palette.Background),
 							style.BorderWidth(1),
-							style.BorderColor(style.Palette.Border),
-							style.Radius(p.UI.Radius),
-							style.Padding(4, 8),
+							style.BorderColor(style.Palette.BorderStrong),
+							style.Radius(theme.Radius),
+							style.Padding(5, 8),
 							style.Gap(2),
+							style.Shadow(theme.ShadowMD),
 						).
 						Children(func() {
-							ui.Text(format.FormatTimestampTooltip(timestamps[idx], daily)).Style(style.FontSize(10), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
-							ui.Text("↓ "+format.FormatBytes(downVals[idx])+" · ↑ "+format.FormatBytes(upVals[idx])).Style(style.FontSize(10), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+							ui.Text(format.FormatTimestampTooltip(timestamps[idx], daily)).Style(style.FontSize(theme.TextXS), style.FontWeight(style.Bold), style.FontFeatures("tnum"), style.TextColor(style.Palette.Text), style.NoWrap(true))
+							ui.Text("↓ "+format.FormatBytes(downVals[idx])+" · ↑ "+format.FormatBytes(upVals[idx])).Style(style.FontSize(theme.TextXS), style.FontFeatures("tnum"), style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 						})
 				})
 			})

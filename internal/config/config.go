@@ -41,23 +41,19 @@ const (
 	ThemeDark   ThemeSetting = "dark"
 )
 
-type ThemePreset string
+type AccentColor string
 
 const (
-	PresetDefault       ThemePreset = "default"
-	PresetClaude        ThemePreset = "claude"
-	PresetModernMinimal ThemePreset = "modern-minimal"
-	PresetVercel        ThemePreset = "vercel"
-	PresetTwitter       ThemePreset = "twitter"
+	AccentSystem   AccentColor = "system"
+	AccentBlue     AccentColor = "blue"
+	AccentIndigo   AccentColor = "indigo"
+	AccentPurple   AccentColor = "purple"
+	AccentPink     AccentColor = "pink"
+	AccentOrange   AccentColor = "orange"
+	AccentGreen    AccentColor = "green"
+	AccentGraphite AccentColor = "graphite"
+	AccentCustom   AccentColor = "custom"
 )
-
-// CustomTheme stores a user-imported Shadcn / tweakcn theme (raw CSS or Registry JSON).
-type CustomTheme struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	SourceURL string `json:"source_url,omitempty"`
-	Raw       string `json:"raw"`
-}
 
 type ProfileKind string
 
@@ -82,9 +78,8 @@ type SystemProxyConfig struct {
 type UiConfig struct {
 	Language         LanguageSetting `json:"language" toml:"language"`
 	Theme            ThemeSetting    `json:"theme" toml:"theme"`
-	ThemePreset      ThemePreset     `json:"theme_preset" toml:"theme_preset"`
-	CustomThemes     []CustomTheme   `json:"custom_themes,omitempty" toml:"custom_themes"`
-	ShadowEnabled    bool            `json:"shadow_enabled" toml:"shadow_enabled"`
+	Accent           AccentColor     `json:"accent" toml:"accent"`
+	CustomAccent     string          `json:"custom_accent,omitempty" toml:"custom_accent"`
 	FontFamily       string          `json:"font_family,omitempty" toml:"font_family"`
 	AutostartToTray  bool            `json:"autostart_to_tray" toml:"autostart_to_tray"`
 	CloseToTray      bool            `json:"close_to_tray" toml:"close_to_tray"`
@@ -127,8 +122,7 @@ func DefaultAppConfig() AppConfig {
 		Ui: UiConfig{
 			Language:         LangAuto,
 			Theme:            ThemeSystem,
-			ThemePreset:      PresetDefault,
-			ShadowEnabled:    true,
+			Accent:           AccentSystem,
 			AutostartToTray:  true,
 			CloseToTray:      true,
 			AutoCheckUpdates: true,
@@ -160,9 +154,10 @@ func (c *AppConfig) Normalize() {
 	if c.Ui.Theme == "" {
 		c.Ui.Theme = ThemeSystem
 	}
-	if c.Ui.ThemePreset == "" {
-		c.Ui.ThemePreset = PresetDefault
+	if c.Ui.Accent == "" {
+		c.Ui.Accent = AccentSystem
 	}
+	c.Ui.CustomAccent = strings.TrimSpace(c.Ui.CustomAccent)
 
 	if c.Monitor.RetentionDays < 1 {
 		c.Monitor.RetentionDays = 1
