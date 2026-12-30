@@ -87,6 +87,7 @@ func run() error {
 	uiState := appUI.NewAppUI(app)
 	var trayCtrl *tray.Controller
 	var quitOnce sync.Once
+	var trayDestroyOnce sync.Once
 
 	buildTrayState := func() tray.RenderState {
 		c := app.Core.Config()
@@ -166,19 +167,29 @@ func run() error {
 		win.Focus()
 	}
 
-	shutdownApp := func() {
+	cleanupApp := func() {
 		quitOnce.Do(func() {
 			_ = app.Core.StopCore(true)
 			app.Collector.ShutdownAndFlush()
-			if trayCtrl != nil {
-				trayCtrl.Destroy()
-			}
-			mygo.App.Quit()
 		})
 	}
 
+	destroyTray := func() {
+		trayDestroyOnce.Do(func() {
+			if trayCtrl != nil {
+				trayCtrl.Destroy()
+			}
+		})
+	}
+
+	shutdownApp := func() {
+		cleanupApp()
+		mygo.App.Quit()
+	}
+
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		app.Collector.ShutdownAndFlush()
+		cleanupApp()
+		destroyTray()
 	})
 
 	mygo.App.OnSecondInstance(func([]string, string) {
