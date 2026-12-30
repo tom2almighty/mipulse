@@ -23,7 +23,7 @@ const (
 )
 
 // AppVersion can be overridden at build time via -ldflags "-X github.com/tom2almighty/mipulse/internal/config.AppVersion=..."
-var AppVersion = "2.7.0"
+var AppVersion = "2.7.1"
 
 type LanguageSetting string
 
