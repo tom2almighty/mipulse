@@ -2,7 +2,6 @@ package collector
 
 import (
 	"context"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -107,6 +106,7 @@ type backendRuntime struct {
 	lastSampleAt  time.Time
 	hasSample     bool
 	lastConns     map[string]connTraffic
+	prevConns     map[string]connTraffic
 	detector      mihomo.FakeIPDetector
 
 	rulesMu                 sync.Mutex
@@ -218,6 +218,7 @@ func (c *CollectorService) ReloadBackends() error {
 			rulesTrigger:      make(chan struct{}, 1),
 			rulesForceTrigger: make(chan struct{}, 1),
 			lastConns:         make(map[string]connTraffic),
+			prevConns:         make(map[string]connTraffic),
 			lastRules:         make(map[RuleKey]ruleBaseline),
 			ruleProviders:     make(map[string]mihomo.RuleProviderInfo),
 			detector:          mihomo.NewFakeIPDetector(nil),
@@ -390,7 +391,7 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 
 	counterReset := rt.hasSample && (snap.UploadTotal < rt.lastUpload || snap.DownloadTotal < rt.lastDownload)
 	if counterReset {
-		rt.lastConns = make(map[string]connTraffic)
+		clear(rt.lastConns)
 	}
 
 	var upSpeed, downSpeed int64
@@ -416,7 +417,13 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 	rt.lastSampleAt = now
 	rt.hasSample = true
 
-	nextConns := make(map[string]connTraffic, len(snap.Connections))
+	var nextConns map[string]connTraffic
+	if rt.prevConns == nil {
+		nextConns = make(map[string]connTraffic, len(snap.Connections))
+	} else {
+		clear(rt.prevConns)
+		nextConns = rt.prevConns
+	}
 	var activeFake, unresolvedFake int
 	var hasTrafficDelta bool
 	hasNewConn := false
@@ -451,10 +458,7 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 
 		if du > 0 || dd > 0 {
 			hasTrafficDelta = true
-			isDirect := strings.EqualFold(res.Outbound, mihomo.DirectOutbound) ||
-				slices.ContainsFunc(res.Chains, func(ch string) bool {
-					return strings.EqualFold(ch, mihomo.DirectOutbound)
-				})
+			isDirect := res.IsDirect
 			key := BucketKey{
 				BackendID:   backendID,
 				BucketStart: bucketStart,
@@ -495,7 +499,11 @@ func (c *CollectorService) processSnapshot(backendID int64, transport string, sn
 		rt.hasActivitySincePoll.Store(true)
 	}
 
+	rt.prevConns = rt.lastConns
 	rt.lastConns = nextConns
+	if len(snap.Connections) == 0 && len(rt.prevConns) > 512 {
+		rt.prevConns = nil
+	}
 	rt.status.Connected = true
 	rt.status.Transport = transport
 	rt.status.UploadSpeed = upSpeed

@@ -305,7 +305,7 @@ type ResolvedConnection struct {
 	DestinationIP string
 	Process       string
 	Outbound      string
-	Chains        []string
+	IsDirect      bool
 	RuleGroup     string
 	DNSMode       string
 	Network       string
@@ -355,8 +355,8 @@ func (d FakeIPDetector) ResolveConnection(raw RawConnection) ResolvedConnection 
 		netName = "unknown"
 	}
 
-	chains := SanitizeChains(raw.Chains)
-	outbound := chains[0]
+	outbound := firstOutbound(raw.Chains)
+	isDirect := IsDirectConnection(raw.Chains)
 
 	srcIP := strings.TrimSpace(m.SourceIP)
 	if srcIP == "" {
@@ -369,7 +369,7 @@ func (d FakeIPDetector) ResolveConnection(raw RawConnection) ResolvedConnection 
 		DestinationIP: destIP,
 		Process:       proc,
 		Outbound:      outbound,
-		Chains:        chains,
+		IsDirect:      isDirect,
 		RuleGroup:     RuleGroupLabel(raw.Rule, raw.RulePayload),
 		DNSMode:       dnsMode,
 		Network:       netName,
@@ -410,13 +410,28 @@ func SanitizeChains(chains []string) []string {
 	return out
 }
 
+func firstOutbound(chains []string) string {
+	for _, c := range chains {
+		if t := strings.TrimSpace(c); t != "" {
+			return t
+		}
+	}
+	return DirectOutbound
+}
+
 func IsDirectConnection(chains []string) bool {
-	for _, hop := range SanitizeChains(chains) {
-		if strings.EqualFold(hop, DirectOutbound) {
+	sawAny := false
+	for _, c := range chains {
+		t := strings.TrimSpace(c)
+		if t == "" {
+			continue
+		}
+		sawAny = true
+		if strings.EqualFold(t, DirectOutbound) {
 			return true
 		}
 	}
-	return false
+	return !sawAny
 }
 
 func RuleGroupLabel(rule, payload string) string {
