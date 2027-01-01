@@ -132,3 +132,24 @@ func TestExtractBinaryToFileZipAndTarGz(t *testing.T) {
 		t.Fatal("expected error for missing binary in tar.gz")
 	}
 }
+
+func TestExpectedAssetFor(t *testing.T) {
+	cases := []struct {
+		goos, goarch string
+		wantArchive  string
+		wantBin      string
+	}{
+		{"windows", "amd64", "mipulse-windows-x86_64.zip", "mipulse.exe"},
+		{"darwin", "arm64", "mipulse-macos-arm64.tar.gz", "mipulse"},
+		{"linux", "amd64", "mipulse-linux-x86_64.tar.gz", "mipulse"},
+		{"darwin", "amd64", "", ""},
+		{"linux", "arm64", "", ""},
+		{"windows", "arm64", "", ""},
+	}
+	for _, tc := range cases {
+		arc, bin := expectedAssetFor(tc.goos, tc.goarch)
+		if arc != tc.wantArchive || bin != tc.wantBin {
+			t.Errorf("expectedAssetFor(%q, %q) = (%q, %q), want (%q, %q)", tc.goos, tc.goarch, arc, bin, tc.wantArchive, tc.wantBin)
+		}
+	}
+}

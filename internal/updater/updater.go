@@ -124,13 +124,19 @@ func (m *Manager) CleanStaleOldBinary() {
 }
 
 func expectedAssetForPlatform() (archiveName string, binaryName string) {
-	switch runtime.GOOS {
-	case "windows":
+	return expectedAssetFor(runtime.GOOS, runtime.GOARCH)
+}
+
+func expectedAssetFor(goos, goarch string) (archiveName string, binaryName string) {
+	switch goos + "/" + goarch {
+	case "windows/amd64":
 		return "mipulse-windows-x86_64.zip", "mipulse.exe"
-	case "darwin":
+	case "darwin/arm64":
 		return "mipulse-macos-arm64.tar.gz", "mipulse"
-	default:
+	case "linux/amd64":
 		return "mipulse-linux-x86_64.tar.gz", "mipulse"
+	default:
+		return "", ""
 	}
 }
 

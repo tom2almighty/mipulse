@@ -88,6 +88,8 @@ func run() error {
 	var trayCtrl *tray.Controller
 	var quitOnce sync.Once
 	var trayDestroyOnce sync.Once
+	stopTray := make(chan struct{})
+	var stopTrayOnce sync.Once
 
 	buildTrayState := func() tray.RenderState {
 		c := app.Core.Config()
@@ -147,6 +149,23 @@ func run() error {
 				_ = win.SetIcon(icon)
 			}
 		}
+		stopUI := make(chan struct{})
+		var stopUIOnce sync.Once
+		go func() {
+			t := time.NewTicker(1 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopUI:
+					return
+				case <-t.C:
+					if w := uiState.Window(); w != nil && !w.IsDestroyed() {
+						uiState.Invalidate()
+					}
+				}
+			}
+		}()
+
 		uiState.SetWindow(win)
 		win.OnClose(func(ev *mygo.CloseEvent) {
 			if ev.Quitting {
@@ -155,6 +174,7 @@ func run() error {
 			// Let window close naturally; OnClosed handles entering tray idle or quitting.
 		})
 		win.OnClosed(func() {
+			stopUIOnce.Do(func() { close(stopUI) })
 			uiState.SetWindow(nil)
 			c := app.Core.Config()
 			if c.Ui.CloseToTray && app.TrayAvailable.Load() {
@@ -176,6 +196,7 @@ func run() error {
 
 	destroyTray := func() {
 		trayDestroyOnce.Do(func() {
+			stopTrayOnce.Do(func() { close(stopTray) })
 			if trayCtrl != nil {
 				trayCtrl.Destroy()
 			}
@@ -199,6 +220,7 @@ func run() error {
 	mygo.App.WhenReady(func() {
 		mygo.App.SetLanguages("zh-Hans", "en")
 		uiState.SyncMyGoLocale()
+		app.Updater.CleanStaleOldBinary()
 
 		attempts := 1
 		if mode == launchAutostart {
@@ -334,23 +356,23 @@ func run() error {
 			}()
 		}
 
-		// 1s UI + 2s Tray refresh loop
-		go func() {
-			t := time.NewTicker(1 * time.Second)
-			defer t.Stop()
-			tick := 0
-			for range t.C {
-				tick++
-				if w := uiState.Window(); w != nil && !w.IsDestroyed() {
-					uiState.Invalidate()
+		// 2s Tray refresh loop (only runs when tray exists; 1s UI ticker is scoped to main window)
+		if trayCtrl != nil {
+			go func() {
+				t := time.NewTicker(2 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-stopTray:
+						return
+					case <-t.C:
+						mygo.RunOnMain(func() {
+							trayCtrl.Update(buildTrayState())
+						})
+					}
 				}
-				if tick%2 == 0 && trayCtrl != nil {
-					mygo.RunOnMain(func() {
-						trayCtrl.Update(buildTrayState())
-					})
-				}
-			}
-		}()
+			}()
+		}
 
 		startInTray := app.TrayAvailable.Load() && (mode == launchTray || (mode == launchAutostart && cfg.Ui.AutostartToTray))
 		if startInTray {
