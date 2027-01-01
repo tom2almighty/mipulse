@@ -84,7 +84,7 @@ func (u *AppUI) renderSettingsAbout(isCompactMemo *ui.Memo[bool]) {
 			ui.Divider()
 
 			ui.Dynamic(func() {
-				u.FastRev.Get()
+				u.UpdateRev.Get()
 				u.UIRev.Get()
 				upd := u.UpdateState
 				busy := upd.Phase == updater.PhaseChecking || upd.Phase == updater.PhaseDownloading || upd.Phase == updater.PhaseInstalling

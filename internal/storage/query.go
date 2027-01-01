@@ -286,7 +286,7 @@ func filterUnknownRuleRows(rows []AggregatedRow) []AggregatedRow {
 	return out
 }
 
-func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]AggregatedRow, error) {
+func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts, covered int64) ([]AggregatedRow, error) {
 	m := make(aggMap)
 	detailStart := opts.StartMs
 
@@ -321,7 +321,6 @@ func (s *Storage) queryAggregateLocked(dim Dimension, opts QueryOpts) ([]Aggrega
 		}
 		_ = rows.Close()
 
-		covered := s.summaryCoveredEndLocked()
 		if covered > detailStart {
 			detailStart = covered
 		}
@@ -381,7 +380,11 @@ func (s *Storage) QueryAggregate(dim Dimension, opts QueryOpts) ([]AggregatedRow
 	if s.readDB == nil {
 		return nil, sql.ErrConnDone
 	}
-	return s.queryAggregateLocked(dim, opts)
+	var covered int64
+	if opts.UseSummary {
+		covered = s.summaryCoveredEndLocked()
+	}
+	return s.queryAggregateLocked(dim, opts, covered)
 }
 
 func AvailableDrillDims(dim Dimension, useSummary bool, primaryLabel string, domainGrouping bool) []Dimension {
@@ -442,7 +445,7 @@ func hostGroupedMatch(host, primary string) bool {
 	return host == primary || strings.HasSuffix(host, "."+primary)
 }
 
-func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, targetDim Dimension, opts QueryOpts) ([]AggregatedRow, error) {
+func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, targetDim Dimension, opts QueryOpts, covered int64) ([]AggregatedRow, error) {
 	effTarget := effectiveDrillDim(dim, targetDim, opts.UseSummary, primaryLabel, opts.DomainGrouping)
 	_, ipErr := netip.ParseAddr(strings.TrimSpace(primaryLabel))
 	groupedHost := dim == DimHost && opts.DomainGrouping && ipErr != nil
@@ -513,7 +516,6 @@ func (s *Storage) querySubstatsLocked(dim Dimension, primaryLabel string, target
 		}
 		_ = rows.Close()
 
-		covered := s.summaryCoveredEndLocked()
 		if covered > detailStart {
 			detailStart = covered
 		}
@@ -592,10 +594,95 @@ func (s *Storage) QuerySubstats(dim Dimension, primaryLabel string, targetDim Di
 	if s.readDB == nil {
 		return nil, sql.ErrConnDone
 	}
-	return s.querySubstatsLocked(dim, primaryLabel, targetDim, opts)
+	var covered int64
+	if opts.UseSummary {
+		covered = s.summaryCoveredEndLocked()
+	}
+	return s.querySubstatsLocked(dim, primaryLabel, targetDim, opts, covered)
 }
 
-func (s *Storage) queryOverviewFromDNSLocked(dnsRows []AggregatedRow, opts QueryOpts) (OverviewStats, error) {
+func (s *Storage) queryDistinctCountLocked(dim Dimension, opts QueryOpts, covered int64) (int64, error) {
+	seen := make(map[string]struct{})
+	addLabel := func(label string) {
+		if dim == DimHost && opts.DomainGrouping {
+			label = mihomo.NormalizeHost(label)
+		}
+		seen[label] = struct{}{}
+	}
+	detailStart := opts.StartMs
+
+	if opts.UseSummary {
+		sumDim, sumCol := dim.SummaryParts()
+		var q strings.Builder
+		args := make([]any, 0, 5)
+		q.WriteString("SELECT DISTINCT ")
+		q.WriteString(sumCol)
+		q.WriteString(" FROM traffic_daily WHERE dimension = ?")
+		args = append(args, sumDim)
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "day_start", "day_end", opts.StartMs, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
+
+		rows, err := s.readDB.Query(q.String(), args...)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var label string
+			if err := rows.Scan(&label); err != nil {
+				_ = rows.Close()
+				return 0, err
+			}
+			addLabel(label)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		_ = rows.Close()
+
+		if covered > detailStart {
+			detailStart = covered
+		}
+	}
+
+	if detailStart <= opts.EndMs {
+		col := dim.DetailCol()
+		var q strings.Builder
+		var args []any
+		q.WriteString("SELECT DISTINCT ")
+		q.WriteString(col)
+		q.WriteString(" FROM traffic_buckets WHERE 1=1")
+		appendSQLCommonFilters(&q, &args, opts.BackendID, "bucket_start", "bucket_end", detailStart, opts.EndMs, opts.ExcludeDirect, opts.DNSFilter)
+
+		rows, err := s.readDB.Query(q.String(), args...)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var label string
+			if err := rows.Scan(&label); err != nil {
+				_ = rows.Close()
+				return 0, err
+			}
+			addLabel(label)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		_ = rows.Close()
+	}
+
+	for _, e := range opts.Buffer {
+		if !matchesEntryCommon(e, opts) {
+			continue
+		}
+		addLabel(dim.EntryValue(e))
+	}
+
+	return int64(len(seen)), nil
+}
+
+func (s *Storage) queryOverviewFromDNSLocked(dnsRows []AggregatedRow, opts QueryOpts, covered, knownProcCount, knownHostCount int64) (OverviewStats, error) {
 	var ov OverviewStats
 	for _, r := range dnsRows {
 		ov.TotalUpload += r.Upload
@@ -616,17 +703,25 @@ func (s *Storage) queryOverviewFromDNSLocked(dnsRows []AggregatedRow, opts Query
 		ov.FakeIPRatio = float64(ov.FakeIPBytes) / float64(ov.TotalBytes)
 	}
 
-	procs, err := s.queryAggregateLocked(DimProcess, opts)
-	if err != nil {
-		return ov, err
+	if knownProcCount >= 0 {
+		ov.ProcessCount = knownProcCount
+	} else {
+		cnt, err := s.queryDistinctCountLocked(DimProcess, opts, covered)
+		if err != nil {
+			return ov, err
+		}
+		ov.ProcessCount = cnt
 	}
-	ov.ProcessCount = int64(len(procs))
 
-	hosts, err := s.queryAggregateLocked(DimHost, opts)
-	if err != nil {
-		return ov, err
+	if knownHostCount >= 0 {
+		ov.HostCount = knownHostCount
+	} else {
+		cnt, err := s.queryDistinctCountLocked(DimHost, opts, covered)
+		if err != nil {
+			return ov, err
+		}
+		ov.HostCount = cnt
 	}
-	ov.HostCount = int64(len(hosts))
 	return ov, nil
 }
 
@@ -636,11 +731,15 @@ func (s *Storage) QueryOverview(opts QueryOpts) (OverviewStats, error) {
 	if s.readDB == nil {
 		return OverviewStats{}, sql.ErrConnDone
 	}
-	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts)
+	var covered int64
+	if opts.UseSummary {
+		covered = s.summaryCoveredEndLocked()
+	}
+	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts, covered)
 	if err != nil {
 		return OverviewStats{}, err
 	}
-	return s.queryOverviewFromDNSLocked(dnsRows, opts)
+	return s.queryOverviewFromDNSLocked(dnsRows, opts, covered, -1, -1)
 }
 
 func (s *Storage) resolveTrendWindowLocked(opts QueryOpts, bucketMs int64) (effStart int64, effBucketMs int64, ok bool) {
@@ -724,7 +823,7 @@ func finalizeTrendPoints(buckets map[int64][2]int64, startMs, endMs, bucketMs in
 	return out
 }
 
-func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint, error) {
+func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs, covered int64) ([]TrendPoint, error) {
 	effStart, effBucket, ok := s.resolveTrendWindowLocked(opts, bucketMs)
 	if !ok {
 		return nil, nil
@@ -761,7 +860,6 @@ func (s *Storage) queryTrendLocked(opts QueryOpts, bucketMs int64) ([]TrendPoint
 		}
 		_ = rows.Close()
 
-		covered := s.summaryCoveredEndLocked()
 		if covered > detailStart {
 			detailStart = covered
 		}
@@ -813,10 +911,14 @@ func (s *Storage) QueryTrend(opts QueryOpts, bucketMs int64) ([]TrendPoint, erro
 	if s.readDB == nil {
 		return nil, sql.ErrConnDone
 	}
-	return s.queryTrendLocked(opts, bucketMs)
+	var covered int64
+	if opts.UseSummary {
+		covered = s.summaryCoveredEndLocked()
+	}
+	return s.queryTrendLocked(opts, bucketMs, covered)
 }
 
-func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts QueryOpts, bucketMs int64) ([]TrendPoint, error) {
+func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts QueryOpts, bucketMs, covered int64) ([]TrendPoint, error) {
 	effStart, effBucket, ok := s.resolveTrendWindowLocked(opts, bucketMs)
 	if !ok {
 		return nil, nil
@@ -868,7 +970,6 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 		}
 		_ = rows.Close()
 
-		covered := s.summaryCoveredEndLocked()
 		if covered > detailStart {
 			detailStart = covered
 		}
@@ -930,7 +1031,7 @@ func (s *Storage) queryEntityTrendLocked(dim Dimension, label string, opts Query
 	return finalizeTrendPoints(buckets, effStart, subOpts.EndMs, effBucket), nil
 }
 
-func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdge, error) {
+func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts, covered int64) ([]FlowEdge, error) {
 	type edgeKey struct {
 		src, dst string
 	}
@@ -999,7 +1100,6 @@ func (s *Storage) queryFlowEdgesLocked(kind FlowKind, opts QueryOpts) ([]FlowEdg
 		}
 		_ = rows.Close()
 
-		covered := s.summaryCoveredEndLocked()
 		if covered > detailStart {
 			detailStart = covered
 		}
@@ -1086,24 +1186,38 @@ func (s *Storage) QueryOverviewTrendSnapshot(opts QueryOpts, bucketMs int64, bre
 		return OverviewTrendSnapshot{}, sql.ErrConnDone
 	}
 
-	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts)
+	var covered int64
+	if opts.UseSummary {
+		covered = s.summaryCoveredEndLocked()
+	}
+
+	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts, covered)
 	if err != nil {
 		return OverviewTrendSnapshot{}, err
 	}
-	ov, err := s.queryOverviewFromDNSLocked(dnsRows, opts)
+	breakdown, err := s.queryAggregateLocked(breakdownDim, opts, covered)
 	if err != nil {
 		return OverviewTrendSnapshot{}, err
 	}
-	trend, err := s.queryTrendLocked(opts, bucketMs)
-	if err != nil {
-		return OverviewTrendSnapshot{}, err
-	}
-	breakdown, err := s.queryAggregateLocked(breakdownDim, opts)
-	if err != nil {
-		return OverviewTrendSnapshot{}, err
-	}
+	fullBreakdownCount := int64(len(breakdown))
 	if len(breakdown) > 12 {
 		breakdown = breakdown[:12]
+	}
+
+	knownProc, knownHost := int64(-1), int64(-1)
+	switch breakdownDim {
+	case DimProcess:
+		knownProc = fullBreakdownCount
+	case DimHost:
+		knownHost = fullBreakdownCount
+	}
+	ov, err := s.queryOverviewFromDNSLocked(dnsRows, opts, covered, knownProc, knownHost)
+	if err != nil {
+		return OverviewTrendSnapshot{}, err
+	}
+	trend, err := s.queryTrendLocked(opts, bucketMs, covered)
+	if err != nil {
+		return OverviewTrendSnapshot{}, err
 	}
 
 	return OverviewTrendSnapshot{
@@ -1131,7 +1245,12 @@ func (s *Storage) QueryOverviewAnalyticsSnapshot(
 		return OverviewAnalyticsSnapshot{}, sql.ErrConnDone
 	}
 
-	rows, err := s.queryAggregateLocked(dim, opts)
+	var covered int64
+	if opts.UseSummary {
+		covered = s.summaryCoveredEndLocked()
+	}
+
+	rows, err := s.queryAggregateLocked(dim, opts, covered)
 	if err != nil {
 		return OverviewAnalyticsSnapshot{}, err
 	}
@@ -1158,12 +1277,12 @@ func (s *Storage) QueryOverviewAnalyticsSnapshot(
 	if selected != "" {
 		availDrill = AvailableDrillDims(dim, opts.UseSummary, selected, opts.DomainGrouping)
 		activeDrill = effectiveDrillDim(dim, drillDim, opts.UseSummary, selected, opts.DomainGrouping)
-		substats, err = s.querySubstatsLocked(dim, selected, activeDrill, opts)
+		substats, err = s.querySubstatsLocked(dim, selected, activeDrill, opts, covered)
 		if err != nil {
 			return OverviewAnalyticsSnapshot{}, err
 		}
 		sortRows(substats, sortBy)
-		entityTrend, err = s.queryEntityTrendLocked(dim, selected, opts, bucketMs)
+		entityTrend, err = s.queryEntityTrendLocked(dim, selected, opts, bucketMs, covered)
 		if err != nil {
 			return OverviewAnalyticsSnapshot{}, err
 		}
@@ -1171,17 +1290,24 @@ func (s *Storage) QueryOverviewAnalyticsSnapshot(
 
 	var flowEdges []FlowEdge
 	if includeFlow {
-		flowEdges, err = s.queryFlowEdgesLocked(flowKind, opts)
+		flowEdges, err = s.queryFlowEdgesLocked(flowKind, opts, covered)
 		if err != nil {
 			return OverviewAnalyticsSnapshot{}, err
 		}
 	}
 
-	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts)
+	dnsRows, err := s.queryAggregateLocked(DimDNSMode, opts, covered)
 	if err != nil {
 		return OverviewAnalyticsSnapshot{}, err
 	}
-	ov, err := s.queryOverviewFromDNSLocked(dnsRows, opts)
+	knownProc, knownHost := int64(-1), int64(-1)
+	switch dim {
+	case DimProcess:
+		knownProc = int64(len(rows))
+	case DimHost:
+		knownHost = int64(len(rows))
+	}
+	ov, err := s.queryOverviewFromDNSLocked(dnsRows, opts, covered, knownProc, knownHost)
 	if err != nil {
 		return OverviewAnalyticsSnapshot{}, err
 	}

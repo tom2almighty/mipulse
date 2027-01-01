@@ -83,6 +83,7 @@ func (u *AppUI) RefreshMatchAuditAsync() {
 		if w := u.Window(); w != nil && !w.IsDestroyed() {
 			w.Update(func() {
 				u.MatchAuditSnap = snap
+				u.MatchPendingCount = snap.PendingCount
 				u.bumpData()
 			})
 		}

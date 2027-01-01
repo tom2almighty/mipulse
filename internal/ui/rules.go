@@ -84,12 +84,14 @@ func (u *AppUI) renderRulesPage(palMemo *ui.Memo[theme.Palette], sizeReader ui.R
 					u.DataRev.Get()
 					u.UIRev.Get()
 					pendingBadge := ""
-					if u.MatchAuditSnap.PendingCount > 0 {
-						pendingBadge = format.FormatCount(int64(u.MatchAuditSnap.PendingCount))
+					if u.MatchPendingCount > 0 {
+						pendingBadge = format.FormatCount(int64(u.MatchPendingCount))
 					}
 					u.shTabs(u.RulesSubTabSig, true, func(idx int) {
 						if idx == 1 {
 							u.RefreshMatchAuditAsync()
+						} else {
+							u.TriggerOverviewQuery(true, isCompactMemo.Peek())
 						}
 						u.bumpUI()
 					},

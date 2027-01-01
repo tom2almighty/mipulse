@@ -632,14 +632,18 @@ func (s *Storage) QueryRuleAnalyticsSnapshot(
 				ExcludeDirect: opts.ExcludeDirect,
 				Buffer:        opts.TrafficBuffer,
 			}
-			if hosts, hErr := s.querySubstatsLocked(DimRule, ruleGroup, DimHost, trafficOpts); hErr == nil {
+			var covered int64
+			if opts.UseSummary {
+				covered = s.summaryCoveredEndLocked()
+			}
+			if hosts, hErr := s.querySubstatsLocked(DimRule, ruleGroup, DimHost, trafficOpts, covered); hErr == nil {
 				if len(hosts) > 8 {
 					hosts = hosts[:8]
 				}
 				selHosts = hosts
 			}
 			if !opts.UseSummary {
-				if procs, pErr := s.querySubstatsLocked(DimRule, ruleGroup, DimProcess, trafficOpts); pErr == nil {
+				if procs, pErr := s.querySubstatsLocked(DimRule, ruleGroup, DimProcess, trafficOpts, covered); pErr == nil {
 					if len(procs) > 8 {
 						procs = procs[:8]
 					}

@@ -650,3 +650,152 @@ func TestStorageConcurrentReadsAndWrites(t *testing.T) {
 		t.Fatalf("concurrent totals = (up=%d, down=%d), want (300, 600)", ov.TotalUpload, ov.TotalDownload)
 	}
 }
+
+func TestQueryMatchPendingCountAndDistinctOverviewCounts(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "counts.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	b, err := st.UpsertManagedBackend("Local", "http://127.0.0.1:9090", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	day1 := int64(20_000) * DailyBucketMs
+	day2 := day1 + DailyBucketMs
+
+	// Seed day1 (summary) + day2 (detail) with multiple subdomains under example.com and two processes.
+	if err := st.FlushBuckets([]TrafficBucketEntry{
+		{
+			BackendID: b.ID, BucketStart: day1 + 60_000, BucketEnd: day1 + 120_000,
+			SourceIP: "127.0.0.1", Host: "a.example.com", Process: "chrome.exe",
+			Outbound: "Proxy", RuleGroup: "match", DNSMode: "fake-ip",
+			Upload: 100, Download: 200, HitCount: 1,
+		},
+		{
+			BackendID: b.ID, BucketStart: day1 + 120_000, BucketEnd: day1 + 180_000,
+			SourceIP: "127.0.0.1", Host: "b.example.com", Process: "curl.exe",
+			Outbound: "Proxy", RuleGroup: "match", DNSMode: "fake-ip",
+			Upload: 50, Download: 100, HitCount: 1,
+		},
+		{
+			BackendID: b.ID, BucketStart: day1 + 180_000, BucketEnd: day1 + 240_000,
+			SourceIP: "127.0.0.1", Host: "149.154.167.91", Process: "telegram.exe",
+			Outbound: "Proxy", RuleGroup: "match", DNSMode: "normal",
+			Upload: 10, Download: 20, HitCount: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BackfillDailySummary(day2); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FlushBuckets([]TrafficBucketEntry{
+		{
+			BackendID: b.ID, BucketStart: day2 + 60_000, BucketEnd: day2 + 120_000,
+			SourceIP: "127.0.0.1", Host: "c.example.com", Process: "chrome.exe",
+			Outbound: "Proxy", RuleGroup: "match", DNSMode: "fake-ip",
+			Upload: 40, Download: 60, HitCount: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark the IP match record as resolved so buffer replay for it must NOT count as pending.
+	if err := st.BatchSetMatchStatus(&b.ID, []MatchRecord{{BackendID: b.ID, Host: "149.154.167.91", Process: "telegram.exe"}}, false, MatchStatusResolved); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := []TrafficBucketEntry{
+		// Resolved in DB -> must NOT increment pending count.
+		{
+			BackendID: b.ID, BucketStart: day2 + 120_000, BucketEnd: day2 + 180_000,
+			SourceIP: "127.0.0.1", Host: "149.154.167.91", Process: "telegram.exe",
+			Outbound: "Proxy", RuleGroup: "match", DNSMode: "normal",
+			Upload: 5, Download: 5, HitCount: 1,
+		},
+		// New pending host only in buffer -> must increment pending count.
+		{
+			BackendID: b.ID, BucketStart: day2 + 120_000, BucketEnd: day2 + 180_000,
+			SourceIP: "127.0.0.1", Host: "new.service.org", Process: "git.exe",
+			Outbound: "Proxy", RuleGroup: "match", DNSMode: "fake-ip",
+			Upload: 20, Download: 30, HitCount: 1,
+		},
+		// Non-match buffer entry -> must NOT affect pending count.
+		{
+			BackendID: b.ID, BucketStart: day2 + 120_000, BucketEnd: day2 + 180_000,
+			SourceIP: "127.0.0.1", Host: "ignored.nonmatch.io", Process: "git.exe",
+			Outbound: "Proxy", RuleGroup: "domain:ignored.nonmatch.io", DNSMode: "fake-ip",
+			Upload: 10, Download: 10, HitCount: 1,
+		},
+	}
+
+	groupedPending, err := st.QueryMatchPendingCount(&b.ID, true, buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect: example.com + service.org = 2
+	if groupedPending != 2 {
+		t.Fatalf("QueryMatchPendingCount(grouped) = %d, want 2", groupedPending)
+	}
+	ungroupedPending, err := st.QueryMatchPendingCount(&b.ID, false, buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expect: a.example.com + b.example.com + c.example.com + new.service.org = 4
+	if ungroupedPending != 4 {
+		t.Fatalf("QueryMatchPendingCount(ungrouped) = %d, want 4", ungroupedPending)
+	}
+
+	// Verify QueryMatchAudit agrees with QueryMatchPendingCount.
+	auditGrouped, err := st.QueryMatchAudit(MatchAuditQuery{
+		BackendID:     &b.ID,
+		Status:        MatchStatusPending,
+		GroupDomain:   true,
+		TrafficBuffer: buf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auditGrouped.PendingCount != groupedPending {
+		t.Fatalf("audit PendingCount = %d, want %d", auditGrouped.PendingCount, groupedPending)
+	}
+
+	// Verify distinct ProcessCount / HostCount match across Trend & Analytics snapshots with DomainGrouping on/off.
+	for _, grouped := range []bool{true, false} {
+		wantHosts := int64(6) // a, b, c.example.com, 149.154.167.91, new.service.org, ignored.nonmatch.io
+		if grouped {
+			wantHosts = 4 // example.com, 149.154.167.91, service.org, nonmatch.io
+		}
+		wantProcs := int64(4) // chrome.exe, curl.exe, telegram.exe, git.exe
+
+		opts := QueryOpts{
+			BackendID:      &b.ID,
+			StartMs:        day1,
+			EndMs:          day2 + DailyBucketMs - 1,
+			UseSummary:     true,
+			DomainGrouping: grouped,
+			Buffer:         buf,
+		}
+		trendSnap, err := st.QueryOverviewTrendSnapshot(opts, DailyBucketMs, DimHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trendSnap.Overview.ProcessCount != wantProcs || trendSnap.Overview.HostCount != wantHosts {
+			t.Fatalf("trend(grouped=%v) counts = (proc=%d, host=%d), want (%d, %d)",
+				grouped, trendSnap.Overview.ProcessCount, trendSnap.Overview.HostCount, wantProcs, wantHosts)
+		}
+
+		analyticsSnap, err := st.QueryOverviewAnalyticsSnapshot(opts, DailyBucketMs, DimProcess, SortTotal, "", true, DimHost, false, FlowProcessToOutbound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if analyticsSnap.Overview.ProcessCount != wantProcs || analyticsSnap.Overview.HostCount != wantHosts {
+			t.Fatalf("analytics(grouped=%v) counts = (proc=%d, host=%d), want (%d, %d)",
+				grouped, analyticsSnap.Overview.ProcessCount, analyticsSnap.Overview.HostCount, wantProcs, wantHosts)
+		}
+	}
+}

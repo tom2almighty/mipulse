@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +59,8 @@ type AppUI struct {
 	DataRev          *ui.Signal[uint64] // async SQLite query & backend cache updates
 	UIRev            *ui.Signal[uint64] // filter, tab, locale, config changes
 	ThemeRev         *ui.Signal[uint64] // appearance-only changes (theme, skin, accent, density, radius, font)
+	BackendMetaRev   *ui.Signal[uint64] // low-frequency backend list / connection state changes
+	UpdateRev        *ui.Signal[uint64] // low-frequency updater state changes
 	LiveCustomAccent *ui.Signal[string]
 	PalMemo          *ui.Memo[theme.Palette]
 	accentSaveMu     sync.Mutex
@@ -154,6 +157,7 @@ type AppUI struct {
 	MatchExportProxy   *ui.Signal[string]
 	MatchSelected      map[string]bool
 	MatchAuditSnap     storage.MatchAuditSnapshot
+	MatchPendingCount  int
 
 	// Core & Backends form states
 	CoreSettingsOpen    *ui.Signal[bool]
@@ -212,15 +216,34 @@ type AppUI struct {
 	UpdateState     updater.State
 
 	// Query throttling / deduplication
-	querySeq       atomic.Uint64
-	lastDataVer    uint64
-	lastQueryKey   string
-	lastQueryAt    time.Time
-	statsSeq       atomic.Uint64
-	backendsSeq    atomic.Uint64
-	matchSeq       atomic.Uint64
-	lastStatsAt    time.Time
-	lastMyGoLocale string
+	querySeq        atomic.Uint64
+	lastDataVer     uint64
+	lastQueryKey    string
+	lastQueryAt     time.Time
+	statsSeq        atomic.Uint64
+	backendsSeq     atomic.Uint64
+	matchSeq        atomic.Uint64
+	lastStatsAt     time.Time
+	lastMyGoLocale  string
+	hasSyncMeta     bool
+	lastBackendMeta []backendMetaSnap
+	lastUpdateSig   updateStateSnap
+}
+
+type backendMetaSnap struct {
+	ID        int64
+	Name      string
+	Connected bool
+}
+
+type updateStateSnap struct {
+	Phase         updater.Phase
+	Downloaded    int64
+	Total         int64
+	ErrorMessage  string
+	Tag           string
+	Version       string
+	CanSelfUpdate bool
 }
 
 func NewAppUI(app *appstate.AppState) *AppUI {
@@ -236,6 +259,8 @@ func NewAppUI(app *appstate.AppState) *AppUI {
 		DataRev:                ui.NewSignal(uint64(0)),
 		UIRev:                  ui.NewSignal(uint64(0)),
 		ThemeRev:               ui.NewSignal(uint64(0)),
+		BackendMetaRev:         ui.NewSignal(uint64(0)),
+		UpdateRev:              ui.NewSignal(uint64(0)),
 		LiveCustomAccent:       ui.NewSignal(""),
 		ActivePage:             PageTrends,
 		ActivePageSig:          ui.NewSignal(PageTrends),
@@ -472,10 +497,49 @@ func (u *AppUI) navigateTo(page string) {
 	}
 }
 
+func (u *AppUI) syncDerivedRevs() {
+	meta := make([]backendMetaSnap, len(u.BackendStatuses))
+	for i, st := range u.BackendStatuses {
+		meta[i] = backendMetaSnap{
+			ID:        st.BackendID,
+			Name:      st.Name,
+			Connected: st.Connected,
+		}
+	}
+	updSig := updateStateSnap{
+		Phase:        u.UpdateState.Phase,
+		Downloaded:   u.UpdateState.Downloaded,
+		Total:        u.UpdateState.Total,
+		ErrorMessage: u.UpdateState.ErrorMessage,
+	}
+	if u.UpdateState.Release != nil {
+		updSig.Tag = u.UpdateState.Release.Tag
+		updSig.Version = u.UpdateState.Release.Version
+		updSig.CanSelfUpdate = u.UpdateState.Release.CanSelfUpdate
+	}
+
+	if !u.hasSyncMeta {
+		u.hasSyncMeta = true
+		u.lastBackendMeta = meta
+		u.lastUpdateSig = updSig
+		return
+	}
+
+	if !slices.Equal(u.lastBackendMeta, meta) {
+		u.lastBackendMeta = meta
+		u.BackendMetaRev.Set(u.BackendMetaRev.Peek() + 1)
+	}
+	if u.lastUpdateSig != updSig {
+		u.lastUpdateSig = updSig
+		u.UpdateRev.Set(u.UpdateRev.Peek() + 1)
+	}
+}
+
 func (u *AppUI) SyncFastSnapshots() {
 	if u.PreviewSyncSnapshots != nil {
 		u.PreviewSyncSnapshots(u)
 		u.SyncConfigSwitches()
+		u.syncDerivedRevs()
 		return
 	}
 	u.CoreSnap = u.App.Core.Snapshot()
@@ -488,6 +552,7 @@ func (u *AppUI) SyncFastSnapshots() {
 		u.AutostartDelaySynced = true
 	}
 	u.SyncConfigSwitches()
+	u.syncDerivedRevs()
 }
 
 func (u *AppUI) setBackendsCache(list []storage.BackendRecord) {
@@ -636,12 +701,16 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 	if u.SelectedBackendID != nil {
 		bidVal = *u.SelectedBackendID
 	}
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%d|%s|%s|%s|%v",
+	rulesSubTab := 0
+	if page == PageRules {
+		rulesSubTab = u.RulesSubTabSig.Peek()
+	}
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%v|%v|%d|%d|%d|%s|%s|%s|%d|%d|%s|%s|%s|%v",
 		page, u.Range, u.CustomStartStr.Peek(), u.CustomEndStr.Peek(), u.DNSFilter,
 		bidVal, cfg.Monitor.FilterDirectTraffic, cfg.Monitor.DomainGroupingEnabled,
 		u.BreakdownTab, u.AnalyticsDimIdx, u.FlowKindIdx,
 		u.SortBy, u.SelectedEntity, u.DrillDim,
-		u.RuleFilterIdx, u.RuleProxyFilter, u.RuleSortBy, u.SelectedRuleKey, isCompact,
+		rulesSubTab, u.RuleFilterIdx, u.RuleProxyFilter, u.RuleSortBy, u.SelectedRuleKey, isCompact,
 	)
 
 	ver := u.App.Collector.DataVersion()
@@ -677,25 +746,44 @@ func (u *AppUI) TriggerOverviewQuery(force bool, isCompact bool) {
 			TrafficBuffer: u.App.Collector.BufferSnapshot(),
 			Buffer:        u.App.Collector.RuleBufferSnapshot(),
 		}
+		if rulesSubTab == 1 {
+			matchOpts := u.buildMatchAuditQuery(ruleOpts.TrafficBuffer)
+			go func() {
+				mSnap, err := u.App.Store.QueryMatchAudit(matchOpts)
+				if err != nil || seq != u.querySeq.Load() {
+					return
+				}
+				if w := u.Window(); w != nil && !w.IsDestroyed() {
+					w.Update(func() {
+						u.MatchAuditSnap = mSnap
+						u.MatchPendingCount = mSnap.PendingCount
+						u.bumpData()
+					})
+				}
+			}()
+			return
+		}
 		rFilter := u.ruleFilter()
 		rSort := u.RuleSortBy
 		rSel := u.SelectedRuleKey
 		rSupport := u.PreviewMode || u.App.Collector.RulesSupported(u.SelectedBackendID)
-		matchOpts := u.buildMatchAuditQuery(ruleOpts.TrafficBuffer)
+		groupDom := u.MatchGroupDomain.Peek()
 
 		go func() {
 			snap, err := u.App.Store.QueryRuleAnalyticsSnapshot(ruleOpts, bucketMs, rFilter, rSort, rSel, rSupport)
 			if err != nil || seq != u.querySeq.Load() {
 				return
 			}
-			mSnap, _ := u.App.Store.QueryMatchAudit(matchOpts)
+			pendingCnt, pErr := u.App.Store.QueryMatchPendingCount(ruleOpts.BackendID, groupDom, ruleOpts.TrafficBuffer)
 			if seq != u.querySeq.Load() {
 				return
 			}
 			if w := u.Window(); w != nil && !w.IsDestroyed() {
 				w.Update(func() {
 					u.RuleSnap = snap
-					u.MatchAuditSnap = mSnap
+					if pErr == nil {
+						u.MatchPendingCount = pendingCnt
+					}
 					u.setSelectedRuleKey(snap.SelectedKey)
 					u.bumpData()
 				})

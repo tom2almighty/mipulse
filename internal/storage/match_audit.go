@@ -2,6 +2,7 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -129,6 +130,76 @@ func normalizeMatchStatus(status string) string {
 	default:
 		return MatchStatusPending
 	}
+}
+
+func (s *Storage) QueryMatchPendingCount(backendID *int64, groupDomain bool, buf []TrafficBucketEntry) (int, error) {
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	if s.readDB == nil {
+		return 0, sql.ErrConnDone
+	}
+
+	keyFor := func(host, proc string) string {
+		if groupDomain {
+			if _, ipErr := netip.ParseAddr(strings.TrimSpace(host)); ipErr != nil {
+				return mihomo.NormalizeHost(host)
+			}
+		}
+		return host + "\x00" + proc
+	}
+
+	q := `SELECT host, process FROM match_records WHERE status = 'pending'`
+	var args []any
+	if backendID != nil && *backendID > 0 {
+		q += ` AND backend_id = ?`
+		args = append(args, *backendID)
+	}
+	rows, err := s.readDB.Query(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var host, proc string
+		if err := rows.Scan(&host, &proc); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		seen[keyFor(host, proc)] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	for _, e := range buf {
+		if !strings.EqualFold(e.RuleGroup, "match") {
+			continue
+		}
+		if backendID != nil && *backendID > 0 && e.BackendID != *backendID {
+			continue
+		}
+		host := strings.TrimSpace(e.Host)
+		if host == "" {
+			continue
+		}
+		proc := strings.TrimSpace(e.Process)
+		k := keyFor(host, proc)
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		var status string
+		err := s.readDB.QueryRow(
+			`SELECT status FROM match_records WHERE backend_id = ? AND host = ? AND process = ?`,
+			e.BackendID, host, proc,
+		).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && normalizeMatchStatus(status) == MatchStatusPending) {
+			seen[k] = struct{}{}
+		}
+	}
+
+	return len(seen), nil
 }
 
 func (s *Storage) QueryMatchAudit(opts MatchAuditQuery) (MatchAuditSnapshot, error) {

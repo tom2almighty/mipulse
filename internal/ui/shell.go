@@ -306,7 +306,7 @@ func (u *AppUI) renderMiniIconRail(isCompactMemo *ui.Memo[bool]) {
 				ui.Spacer()
 
 				u.railMiniItem(PageSettings, IconSettings, "nav.settings", func() bool {
-					u.FastRev.Get()
+					u.UpdateRev.Get()
 					return u.UpdateState.Phase == updater.PhaseAvailable
 				})
 			})
@@ -648,7 +648,7 @@ func (u *AppUI) renderCalmSidebar(isCompactMemo *ui.Memo[bool]) {
 
 			u.sidebarSectionHeader("nav.section_system")
 			u.sidebarNavRow(PageSettings, IconSettings, "nav.settings", func() bool {
-				u.FastRev.Get()
+				u.UpdateRev.Get()
 				return u.UpdateState.Phase == updater.PhaseAvailable
 			})
 		})
@@ -832,7 +832,7 @@ func (u *AppUI) renderBackendScopeMenu(isCompactMemo *ui.Memo[bool]) {
 
 		ui.Dynamic(func() {
 			u.UIRev.Get()
-			u.FastRev.Get()
+			u.BackendMetaRev.Get()
 			u.DataRev.Get()
 			isCompact := isCompactMemo.Get()
 			pal := u.pal()
@@ -876,7 +876,7 @@ func (u *AppUI) renderBackendScopeMiniPopover(isCompactMemo *ui.Memo[bool]) {
 		s.Palette.Accent,
 		func() string {
 			u.UIRev.Get()
-			u.FastRev.Get()
+			u.BackendMetaRev.Get()
 			scopeName := u.T("common.all_backends")
 			for _, st := range u.BackendStatuses {
 				if u.SelectedBackendID != nil && st.BackendID == *u.SelectedBackendID {
@@ -915,7 +915,7 @@ func (u *AppUI) renderBackendScopePopover(isCompactMemo *ui.Memo[bool]) {
 				s.Radius(4),
 				s.NoShrink(true),
 				s.Background(func() s.Color {
-					u.FastRev.Get()
+					u.BackendMetaRev.Get()
 					u.UIRev.Get()
 					connected := false
 					for _, st := range u.BackendStatuses {
@@ -934,7 +934,7 @@ func (u *AppUI) renderBackendScopePopover(isCompactMemo *ui.Memo[bool]) {
 				}),
 			)
 			ui.Text(func() string {
-				u.FastRev.Get()
+				u.BackendMetaRev.Get()
 				u.UIRev.Get()
 				scopeName := u.T("common.all_backends")
 				for _, st := range u.BackendStatuses {
@@ -1056,7 +1056,7 @@ func (u *AppUI) renderWorkspaceHeader(
 			ui.Dynamic(func() {
 				u.ActivePageSig.Get()
 				u.UIRev.Get()
-				u.FastRev.Get()
+				u.BackendMetaRev.Get()
 				if u.isMonitorPage() && u.SelectedBackendID != nil {
 					for _, st := range u.BackendStatuses {
 						if st.BackendID == *u.SelectedBackendID {
@@ -1169,7 +1169,7 @@ func (u *AppUI) renderHeaderContextualActions(
 			ui.Row().Style(s.Gap(theme.Space2), s.Align(s.Center)).Children(func() {
 				ui.Text("v"+config.AppVersion).Style(s.Font(theme.MonoFont), s.FontSize(theme.TextXS), s.FontFeatures("tnum"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
 				ui.Dynamic(func() {
-					u.FastRev.Get()
+					u.UpdateRev.Get()
 					if u.UpdateState.Phase == updater.PhaseAvailable && u.UpdateState.Release != nil && u.UpdateState.Release.Version != "" {
 						u.inlineTag(u.UpdateState.Release.Version, s.Palette.Success, s.Palette.Success.Alpha(0.14))
 					}
