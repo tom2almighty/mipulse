@@ -72,7 +72,7 @@ jobs:
           if [[ -n "${{ matrix.extra_ldflags }}" ]]; then
             LDFLAGS="${LDFLAGS} ${{ matrix.extra_ldflags }}"
           fi
-          go build -ldflags="${LDFLAGS}" -o "${{ matrix.bin }}" .
+          go build -trimpath -tags "mygo_nowebview,mygo_noinspector" -ldflags="${LDFLAGS}" -o "${{ matrix.bin }}" .
 
       - name: Package release artifact
         shell: bash

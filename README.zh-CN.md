@@ -44,13 +44,13 @@ Windows：
 ```powershell
 $env:CGO_ENABLED="0"
 go generate .
-go build -ldflags="-s -w -H=windowsgui" -o mipulse.exe .
+go build -trimpath -tags "mygo_nowebview,mygo_noinspector" -ldflags="-s -w -H=windowsgui" -o mipulse.exe .
 ```
 
 macOS / Linux：
 
 ```bash
-CGO_ENABLED=0 go build -ldflags="-s -w" -o mipulse .
+CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector" -ldflags="-s -w" -o mipulse .
 ```
 
 在任意平台均可直接交叉编译多平台产物，发布工作流见 `.github/workflows/release.yml`。

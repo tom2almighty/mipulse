@@ -43,13 +43,13 @@ Windows:
 ```powershell
 $env:CGO_ENABLED="0"
 go generate .
-go build -ldflags="-s -w -H=windowsgui" -o mipulse.exe .
+go build -trimpath -tags "mygo_nowebview,mygo_noinspector" -ldflags="-s -w -H=windowsgui" -o mipulse.exe .
 ```
 
 macOS / Linux:
 
 ```bash
-CGO_ENABLED=0 go build -ldflags="-s -w" -o mipulse .
+CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector" -ldflags="-s -w" -o mipulse .
 ```
 
 Cross-compilation from any host is supported directly via `GOOS`/`GOARCH` with `CGO_ENABLED=0`; see `.github/workflows/release.yml` for automated releases.

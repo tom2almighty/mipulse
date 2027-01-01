@@ -36,5 +36,5 @@ These instructions apply to the entire `mipulse` repository (pure Go + MyGo nati
 golangci-lint fmt --diff
 golangci-lint run ./...
 go test ./...
-CGO_ENABLED=0 go build -ldflags="-s -w -H=windowsgui" .
+CGO_ENABLED=0 go build -trimpath -tags "mygo_nowebview,mygo_noinspector" -ldflags="-s -w -H=windowsgui" .
 ```
